@@ -203,8 +203,8 @@ export default function ScholarshipEntryModal({ isOpen, onClose, initialData }: 
     let gNid = student.fatherNid || student.guardianNid || '';
     let gProf = student.fatherProfession || student.guardianProfession || '';
     let gDob = student.fatherDob || '';
-    let gBirthReg = student.guardianBirthRegistrationNo || '';
-    let gEmail = student.guardianEmail || '';
+    const gBirthReg = student.guardianBirthRegistrationNo || '';
+    const gEmail = student.guardianEmail || '';
 
     if (relation === 'Mother') {
       gNameBn = student.motherNameBn || student.motherName || '';

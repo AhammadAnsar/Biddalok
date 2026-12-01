@@ -20,33 +20,24 @@ This roadmap transparently distinguishes between **verified implemented capabili
 
 ---
 
-## Immediate Priority — Open-Source Public Release Readiness (Pre-v1.2 Blockers)
+## Immediate Priority — Owner Governance & Final Release Gate
 
-These concrete items are verified in [docs/AUDIT_AND_REMEDIATION_REPORT.md](./docs/AUDIT_AND_REMEDIATION_REPORT.md) and should be resolved before making the repository public:
+Most critical Phase 1 security remediations (PBKDF2 browser auth, removal of hardcoded credentials & default `admin123`, mandatory backup passphrases, Electron IPC hardening, PostgreSQL/Sync gating, Gitleaks false-positive config, UTF-8 mojibake fix, and zero-warning ESLint) are now **implemented and verified**. Remaining owner-gated items before publishing an official open-source release:
 
-1. **Owner Licensing Decision:** Select and adopt a single OSI-approved license (`LICENSE` file + `package.json` `"license"` field) and reconcile conflicting `SPDX-License-Identifier: Apache-2.0` vs `"All rights reserved"` notices.
-2. **Git History Privacy Hygiene:** Review commit `a0bdb0e` for sensitive test fixture PII (now sanitized in working tree) and owner/third-party phone numbers before public push.
-3. **Authentication Hardening:**
-   - Replace `btoa(pass)` in `src/store/useAuthStore.ts` with WebCrypto PBKDF2 (`src/utils/security.ts`).
-   - Remove hardcoded browser fallback credentials (`admin`/`admin123`, `106103`/`Admin123456!`).
-   - Require interactive first-run super-admin password setup in `electron/database.cjs` instead of seeding `'admin123'`.
-4. **Backup Security Hardening:** Require user-supplied passphrases for encrypted backups instead of silently falling back to `DEFAULT_SYSTEM_BACKUP_PHRASE` (`src/security/backupCrypto.ts`).
-5. **Dependency Vulnerability Remediation:** Resolve high/critical npm advisories (`npm audit`) and remove unused `@google/genai` dependency (and duplicate `bun.lock`).
-6. **Repository Hygiene:** Decide disposition of `archive/` (269 legacy patch scripts & previous audit artifacts) and fix UTF-8 mojibake in `src/pages/Website.tsx`.
+1. **Owner Licensing Decision:** Choose between `Apache-2.0` and `AGPL-3.0-or-later` (see [docs/LICENSE_DECISION_REPORT.md](./docs/LICENSE_DECISION_REPORT.md)), add root `LICENSE`, set `package.json` `"license"` (retaining `"private": true`), and reconcile `README-DESKTOP.md` (`"All rights reserved"`) and bundled Bengali font notices (`Kalpurush.woff2`, `SolaimanLipi.woff2`).
+2. **Dependency Security Updates:** Merge vetted Dependabot security updates (`multer`, `react-router-dom`, safe patch bumps) and test major `vite` upgrade in isolation.
+3. **Contact & Support Privacy Review:** Owner decision on replacing personal phone numbers / WhatsApp invite links in UI support screens (`SystemAdmin.tsx`, `Support.tsx`) with dedicated community support channels.
+4. **Code Signing Certificate (Optional for Community Release):** Configure Authenticode certificate (`CSC_LINK` / `CSC_KEY_PASSWORD`) in GitHub Secrets when available, or publish transparently as SHA-256 verified unsigned community builds.
 
 ---
 
-## Short-Term Milestone — v1.2 (Hardening, Sync & Core Extensions)
+## Short-Term Milestone — v1.2 (Sync Completion, QA & Core Extensions)
 
 ### Stabilize Partially Implemented Subsystems
-- **Optional PostgreSQL Sync Server (`src/server/db.ts`, `src/server/migrations.ts`, `src/server/routes/api.ts`, `src/services/SyncService.ts`):**
-  - Remove hardcoded `'secret'` DB password fallback; support `DATABASE_URL` and `PG_*` consistently.
-  - Add missing `UNIQUE(id, institution_id)` constraint on `academic_classes` in `src/server/migrations.ts`.
-  - Protect `/api/pg/enroll` with admin/provisioning authentication.
-  - Align `SyncService.ts` endpoint URL (`/api/pg/sync/:domain`), implement delete & multi-domain sync, idempotency (`syncId`), and cursor-based pull sync.
-  - Update `deployment/Dockerfile` from Node 18 to Node 20 LTS.
+- **Optional PostgreSQL Sync Server (`src/server/routes/api.ts`, `src/services/SyncService.ts`):**
+  - Complete cursor-based pull sync, conflict resolution UI, idempotency keys (`syncId`), and multi-domain sync beyond `students` (currently gated off by default via `BIDDALOK_ENABLE_PG_SYNC=false` and `ENABLE_CLOUD_SYNC=false`).
 - **Modular SMS / Messaging Provider Interface (`src/services/messagingAdapter.ts`):** Replace the hardcoded `TestMessagingAdapter` with a pluggable provider configuration interface for institutional SMS gateways while preserving full offline queueing.
-- **Test Infrastructure Reliability:** Add global `fake-indexeddb` setup in Vitest so IndexedDB-backed characterization tests run cleanly without `MissingAPIError` stderr noise; replace mock-only assertions in `src/tests/phase6Media.test.ts` with real `DocumentService` tests.
+- **Test Infrastructure & Cleanup:** Add global `fake-indexeddb` setup in Vitest to eliminate `MissingAPIError` stderr noise; remove unused `@google/genai` dependency.
 
 ### Planned Domain Modules (from `src/data/capabilityRegistry.ts`)
 - **Student Promotion:** End-of-year batch class promotion preserving historical session enrollments (`enrollments` table).

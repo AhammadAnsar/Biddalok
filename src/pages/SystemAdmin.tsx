@@ -194,9 +194,18 @@ export const SystemAdmin: React.FC = () => {
   };
 
   const handleExecuteExport = async () => {
+    const cleanPass = (exportPassword || '').trim();
+    if (cleanPass.length < 8) {
+      const msg = isBn
+        ? 'ব্যাকআপ এনক্রিপশনের জন্য কমপক্ষে ৮ অক্ষরের একটি শক্তিশালী পাসওয়ার্ড দিন।'
+        : 'Please enter a backup encryption passphrase of at least 8 characters.';
+      toast.error(msg);
+      setFeedback({ type: 'error', msg });
+      return;
+    }
     setIsExporting(true);
     try {
-      const { serialized, manifest } = await createFullInstitutionBackup(exportPassword || undefined);
+      const { serialized, manifest } = await createFullInstitutionBackup(cleanPass);
       setExportSuccessManifest(manifest);
       const dateStr = new Date().toISOString().split('T')[0];
       const fileName = `Biddalok_Backup_${institution?.eiin || '100000'}_${dateStr}.bak`;

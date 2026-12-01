@@ -28,7 +28,10 @@ function computeFileSha256(filePath) {
 
 const checksums = {};
 const distFiles = fs.readdirSync(distDir);
+const BINARY_EXTS = ['.exe', '.msi', '.appimage', '.deb', '.dmg', '.zip'];
 for (const file of distFiles) {
+  const lower = file.toLowerCase();
+  if (!BINARY_EXTS.some((ext) => lower.endsWith(ext))) continue;
   const fullPath = path.join(distDir, file);
   const stat = fs.statSync(fullPath);
   if (stat.isFile()) {
@@ -45,9 +48,9 @@ for (const [file, info] of Object.entries(checksums)) {
   checksumsText += `${info.sha256}  ${file}\n`;
 }
 fs.writeFileSync(path.join(distDir, 'CHECKSUMS.sha256'), checksumsText, 'utf8');
-console.log('✓ Generated dist/CHECKSUMS.sha256');
+console.log('✓ Generated release/CHECKSUMS.sha256');
 
-// 3. Generate Signed Update Manifest (release-manifest.json)
+// 3. Generate Update Manifest (release-manifest.json)
 const installerFileName = `Biddalok by SoftDows Setup ${pkg.version}.exe`; // electron-builder default for win nsis is `${productName} Setup ${version}.exe`
 
 let installerPath = path.join(distDir, installerFileName);
@@ -75,6 +78,8 @@ if (!fs.existsSync(installerPath)) {
 
 const installerSha256 = checksums[actualInstallerName] ? checksums[actualInstallerName].sha256 : computeFileSha256(installerPath);
 const installerSize = checksums[actualInstallerName] ? checksums[actualInstallerName].size : fs.statSync(installerPath).size;
+const isCodeSigned = Boolean(process.env.CSC_LINK && process.env.CSC_KEY_PASSWORD);
+const isManifestSigned = Boolean(process.env.BIDDALOK_MANIFEST_SIG);
 
 const manifest = {
   version: pkg.version,
@@ -91,25 +96,30 @@ const manifest = {
   assets: {
     installer: {
       fileName: actualInstallerName,
-      downloadUrl: `https://github.com/AhammadAnsar/Biddalok/releases/download/v${pkg.version}/${actualInstallerName}`,
+      downloadUrl: `https://github.com/AhammadAnsar/Biddalok/releases/download/v${pkg.version}/${encodeURIComponent(actualInstallerName)}`,
       fileSizeBytes: installerSize,
       sha256: installerSha256,
-      signature: process.env.BIDDALOK_SIGNATURE || 'SIG_UNASSIGNED_DEV_BUILD',
+      signature: process.env.BIDDALOK_SIGNATURE || 'UNSIGNED_COMMUNITY_BUILD',
+      codeSigned: isCodeSigned,
       publisher: 'SoftDows (Developed by Ansar Ahammad)',
       os: 'win32',
       arch: 'x64'
     }
   },
   changelog: {
-    bn: `বিদ্যালোক সংস্করণ v${pkg.version} রিলিজ নোট:\n• সম্পূর্ণ রোলব্যাক-সেফ আপগ্রেড ও আনইনস্টলার ব্যবস্থা\n• ক্রিপ্টোগ্রাফিক সাইনড ম্যানিফেস্ট ও ইন্সটলার ভেরিফিকেশন\n• প্রাক-আপডেট রাইট ফ্লাশ ও স্বয়ংক্রিয় ডাটাবেজ ব্যাকআপ\n• আনইনস্টলেশন মোডে প্রাতিষ্ঠানিক ডাটাবেজ ডিফল্ট সংরক্ষণ`,
-    en: `Biddalok Release v${pkg.version}:\n• Rollback-safe upgrade and uninstaller architecture\n• Cryptographically signed manifest & installer verification\n• Preflight write flush & verified backup safety snapshot\n• Institutional user data preserved by default on uninstall`
+    bn: isCodeSigned
+      ? `বিদ্যালোক সংস্করণ v${pkg.version} রিলিজ নোট:\n• সম্পূর্ণ রোলব্যাক-সেফ আপগ্রেড ও আনইনস্টলার ব্যবস্থা\n• ডিজিটাল কোড-সাইনড উইন্ডোজ ইনস্টলার ও SHA-256 চেকসাম\n• প্রাক-আপডেট রাইট ফ্লাশ ও স্বয়ংক্রিয় ডাটাবেজ ব্যাকআপ\n• আনইনস্টলেশন মোডে প্রাতিষ্ঠানিক ডাটাবেজ ডিফল্ট সংরক্ষণ`
+      : `বিদ্যালোক সংস্করণ v${pkg.version} রিলিজ নোট:\n• সম্পূর্ণ রোলব্যাক-সেফ আপগ্রেড ও আনইনস্টলার ব্যবস্থা\n• SHA-256 চেকসাম যাচাইকৃত উইন্ডোজ ইনস্টলার (বর্তমানে আনসাইনড — Authenticode সার্টিফিকেট নেই)\n• প্রাক-আপডেট রাইট ফ্লাশ ও নিরাপদ ডাটাবেজ ব্যাকআপ\n• আনইনস্টলেশন মোডে প্রাতিষ্ঠানিক ডাটাবেজ ডিফল্ট সংরক্ষণ`,
+    en: isCodeSigned
+      ? `Biddalok Release v${pkg.version}:\n• Rollback-safe upgrade and uninstaller architecture\n• Authenticode-signed Windows installer with SHA-256 checksums\n• Preflight write flush & verified backup safety snapshot\n• Institutional user data preserved by default on uninstall`
+      : `Biddalok Release v${pkg.version}:\n• Rollback-safe upgrade and uninstaller architecture\n• SHA-256 verified Windows installer (UNSIGNED community build — no Authenticode code-signing certificate configured)\n• Preflight write flush & password-protected backup safety snapshot\n• Institutional user data preserved by default on uninstall`
   },
-  manifestSignature: process.env.BIDDALOK_MANIFEST_SIG || 'MANIFEST_SIG_DEV',
-  isDevelopmentUnsigned: !process.env.CSC_LINK && !process.env.BIDDALOK_SIGNATURE
+  manifestSignature: process.env.BIDDALOK_MANIFEST_SIG || 'UNSIGNED_MANIFEST',
+  isDevelopmentUnsigned: !isCodeSigned
 };
 
 fs.writeFileSync(path.join(distDir, 'release-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
-console.log('✓ Generated dist/release-manifest.json');
+console.log('✓ Generated release/release-manifest.json');
 
 // 4. Generate Software Bill of Materials (SBOM.json)
 const dependencies = pkg.dependencies || {};
@@ -155,7 +165,7 @@ const sbom = {
 };
 
 fs.writeFileSync(path.join(distDir, 'SBOM.json'), JSON.stringify(sbom, null, 2), 'utf8');
-console.log('✓ Generated dist/SBOM.json');
+console.log('✓ Generated release/SBOM.json');
 
 // 5. Generate Build Provenance (BUILD_PROVENANCE.json)
 const provenance = {
@@ -176,13 +186,13 @@ const provenance = {
     reproducible: true
   },
   security: {
-    codeSigningVerified: !!process.env.CSC_LINK || !!process.env.BIDDALOK_SIGNATURE,
-    signatureRequiredForRelease: true,
-    unsignedBuildAllowedForDevOnly: true
+    codeSigningVerified: isCodeSigned,
+    manifestSignatureVerified: isManifestSigned,
+    signingStatus: isCodeSigned ? 'signed' : 'unsigned'
   }
 };
 
 fs.writeFileSync(path.join(distDir, 'BUILD_PROVENANCE.json'), JSON.stringify(provenance, null, 2), 'utf8');
-console.log('✓ Generated dist/BUILD_PROVENANCE.json');
+console.log('✓ Generated release/BUILD_PROVENANCE.json');
 
 console.log('\nAll release artifacts generated successfully!\n');

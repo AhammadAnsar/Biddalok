@@ -182,7 +182,7 @@ function timingSafeEqual(a: string, b: string): boolean {
 /**
  * Generates a challenge code for the user based on date + school EIIN/Instance
  */
-export function generateSupportChallengeCode(eiinOrUser: string = '106103'): string {
+export function generateSupportChallengeCode(eiinOrUser: string = '000000'): string {
   const now = new Date();
   const day = String(now.getDate()).padStart(2, '0');
   const month = String(now.getMonth() + 1).padStart(2, '0');

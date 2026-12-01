@@ -54,7 +54,7 @@ describe('Committee Governance & Sub-Committees Workspace', () => {
     store.activatePresetSubCommittees('2026', ['sub_comm_sexual_harassment', 'sub_comm_anti_drug']);
     
     // Without members meeting sexual harassment rule, hasRuleViolations is true and isFullyCompliant is false
-    let tempCompliance = calculateMandatoryCompliance(useAppStore.getState().subCommittees);
+    const tempCompliance = calculateMandatoryCompliance(useAppStore.getState().subCommittees);
     expect(tempCompliance.score).toBe(4);
     expect(tempCompliance.hasRuleViolations).toBe(true);
     expect(tempCompliance.isFullyCompliant).toBe(false);

@@ -6,7 +6,7 @@ import { storageQueueManager } from '../store/asyncStorage';
 import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { recordAuditEvent } from '../security/auditLog';
-import { encryptBackupPayload, decryptBackupPayload } from '../security/backupCrypto';
+import { encryptBackupPayload, decryptBackupPayload, validateBackupPassphrase, generateEphemeralBackupPassphrase } from '../security/backupCrypto';
 import { 
   BackupManifest, 
   BackupPayload, 
@@ -25,11 +25,16 @@ function getDesktopApi() {
   return typeof window !== 'undefined' ? (window as any).desktopApi : null;
 }
 
-export async function createFullInstitutionBackup(password?: string): Promise<{
+export async function createFullInstitutionBackup(password: string): Promise<{
   envelope: any;
   serialized: string;
   manifest: BackupManifest;
 }> {
+  const passCheck = validateBackupPassphrase(password);
+  if (!passCheck.valid) {
+    throw new Error(passCheck.reason || 'A strong backup encryption passphrase is required.');
+  }
+
   await storageQueueManager.flushPendingWrites();
 
   if (!isDesktopApp() || !getDesktopApi()) {
@@ -68,7 +73,7 @@ export async function createFullInstitutionBackup(password?: string): Promise<{
     createdAtUTC: new Date().toISOString(),
     tableCounts,
     totalRecords,
-    encryptionEnabled: !!password,
+    encryptionEnabled: true,
     signature: 'unsigned',
     mediaReferences: []
   } as any;
@@ -81,7 +86,7 @@ export async function createFullInstitutionBackup(password?: string): Promise<{
     status: 'SUCCESS',
     severity: 'HIGH',
     userId: useAuthStore.getState().currentUser?.id,
-    details: { records: totalRecords, encryption: !!password }
+    details: { records: totalRecords, encryption: true }
   });
 
   return { envelope, serialized, manifest: envelope.manifest as BackupManifest };
@@ -92,7 +97,7 @@ export async function validateBackupArchive(
   password?: string
 ): Promise<DryRunValidationResult> {
   try {
-    const { payload, manifest, isLegacy } = await decryptBackupPayload(fileContent, password);
+    const { payload, manifest } = await decryptBackupPayload(fileContent, password);
 
     if (manifest && manifest.schemaVersion > CURRENT_SCHEMA_VERSION) {
       return { isValid: false, errors: ['Archive from a newer incompatible version.'] };
@@ -111,11 +116,9 @@ export async function validateBackupArchive(
       domainBreakdown: {}
     };
 
-    let totalIncoming = 0;
     for (const domain of DOMAIN_REGISTRY) {
       const incomingRows = Array.isArray((payload as any)[domain]) ? (payload as any)[domain] : [];
       const currentRows = Array.isArray(currentPayload[domain]) ? currentPayload[domain] : [];
-      totalIncoming += incomingRows.length;
       
       const currentIds = new Set(currentRows.map((r: any) => r.id));
       let overlaps = 0;
@@ -138,7 +141,7 @@ export async function validateBackupArchive(
     };
 
   } catch (err: any) {
-    if (err.message.includes('password') || err.message.includes('MAC')) {
+    if (err.message.includes('password') || err.message.includes('MAC') || err.message.includes('AUTHENTICATION_FAILED')) {
        return { isValid: false, errors: ['Decryption failed. Incorrect password or corrupt data.'] };
     }
     if (err.message.includes('CHECKSUM_MISMATCH')) {
@@ -164,7 +167,10 @@ export async function restoreInstitutionFromBackup(
     const token = localStorage.getItem('sessionToken') || '';
     
     if (options.createEmergencyBackupFirst) {
-      const { serialized } = await createFullInstitutionBackup();
+      const emergencyPass = options.emergencyBackupPassword && options.emergencyBackupPassword.trim().length >= 8
+        ? options.emergencyBackupPassword.trim()
+        : generateEphemeralBackupPassphrase();
+      const { serialized } = await createFullInstitutionBackup(emergencyPass);
       if (typeof window !== 'undefined' && getDesktopApi().fs?.writeEmergencyBackup) {
         await getDesktopApi().fs.writeEmergencyBackup(serialized);
       }

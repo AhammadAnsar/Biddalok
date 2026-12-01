@@ -37,9 +37,47 @@ function validateSession(token) {
   return user;
 }
 
-// Password Hashing (PBKDF2)
+// Password Hashing (PBKDF2-SHA-512) & Timing-Safe Verification
+const MIN_PASSWORD_LENGTH = 10;
+const BANNED_PASSWORDS = new Set([
+  '123456', '12345678', '123456789', '1234567890',
+  'password', 'password123', 'admin', 'admin123', 'admin@123',
+  'administrator', 'biddalok', 'biddalok123', 'school123',
+  'headmaster', 'teacher123'
+]);
+const ALLOWED_DOCUMENT_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'pdf']);
+
 function hashPassword(password, salt) {
   return crypto.pbkdf2Sync(password, salt, 100000, 64, 'sha512').toString('hex');
+}
+function verifyPasswordHash(password, salt, storedHash) {
+  if (!password || !salt || !storedHash) return false;
+  const computed = hashPassword(password, salt);
+  const a = Buffer.from(computed, 'utf8');
+  const b = Buffer.from(storedHash, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+function validateDesktopPasswordPolicy(password) {
+  const clean = typeof password === 'string' ? password.trim() : '';
+  if (clean.length < MIN_PASSWORD_LENGTH) {
+    return { valid: false, error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.` };
+  }
+  if (BANNED_PASSWORDS.has(clean.toLowerCase())) {
+    return { valid: false, error: 'This password is too common and prohibited.' };
+  }
+  return { valid: true };
+}
+function isPathContained(targetPath, allowedParentDir) {
+  if (!targetPath || !allowedParentDir) return false;
+  const resolvedParent = path.resolve(allowedParentDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (resolvedTarget === resolvedParent) return true;
+  const rel = path.relative(resolvedParent, resolvedTarget);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+function sanitizeSafeId(id) {
+  return String(id || '').replace(/[^a-zA-Z0-9_-]/g, '');
 }
 function generateSalt() {
   return crypto.randomBytes(16).toString('hex');
@@ -61,147 +99,6 @@ function runMigrations(dbInstance) {
   const row = dbInstance.prepare('SELECT version FROM schema_version ORDER BY version DESC LIMIT 1').get();
   const currentVersion = row ? row.version : 0;
 
-  if (currentVersion < 6) {
-    dbInstance.exec(`
-      BEGIN TRANSACTION;
-
-      CREATE TABLE IF NOT EXISTS hsp_stipend_applications (
-        id TEXT PRIMARY KEY,
-        institutionId TEXT NOT NULL,
-        studentId TEXT NOT NULL,
-        programCode TEXT NOT NULL DEFAULT 'HSP_PMEAT',
-        admissionSession TEXT NOT NULL,
-        currentSessionId TEXT,
-        templateVersion TEXT NOT NULL,
-        workflowStatus TEXT NOT NULL DEFAULT 'draft',
-        committeeDecision TEXT NOT NULL DEFAULT 'pending',
-        hspMisSyncStatus TEXT NOT NULL DEFAULT 'not_submitted',
-        revision INTEGER NOT NULL DEFAULT 1,
-        deviceId TEXT,
-        createdAt TEXT NOT NULL,
-        updatedAt TEXT NOT NULL,
-        rawJson TEXT NOT NULL,
-        UNIQUE(institutionId, studentId, admissionSession)
-      );
-
-      CREATE TABLE IF NOT EXISTS hsp_stipend_evidences (
-        id TEXT PRIMARY KEY,
-        applicationId TEXT NOT NULL,
-        institutionId TEXT NOT NULL,
-        studentId TEXT NOT NULL,
-        evidenceType TEXT NOT NULL,
-        documentId TEXT NOT NULL,
-        sha256 TEXT,
-        uploadedAt TEXT NOT NULL,
-        rawJson TEXT NOT NULL,
-        FOREIGN KEY(applicationId) REFERENCES hsp_stipend_applications(id) ON DELETE CASCADE
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_hsp_apps_inst_student ON hsp_stipend_applications(institutionId, studentId);
-      CREATE INDEX IF NOT EXISTS idx_hsp_evidences_app ON hsp_stipend_evidences(applicationId, evidenceType);
-
-      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (6, datetime('now'));
-      COMMIT;
-    `);
-  }
-
-  if (currentVersion < 5) {
-    dbInstance.exec(`
-      BEGIN TRANSACTION;
-    `);
-    try {
-      const tableInfo = dbInstance.prepare("PRAGMA table_info(students)").all();
-      const hasStudentId = tableInfo.some(c => c.name === 'studentId');
-      if (!hasStudentId) {
-        dbInstance.exec(`ALTER TABLE students ADD COLUMN studentId TEXT;`);
-      }
-    } catch (e) {
-      console.warn('Migration 5 studentId column check note:', e.message);
-    }
-    dbInstance.exec(`
-      INSERT INTO schema_version (version, applied_at) VALUES (5, datetime('now'));
-      COMMIT;
-    `);
-  }
-
-  if (currentVersion < 4) {
-    dbInstance.exec(`
-      BEGIN TRANSACTION;
-      
-      CREATE TABLE IF NOT EXISTS sync_outbox (
-        operationId TEXT PRIMARY KEY,
-        deviceId TEXT NOT NULL,
-        institutionId TEXT NOT NULL,
-        actorId TEXT NOT NULL,
-        domain TEXT NOT NULL,
-        action TEXT NOT NULL, -- 'upsert' or 'delete'
-        payload TEXT NOT NULL,
-        baseServerRevision INTEGER,
-        createdAt TEXT NOT NULL,
-        status TEXT NOT NULL -- 'pending', 'syncing', 'failed', 'conflict'
-      );
-      
-      CREATE TABLE IF NOT EXISTS sync_metadata (
-        domain TEXT PRIMARY KEY,
-        lastServerRevision INTEGER NOT NULL,
-        lastSyncAt TEXT NOT NULL
-      );
-
-      INSERT INTO schema_version (version, applied_at) VALUES (4, datetime('now'));
-      COMMIT;
-    `);
-  }
-
-  if (currentVersion < 3) {
-    dbInstance.exec(`
-      BEGIN TRANSACTION;
-      
-      CREATE TABLE IF NOT EXISTS studentAttendance (
-        id TEXT PRIMARY KEY,
-        studentId TEXT NOT NULL,
-        classId TEXT NOT NULL,
-        sectionId TEXT NOT NULL,
-        date TEXT NOT NULL,
-        status TEXT NOT NULL,
-        note TEXT,
-        createdAt TEXT NOT NULL,
-        updatedAt TEXT NOT NULL,
-        recordedBy TEXT NOT NULL,
-        rawJson TEXT,
-        FOREIGN KEY(studentId) REFERENCES students(id) ON DELETE CASCADE
-      );
-      
-      CREATE TABLE IF NOT EXISTS guardians (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        nameBn TEXT,
-        primaryContact TEXT NOT NULL,
-        relation TEXT,
-        nid TEXT,
-        occupation TEXT,
-        address TEXT,
-        createdAt TEXT NOT NULL,
-        updatedAt TEXT NOT NULL,
-        rawJson TEXT
-      );
-      
-      CREATE TABLE IF NOT EXISTS student_guardians (
-        id TEXT PRIMARY KEY,
-        studentId TEXT NOT NULL,
-        guardianId TEXT NOT NULL,
-        relation TEXT,
-        isEmergencyContact INTEGER DEFAULT 0,
-        isPrimary INTEGER DEFAULT 0,
-        rawJson TEXT,
-        FOREIGN KEY(studentId) REFERENCES students(id) ON DELETE CASCADE,
-        FOREIGN KEY(guardianId) REFERENCES guardians(id) ON DELETE CASCADE
-      );
-      
-      INSERT INTO schema_version (version, applied_at) VALUES (3, datetime('now'));
-      COMMIT;
-    `);
-  }
-  
   if (currentVersion < 2) {
     dbInstance.exec(`
       BEGIN TRANSACTION;
@@ -270,24 +167,149 @@ function runMigrations(dbInstance) {
         value TEXT
       );
 
-      INSERT INTO schema_version (version, applied_at) VALUES (2, datetime('now'));
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (2, datetime('now'));
       COMMIT;
     `);
 
-    // Bootstrap first admin securely
-    const existingAdmin = dbInstance.prepare('SELECT id FROM auth_users WHERE username = ?').get('admin');
-    if (!existingAdmin) {
-      const salt = generateSalt();
-      const passHash = hashPassword('admin123', salt);
-      dbInstance.prepare(
-        'INSERT INTO auth_users (id, username, passHash, salt, role, mustChangePassword) VALUES (?, ?, ?, ?, ?, ?)'
-      ).run('usr_admin_001', 'admin', passHash, salt, 'super_admin', 1);
+    // First-run installations start with zero auth_users and require interactive onboarding via auth:setup.
+    // Existing databases with previously created users are preserved untouched.
+  }
+
+  if (currentVersion < 3) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+      
+      CREATE TABLE IF NOT EXISTS studentAttendance (
+        id TEXT PRIMARY KEY,
+        studentId TEXT NOT NULL,
+        classId TEXT NOT NULL,
+        sectionId TEXT NOT NULL,
+        date TEXT NOT NULL,
+        status TEXT NOT NULL,
+        note TEXT,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        recordedBy TEXT NOT NULL,
+        rawJson TEXT,
+        FOREIGN KEY(studentId) REFERENCES students(id) ON DELETE CASCADE
+      );
+      
+      CREATE TABLE IF NOT EXISTS guardians (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        nameBn TEXT,
+        primaryContact TEXT NOT NULL,
+        relation TEXT,
+        nid TEXT,
+        occupation TEXT,
+        address TEXT,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT
+      );
+      
+      CREATE TABLE IF NOT EXISTS student_guardians (
+        id TEXT PRIMARY KEY,
+        studentId TEXT NOT NULL,
+        guardianId TEXT NOT NULL,
+        relation TEXT,
+        isEmergencyContact INTEGER DEFAULT 0,
+        isPrimary INTEGER DEFAULT 0,
+        rawJson TEXT,
+        FOREIGN KEY(studentId) REFERENCES students(id) ON DELETE CASCADE,
+        FOREIGN KEY(guardianId) REFERENCES guardians(id) ON DELETE CASCADE
+      );
+      
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (3, datetime('now'));
+      COMMIT;
+    `);
+  }
+
+  if (currentVersion < 4) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+      
+      CREATE TABLE IF NOT EXISTS sync_outbox (
+        operationId TEXT PRIMARY KEY,
+        deviceId TEXT NOT NULL,
+        institutionId TEXT NOT NULL,
+        actorId TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        action TEXT NOT NULL, -- 'upsert' or 'delete'
+        payload TEXT NOT NULL,
+        baseServerRevision INTEGER,
+        createdAt TEXT NOT NULL,
+        status TEXT NOT NULL -- 'pending', 'syncing', 'failed', 'conflict'
+      );
+      
+      CREATE TABLE IF NOT EXISTS sync_metadata (
+        domain TEXT PRIMARY KEY,
+        lastServerRevision INTEGER NOT NULL,
+        lastSyncAt TEXT NOT NULL
+      );
+
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (4, datetime('now'));
+      COMMIT;
+    `);
+  }
+
+  if (currentVersion < 5) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+    `);
+    try {
+      const tableInfo = dbInstance.prepare("PRAGMA table_info(students)").all();
+      const hasStudentId = tableInfo.some(c => c.name === 'studentId');
+      if (!hasStudentId) {
+        dbInstance.exec(`ALTER TABLE students ADD COLUMN studentId TEXT;`);
+      }
+    } catch (e) {
+      console.warn('Migration 5 studentId column check note:', e.message);
     }
+    dbInstance.exec(`
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (5, datetime('now'));
+      COMMIT;
+    `);
   }
 
   if (currentVersion < 6) {
     dbInstance.exec(`
       BEGIN TRANSACTION;
+
+      CREATE TABLE IF NOT EXISTS hsp_stipend_applications (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        studentId TEXT NOT NULL,
+        programCode TEXT NOT NULL DEFAULT 'HSP_PMEAT',
+        admissionSession TEXT NOT NULL,
+        currentSessionId TEXT,
+        templateVersion TEXT NOT NULL,
+        workflowStatus TEXT NOT NULL DEFAULT 'draft',
+        committeeDecision TEXT NOT NULL DEFAULT 'pending',
+        hspMisSyncStatus TEXT NOT NULL DEFAULT 'not_submitted',
+        revision INTEGER NOT NULL DEFAULT 1,
+        deviceId TEXT,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        UNIQUE(institutionId, studentId, admissionSession)
+      );
+
+      CREATE TABLE IF NOT EXISTS hsp_stipend_evidences (
+        id TEXT PRIMARY KEY,
+        applicationId TEXT NOT NULL,
+        institutionId TEXT NOT NULL,
+        studentId TEXT NOT NULL,
+        evidenceType TEXT NOT NULL,
+        documentId TEXT NOT NULL,
+        sha256 TEXT,
+        uploadedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        FOREIGN KEY(applicationId) REFERENCES hsp_stipend_applications(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_hsp_apps_inst_student ON hsp_stipend_applications(institutionId, studentId);
+      CREATE INDEX IF NOT EXISTS idx_hsp_evidences_app ON hsp_stipend_evidences(applicationId, evidenceType);
 
       CREATE TABLE IF NOT EXISTS enrollments (
         id TEXT PRIMARY KEY,
@@ -569,11 +591,11 @@ function initDatabase(mainWindow) {
       validateSender(event);
       if (!db) return { success: false, error: 'Database not ready' };
       
-      const user = db.prepare('SELECT * FROM auth_users WHERE username = ? AND isActive = 1').get(username);
+      const cleanUser = String(username || '').trim();
+      const user = db.prepare('SELECT * FROM auth_users WHERE username = ? AND isActive = 1').get(cleanUser);
       if (!user) return { success: false, error: 'Invalid credentials' };
 
-      const computedHash = hashPassword(password, user.salt);
-      if (computedHash !== user.passHash) {
+      if (!verifyPasswordHash(String(password || ''), user.salt, user.passHash)) {
         return { success: false, error: 'Invalid credentials' };
       }
 
@@ -595,17 +617,30 @@ function initDatabase(mainWindow) {
     try {
       validateSender(event);
       if (!db) return { success: false, error: 'Database not ready' };
-      if (!username || !password) return { success: false, error: 'Username and password required' };
+      const cleanUser = String(username || '').trim();
+      if (!cleanUser || !password) return { success: false, error: 'Username and password required' };
 
-      const cleanUser = String(username).trim();
+      const policy = validateDesktopPasswordPolicy(password);
+      if (!policy.valid) {
+        return { success: false, error: policy.error };
+      }
+
+      // Security gate: prevent unauthenticated re-onboarding / account takeover once an active admin exists
+      const existingUsers = db.prepare('SELECT id, username, role, mustChangePassword FROM auth_users').all();
+      const hasCompletedAdmin = existingUsers.some(
+        (u) => u.role === 'super_admin' && !u.mustChangePassword
+      );
+      if (hasCompletedAdmin) {
+        return { success: false, error: 'Administrator onboarding is already completed. Use authenticated password change instead.' };
+      }
+
       const salt = generateSalt();
       const passHash = hashPassword(password, salt);
 
-      const existingUser = db.prepare('SELECT id FROM auth_users WHERE username = ? OR role = ?').get(cleanUser, 'super_admin');
-      let userId = 'usr_admin_001';
+      const legacyBootstrapAdmin = existingUsers.find((u) => u.role === 'super_admin' && u.mustChangePassword);
+      const userId = legacyBootstrapAdmin ? legacyBootstrapAdmin.id : 'usr_admin_001';
 
-      if (existingUser) {
-        userId = existingUser.id;
+      if (legacyBootstrapAdmin) {
         db.prepare(
           'UPDATE auth_users SET username = ?, passHash = ?, salt = ?, role = ?, mustChangePassword = 0, isActive = 1 WHERE id = ?'
         ).run(cleanUser, passHash, salt, 'super_admin', userId);
@@ -624,6 +659,36 @@ function initDatabase(mainWindow) {
         token,
         user: { id: userId, username: cleanUser, role: 'super_admin', mustChangePassword: false }
       };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('auth:change-password', (event, token, currentPassword, newPassword) => {
+    try {
+      validateSender(event);
+      if (!db) return { success: false, error: 'Database not ready' };
+      const user = validateSession(token);
+      if (!user) return { success: false, error: 'Unauthorized: Valid session required.' };
+
+      if (!verifyPasswordHash(String(currentPassword || ''), user.salt, user.passHash)) {
+        return { success: false, error: 'Current password is incorrect.' };
+      }
+
+      const policy = validateDesktopPasswordPolicy(newPassword);
+      if (!policy.valid) {
+        return { success: false, error: policy.error };
+      }
+
+      const newSalt = generateSalt();
+      const newHash = hashPassword(String(newPassword), newSalt);
+      db.prepare('UPDATE auth_users SET passHash = ?, salt = ?, mustChangePassword = 0 WHERE id = ?')
+        .run(newHash, newSalt, user.id);
+
+      // Invalidate all other sessions for this user except the current session token
+      db.prepare('DELETE FROM auth_sessions WHERE userId = ? AND token != ?').run(user.id, token);
+
+      return { success: true };
     } catch (e) {
       return { success: false, error: e.message };
     }
@@ -722,7 +787,13 @@ function initDatabase(mainWindow) {
           const mediaDir = path.join(userDataPath, 'biddalok_media');
           if (!fs.existsSync(mediaDir)) fs.mkdirSync(mediaDir, { recursive: true });
           for (const [fName, base64Str] of Object.entries(payload.mediaFiles)) {
-            fs.writeFileSync(path.join(mediaDir, fName), Buffer.from(base64Str, 'base64'));
+            const safeName = path.basename(String(fName || ''));
+            if (!safeName || safeName.includes('..')) continue;
+            const targetPath = path.join(mediaDir, safeName);
+            if (!isPathContained(targetPath, mediaDir)) {
+              throw new Error(`Security Exception: Blocked unsafe media path in backup archive (${safeName}).`);
+            }
+            fs.writeFileSync(targetPath, Buffer.from(String(base64Str), 'base64'));
           }
         }
         for (const domain of allDomains) {
@@ -792,17 +863,17 @@ function initDatabase(mainWindow) {
     ipcMain.handle('db:migrate-phase5-dryrun', (event, token) => {
       try {
         validateSender(event);
-        validateSession(token);
+        const user = validateSession(token);
+        if (!user || user.role !== 'super_admin') return { success: false, error: 'Unauthorized' };
         
         // Fetch legacy students
         const legacyStudents = db.prepare('SELECT rawJson FROM students').all().map(r => JSON.parse(r.rawJson));
         
         const mappings = [];
-        let duplicateCount = 0;
-        let orphanCount = 0;
+        const duplicateCount = 0;
+        const orphanCount = 0;
         
         for (const ls of legacyStudents) {
-           // Provide mapping mapping logic here
            mappings.push({ originalId: ls.id, newStudentId: ls.id, name: ls.name });
         }
 
@@ -815,7 +886,8 @@ function initDatabase(mainWindow) {
     ipcMain.handle('db:migrate-phase5-execute', (event, token) => {
       try {
         validateSender(event);
-        validateSession(token);
+        const user = validateSession(token);
+        if (!user || user.role !== 'super_admin') return { success: false, error: 'Unauthorized' };
         db.exec('BEGIN EXCLUSIVE TRANSACTION');
         
         const legacyStudents = db.prepare('SELECT rawJson FROM students').all().map(r => JSON.parse(r.rawJson));
@@ -848,7 +920,17 @@ function initDatabase(mainWindow) {
     ipcMain.handle('db:store-document', (event, token, docMeta, bufferData) => {
       try {
         validateSender(event);
-        validateSession(token);
+        const user = validateSession(token);
+        if (!user) return { success: false, error: 'Unauthorized: Valid session required.' };
+
+        const safeDocId = sanitizeSafeId(docMeta?.id);
+        if (!safeDocId) return { success: false, error: 'Invalid document identifier.' };
+
+        const rawExt = String(docMeta?.mimeType || '').split('/')[1]?.toLowerCase() || '';
+        const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+        if (!ALLOWED_DOCUMENT_EXTS.has(ext)) {
+          return { success: false, error: `Disallowed document MIME type: ${docMeta?.mimeType || 'unknown'}` };
+        }
         
         const userDataPath = app.getPath('userData');
         const mediaDir = path.join(userDataPath, 'biddalok_media');
@@ -856,27 +938,34 @@ function initDatabase(mainWindow) {
           fs.mkdirSync(mediaDir, { recursive: true });
         }
 
-        const ext = docMeta.mimeType.split('/')[1] || 'bin';
-        const storageKey = docMeta.id + '.' + ext;
+        const storageKey = safeDocId + '.' + ext;
         const filePath = path.join(mediaDir, storageKey);
+        if (!isPathContained(filePath, mediaDir)) {
+          return { success: false, error: 'Security Exception: Path traversal blocked.' };
+        }
+
+        const buf = Buffer.isBuffer(bufferData) ? bufferData : Buffer.from(bufferData);
+        if (buf.length > 10 * 1024 * 1024) {
+          return { success: false, error: 'Document exceeds 10MB size limit.' };
+        }
 
         const hashSum = crypto.createHash('sha256');
-        hashSum.update(bufferData);
+        hashSum.update(buf);
         const sha256 = hashSum.digest('hex');
 
         if (docMeta.expectedSha256 && docMeta.expectedSha256 !== sha256) {
           throw new Error('Hash mismatch. File corrupted during transfer.');
         }
 
-        fs.writeFileSync(filePath, bufferData);
+        fs.writeFileSync(filePath, buf);
 
         const stmt = db.prepare('INSERT OR REPLACE INTO documents (id, ownerType, ownerId, mimeType, byteSize, sha256, storageKey, source, createdAt, version, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         stmt.run(
-          docMeta.id,
+          safeDocId,
           docMeta.ownerType || '',
           docMeta.ownerId || '',
           docMeta.mimeType,
-          bufferData.length,
+          buf.length,
           sha256,
           storageKey,
           docMeta.source || 'upload',
@@ -885,7 +974,7 @@ function initDatabase(mainWindow) {
           'active'
         );
 
-        return { success: true, sha256, storageKey, id: docMeta.id };
+        return { success: true, sha256, storageKey, id: safeDocId };
       } catch (e) {
         return { success: false, error: e.message };
       }
@@ -894,7 +983,6 @@ function initDatabase(mainWindow) {
     ipcMain.handle('db:read-document', (event, token, documentId) => {
       try {
         validateSender(event);
-        // validateSession(token); // some images need to load during auth/startup, need careful checks
 
         const stmt = db.prepare('SELECT * FROM documents WHERE id = ? AND status = ?');
         const doc = stmt.get(documentId, 'active');
@@ -902,8 +990,19 @@ function initDatabase(mainWindow) {
           return { success: false, error: 'Document not found' };
         }
 
+        // Only institution branding assets may be read without a session (e.g., login screen logo).
+        // All student, staff, committee, and stipend evidence documents strictly require authentication.
+        if (String(doc.ownerType || '').toLowerCase() !== 'institution') {
+          const user = validateSession(token);
+          if (!user) return { success: false, error: 'Unauthorized: Valid session required.' };
+        }
+
         const userDataPath = app.getPath('userData');
-        const filePath = path.join(userDataPath, 'biddalok_media', doc.storageKey);
+        const mediaDir = path.join(userDataPath, 'biddalok_media');
+        const filePath = path.join(mediaDir, path.basename(String(doc.storageKey || '')));
+        if (!isPathContained(filePath, mediaDir)) {
+          return { success: false, error: 'Security Exception: Invalid document storage path.' };
+        }
         
         if (!fs.existsSync(filePath)) {
            return { success: false, error: 'File missing on disk' };
@@ -925,21 +1024,17 @@ function initDatabase(mainWindow) {
         
         const userDataPath = app.getPath('userData');
         const dbPath = path.join(userDataPath, 'Database', 'biddalok_offline.sqlite');
-        const mediaPath = path.join(userDataPath, 'biddalok_media');
         const backupPath = path.join(userDataPath, 'pre_upgrade_backup');
         
         // Quiesce writes
         db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
         
-        // Check free space (approximate using statfs if possible, or just skip if Node < 18 doesn't have statfs)
-        // We will just do a basic copy
         if (!fs.existsSync(backupPath)) fs.mkdirSync(backupPath, { recursive: true });
         
         if (fs.existsSync(dbPath)) {
            fs.copyFileSync(dbPath, path.join(backupPath, 'biddalok_offline.sqlite.bak'));
         }
         
-        // Basic check for free space would go here. We assume sufficient space for now.
         return { success: true, backupPath };
       } catch (e) {
         return { success: false, error: e.message };
@@ -954,19 +1049,27 @@ function initDatabase(mainWindow) {
       const isSystemSettings = domain === 'system_settings';
       const isSettingsRead = isSystemSettings && (action === 'getAll' || action === 'getSettings');
       const isSettingsWrite = isSystemSettings && (action === 'insertOrReplace' || action === 'saveSettings');
-      const isLocalRead = action === 'getAll' || action === 'queryStudents' || action === 'getSettings';
 
       let user = null;
       if (token) {
         user = validateSession(token);
       }
 
-      if (!user && !isLocalRead && !isSettingsWrite) {
+      // Check whether initial administrator onboarding has been completed
+      const authUserCountRow = db.prepare('SELECT COUNT(*) as count FROM auth_users').get();
+      const isInitialOnboarding = !authUserCountRow || authUserCountRow.count === 0;
+
+      // Strict default-deny:
+      // - Unauthenticated reads are ONLY allowed for system_settings (login screen institution branding).
+      // - Unauthenticated writes are ONLY allowed for system_settings during first-run onboarding (0 users).
+      // - All student, staff, attendance, guardian, and outbox operations strictly require a valid session.
+      const allowUnauthenticated = isSettingsRead || (isSettingsWrite && isInitialOnboarding);
+      if (!user && !allowUnauthenticated) {
         return { success: false, error: 'Unauthorized: Valid session required.' };
       }
 
-      const userId = user ? user.id : 'system_bootstrap';
-      const isPrivileged = user ? (user.role === 'super_admin' || user.role === 'admin') : true;
+      const userId = user ? user.id : 'onboarding_bootstrap';
+      const isPrivileged = Boolean(user && (user.role === 'super_admin' || user.role === 'admin'));
       if (user && user.mustChangePassword && action !== 'changePassword') { 
         return { success: false, error: 'Forbidden: Must change password first' }; 
       }
@@ -1163,7 +1266,7 @@ function initDatabase(mainWindow) {
              if (!instId) instId = 'local_institution';
           }
           
-          let deviceId = 'local_device';
+          const deviceId = 'local_device';
           db.prepare(`
             INSERT INTO sync_outbox (
               operationId, deviceId, institutionId, actorId, domain, action, payload, baseServerRevision, createdAt, status

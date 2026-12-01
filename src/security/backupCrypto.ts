@@ -1,26 +1,34 @@
 /**
  * Authenticated Encryption & Cryptographic Verification Engine for Biddalok Backups
- * 
- * Complies with F-05, F-18 & Phase 5:
- * - Replaces fixed XOR/Base64 with AES-256-GCM authenticated encryption.
- * - Uses PBKDF2-SHA-256 key derivation with 100,000 iterations.
- * - Generates fresh, cryptographically strong random salt (16 bytes) and IV (12 bytes) per backup.
- * - End-to-end payload checksum validation using SHA-256.
- * - Backward-compatible legacy decryption adapter for older backups.
+ *
+ * Security Properties:
+ * - AES-256-GCM authenticated encryption (128-bit authentication tag).
+ * - PBKDF2-SHA-256 key derivation with 100,000 iterations.
+ * - Fresh CSPRNG salt (16 bytes) and IV (12 bytes) per backup archive.
+ * - End-to-end plaintext SHA-256 integrity checksum + immediate decrypt dry-run.
+ * - Mandatory user-provided encryption passphrase (no static fallback key for new exports).
+ * - Explicit legacy decryption migration adapter for pre-1.1.0 archives.
  */
 
 import { BackupPayload, BackupManifest, EncryptedBackupEnvelope } from '../types/backup';
 
-const DEFAULT_SYSTEM_BACKUP_PHRASE = 'BIDDALOK-ERP-CANONICAL-2026-SYSTEM-KEY';
+const LEGACY_SYSTEM_BACKUP_PHRASE = 'BIDDALOK-ERP-CANONICAL-2026-SYSTEM-KEY';
 const PBKDF2_ITERATIONS = 100000;
 const AES_KEY_LENGTH = 256;
 const GCM_TAG_LENGTH = 128;
 const BACKUP_MAGIC = 'BIDDALOK_ENCRYPTED_BACKUP_V5';
 const LEGACY_XOR_KEY = 'BD-ERP-2026-SECURE-BACKUP-KEY-V1';
 
-/**
- * Returns the environment's SubtleCrypto instance
- */
+export const MIN_BACKUP_PASSPHRASE_LENGTH = 8;
+
+export interface DecryptBackupOptions {
+  /**
+   * Explicitly allow migrating legacy pre-1.1.0 passwordless/XOR backups.
+   * Defaults to false so modern encrypted backups require the user's passphrase.
+   */
+  allowLegacyFallback?: boolean;
+}
+
 function getSubtleCrypto(): SubtleCrypto {
   if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.subtle) {
     return globalThis.crypto.subtle;
@@ -31,30 +39,18 @@ function getSubtleCrypto(): SubtleCrypto {
   throw new Error('WebCrypto SubtleCrypto is not available in the current runtime environment.');
 }
 
-/**
- * Converts a string to UTF-8 Uint8Array
- */
 function encodeUtf8(str: string): Uint8Array {
   return new TextEncoder().encode(str);
 }
 
-/**
- * Converts a UTF-8 ArrayBuffer/Uint8Array to string
- */
 function decodeUtf8(buf: ArrayBuffer | Uint8Array): string {
   return new TextDecoder().decode(buf);
 }
 
-/**
- * Converts Uint8Array to Hex string
- */
 export function uint8ArrayToHex(arr: Uint8Array): string {
   return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/**
- * Converts Hex string to Uint8Array
- */
 export function hexToUint8Array(hex: string): Uint8Array {
   const cleanHex = hex.trim();
   if (cleanHex.length % 2 !== 0) {
@@ -67,9 +63,6 @@ export function hexToUint8Array(hex: string): Uint8Array {
   return bytes;
 }
 
-/**
- * Converts ArrayBuffer to Base64
- */
 export function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = '';
@@ -80,9 +73,6 @@ export function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-/**
- * Converts Base64 to ArrayBuffer
- */
 export function base64ToArrayBuffer(base64: string): ArrayBuffer {
   const binary = atob(base64.trim());
   const bytes = new Uint8Array(binary.length);
@@ -92,9 +82,6 @@ export function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-/**
- * Computes SHA-256 hash of a string payload
- */
 export async function computeSha256(data: string): Promise<string> {
   const subtle = getSubtleCrypto();
   const buffer = encodeUtf8(data);
@@ -102,20 +89,43 @@ export async function computeSha256(data: string): Promise<string> {
   return uint8ArrayToHex(new Uint8Array(hashBuffer));
 }
 
-/**
- * Derives a 256-bit AES-GCM CryptoKey using PBKDF2-SHA-256
- */
+export function validateBackupPassphrase(password?: string): { valid: boolean; reason?: string } {
+  const trimmed = (password || '').trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      reason: `A backup encryption passphrase of at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters is required.`,
+    };
+  }
+  if (trimmed.length < MIN_BACKUP_PASSPHRASE_LENGTH) {
+    return {
+      valid: false,
+      reason: `Backup passphrase must be at least ${MIN_BACKUP_PASSPHRASE_LENGTH} characters long.`,
+    };
+  }
+  if (trimmed === LEGACY_SYSTEM_BACKUP_PHRASE || trimmed === LEGACY_XOR_KEY) {
+    return {
+      valid: false,
+      reason: 'Default system keys are prohibited. Provide a unique institution-specific passphrase.',
+    };
+  }
+  return { valid: true };
+}
+
+export function generateEphemeralBackupPassphrase(): string {
+  const bytes = new Uint8Array(24);
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+    return uint8ArrayToHex(bytes);
+  }
+  throw new Error('CSPRNG (getRandomValues) is not available');
+}
+
 async function deriveAesGcmKey(password: string, salt: Uint8Array): Promise<CryptoKey> {
   const subtle = getSubtleCrypto();
-  const rawKey = encodeUtf8(password || DEFAULT_SYSTEM_BACKUP_PHRASE);
+  const rawKey = encodeUtf8(password);
 
-  const baseKey = await subtle.importKey(
-    'raw',
-    rawKey,
-    'PBKDF2',
-    false,
-    ['deriveKey']
-  );
+  const baseKey = await subtle.importKey('raw', rawKey, 'PBKDF2', false, ['deriveKey']);
 
   return subtle.deriveKey(
     {
@@ -135,15 +145,20 @@ async function deriveAesGcmKey(password: string, salt: Uint8Array): Promise<Cryp
 }
 
 /**
- * Encrypts a full backup payload with AES-256-GCM and generates a complete Envelope
+ * Encrypts a full backup payload with AES-256-GCM using a mandatory user-supplied passphrase.
  */
 export async function encryptBackupPayload(
   payload: BackupPayload,
   manifestPartial: Omit<BackupManifest, 'checksumSha256' | 'encryptionMetadata' | 'verification'>,
-  password?: string
+  password: string
 ): Promise<{ envelope: EncryptedBackupEnvelope; serialized: string }> {
+  const validation = validateBackupPassphrase(password);
+  if (!validation.valid) {
+    throw new Error(`BACKUP_PASSPHRASE_REQUIRED: ${validation.reason}`);
+  }
+
   const subtle = getSubtleCrypto();
-  const effectivePassword = password && password.trim().length > 0 ? password.trim() : DEFAULT_SYSTEM_BACKUP_PHRASE;
+  const effectivePassword = password.trim();
 
   // 1. Serialize payload & compute plaintext SHA-256 checksum
   const serializedPayload = JSON.stringify(payload);
@@ -175,9 +190,10 @@ export async function encryptBackupPayload(
 
   const encryptedData = arrayBufferToBase64(ciphertextBuffer);
 
-  // 5. Build full manifest (CRITICAL: NEVER include secret keys in manifest!)
+  // 5. Build full manifest (never include secret keys in manifest)
   const manifest: BackupManifest = {
     ...manifestPartial,
+    encryptionEnabled: true,
     checksumSha256,
     encryptionMetadata: {
       algorithm: 'AES-256-GCM',
@@ -231,19 +247,19 @@ export async function encryptBackupPayload(
 }
 
 /**
- * Decrypts a backup file with AES-256-GCM, validating authentication tag and checksum
- * Also handles legacy backup format gracefully.
+ * Decrypts a backup file with AES-256-GCM, validating authentication tag and checksum.
+ * Legacy pre-1.1.0 passwordless/XOR archives are only accepted when `options.allowLegacyFallback` is true.
  */
 export async function decryptBackupPayload(
   fileContent: string,
-  password?: string
+  password?: string,
+  options: DecryptBackupOptions = {}
 ): Promise<{ payload: BackupPayload; manifest?: BackupManifest; isLegacy: boolean }> {
   const content = fileContent.trim();
   if (!content) {
     throw new Error('EMPTY_BACKUP_PAYLOAD: The provided backup file is empty.');
   }
 
-  // Attempt to parse as JSON envelope
   let parsedJson: any = null;
   try {
     parsedJson = JSON.parse(content);
@@ -263,11 +279,20 @@ export async function decryptBackupPayload(
       throw new Error('UNSUPPORTED_ENCRYPTION_ALGORITHM: Backup uses unknown encryption.');
     }
 
+    const suppliedPassword = (password || '').trim();
+    const effectivePassword = suppliedPassword
+      ? suppliedPassword
+      : options.allowLegacyFallback
+        ? LEGACY_SYSTEM_BACKUP_PHRASE
+        : '';
+
+    if (!effectivePassword) {
+      throw new Error('BACKUP_PASSPHRASE_REQUIRED: Enter the backup encryption passphrase to decrypt this archive.');
+    }
+
     const salt = hexToUint8Array(encryptionMetadata.saltHex);
     const iv = hexToUint8Array(encryptionMetadata.ivHex);
     const subtle = getSubtleCrypto();
-
-    const effectivePassword = password && password.trim().length > 0 ? password.trim() : DEFAULT_SYSTEM_BACKUP_PHRASE;
     const aesKey = await deriveAesGcmKey(effectivePassword, salt);
 
     let decryptedBuffer: ArrayBuffer;
@@ -288,7 +313,6 @@ export async function decryptBackupPayload(
 
     const decryptedString = decodeUtf8(decryptedBuffer);
 
-    // Verify SHA-256 Checksum against manifest
     const actualChecksum = await computeSha256(decryptedString);
     if (envelope.manifest.checksumSha256 && actualChecksum !== envelope.manifest.checksumSha256) {
       throw new Error('CHECKSUM_MISMATCH: Decrypted payload does not match manifest integrity checksum.');
@@ -304,11 +328,11 @@ export async function decryptBackupPayload(
     return {
       payload,
       manifest: envelope.manifest,
-      isLegacy: false,
+      isLegacy: !suppliedPassword && Boolean(options.allowLegacyFallback),
     };
   }
 
-  // CASE 2: Legacy XOR encrypted base64 string
+  // CASE 2: Legacy XOR encrypted base64 string (migration compatibility)
   let legacyDecryptedStr = '';
   try {
     const decodedB64 = atob(content);
@@ -335,7 +359,7 @@ export async function decryptBackupPayload(
     }
   }
 
-  // CASE 3: Raw plaintext JSON backup (legacy unencrypted)
+  // CASE 3: Raw plaintext JSON backup (legacy unencrypted migration compatibility)
   if (parsedJson && typeof parsedJson === 'object' && (parsedJson.students || parsedJson.institution || parsedJson.classes)) {
     return {
       payload: parsedJson,

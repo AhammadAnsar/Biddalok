@@ -1,0 +1,17 @@
+# Gitleaks configuration for Biddalok (বিদ্যালোক)
+# Extends the full official default ruleset without disabling any detectors.
+
+title = "Biddalok Secret Detection Configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "PMEAT HSP 30-question form schema field identifiers (verified non-secret TypeScript property keys in hspFormDefinition.ts)"
+paths = [
+  '''^src/pages/scholarships/hsp/hspFormDefinition\.ts$'''
+]
+regexTarget = "line"
+regexes = [
+  '''^\s*key:\s*'q[0-9]{1,2}_[A-Za-z]+',\s*$'''
+]

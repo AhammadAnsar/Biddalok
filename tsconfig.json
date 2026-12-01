@@ -25,6 +25,7 @@
   },
   "exclude": [
     "Biddalok_Audit_Evidence",
+    "Biddalok - GitHub Ready",
     "archive",
     "release",
     "dist"

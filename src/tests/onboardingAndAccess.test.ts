@@ -84,7 +84,7 @@ describe('Onboarding Form Input Sanitization & Script Enforcement', () => {
 describe('Onboarding Page-3 Admin Username Default Logic', () => {
   it('defaults to EIIN if EIIN is provided in Step 1', () => {
     const step1Eiin = '105820';
-    let isUsernameCustomized = false;
+    const isUsernameCustomized = false;
     let username = '';
 
     if (!isUsernameCustomized) {
@@ -96,7 +96,7 @@ describe('Onboarding Page-3 Admin Username Default Logic', () => {
 
   it('defaults to admin if EIIN is not provided in Step 1', () => {
     const step1Eiin = '';
-    let isUsernameCustomized = false;
+    const isUsernameCustomized = false;
     let username = '';
 
     if (!isUsernameCustomized) {

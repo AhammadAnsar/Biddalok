@@ -1,23 +1,22 @@
-# Application Screenshots Guide (Privacy-Safe)
+# Application Screenshots (Privacy-Safe, Synthetic Data Only)
 
-To maintain strict student and institutional privacy, **never capture screenshots from a live school database**. All repository screenshots must be generated using **synthetic test data only**.
+All screenshots in this directory were captured directly from the running `v1.1.0` production build (`dist/`) using **100% synthetic demo data** (`Adarsha Model High School (Synthetic Demo)`, EIIN `000000`, fictional students `Arafat Sample`, `Nusrat Example`, `Tanvir Demo`, `Mehedi Test`, `Farhana Synthetic` with `0170000000x` placeholder numbers). **Zero real student, guardian, staff, or institutional records appear in any image.**
 
-## Recommended Screenshot Set
+## Verified Screenshot Inventory (`1440×900` PNG)
 
-Once captured, save optimized PNG files (`1280×800` or `1440×900`, `< 500 KB` each) in this directory and reference them from `README.md` and `README.bn.md`:
+| File | Module / Screen | Description |
+| :--- | :--- | :--- |
+| `01-onboarding.png` | First-Run Onboarding Wizard | Clean institution setup workflow (no default admin password) |
+| `02-login.png` | Authentication Screen | PBKDF2-backed bilingual login interface |
+| `03-dashboard.png` | Executive Dashboard | Offline & secure status badge, KPI summary cards, class statistics table |
+| `04-students.png` | Student Directory | Virtualized student registry with filters, profile, and migration controls |
+| `05-id-card.png` | CR-80 Student ID Card Studio | Front & back CR-80 (`54mm × 85.6mm`) live preview with QR code |
+| `06-exam.png` | Examination Dashboard | Internal exam overview, GPA bands, settings, routines, mark entry, and reports |
+| `07-scholarships.png` | Scholarships & Stipends | Revenue scholarship, PMEAT HSP stipend, and register PDF workspace |
+| `08-activities.png` | Co-Curricular Activities (CCAM) | Official DSHE 36-activity catalog, clubs/scouts, assembly, and jersey tracking |
 
-1. `01-onboarding-or-login.png` — Onboarding Wizard / Login screen (Bengali/English toggle visible)
-2. `02-dashboard.png` — Main Executive Dashboard with synthetic metrics
-3. `03-student-directory.png` — Student Directory & Profile Modal (synthetic names & `01700000001` phones)
-4. `04-student-id-card.png` — CR-80 Format-1 Student ID Card Studio (Front & Back preview)
-5. `05-exam-mark-entry.png` — Examination Mark Entry Grid / Tabulation Sheet
-6. `06-hsp-stipend.png` — PMEAT HSP Stipend Application Workspace (synthetic form values)
-7. `07-ccam-activities.png` — Co-Curricular Activities Management (DSHE 36 items & event register)
+## Privacy Rule for Future Screenshot Updates
 
-## How to Capture Safely
-
-1. Start the application cleanly in an isolated browser profile or fresh Electron test data directory (`npm run dev` or `npm run electron:dev`).
-2. Complete onboarding with a fictional institution name (e.g., `Adarsha Model High School`, EIIN `000000`).
-3. Add 3–5 synthetic student records (e.g., `Test Student 01`, mobile `01700000001`, BRN `20110000000000001`).
-4. Capture full-window screenshots without OS taskbar clutter or personal browser bookmarks.
-5. Inspect every screenshot before committing to confirm zero real personal names, phone numbers, NIDs, or school EIINs appear.
+1. **Never capture screenshots from a live school database.**
+2. Always use an isolated clean browser profile or temporary Electron data directory seeded exclusively with clearly synthetic names, `000000` EIIN, and `0170000000x` phone numbers.
+3. Visually inspect every image before committing to confirm zero real PII, browser bookmarks, or personal OS desktop elements appear.

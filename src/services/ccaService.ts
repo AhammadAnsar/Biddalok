@@ -1970,7 +1970,7 @@ class CcaService {
       const clsObj = classMap.get(histClassId);
       const secObj = histSecId ? sectionMap.get(histSecId) : undefined;
 
-      let resolvedName = student?.name || '';
+      const resolvedName = student?.name || '';
       let resolvedNameBn = student?.nameBn || student?.name || '';
       if (!resolvedNameBn || resolvedNameBn === a.studentId || resolvedNameBn.startsWith('SP-') || resolvedNameBn.startsWith('sp-')) {
         resolvedNameBn = resolvedName || 'শিক্ষার্থী';

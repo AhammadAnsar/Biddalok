@@ -40,7 +40,8 @@ export async function runMigrations() {
         id UUID PRIMARY KEY,
         institution_id UUID NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
         name VARCHAR(100) NOT NULL,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(id, institution_id)
       );
 
       CREATE TABLE IF NOT EXISTS students (

@@ -1,62 +1,45 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
+import 'fake-indexeddb/auto';
 import { DocumentService } from '../services/documentService';
 
-describe('Phase 06 Unified Media Service', () => {
-  let mockDesktopApi: any;
-  let mockDbData: any;
-
+describe('Phase 06 Unified Media Service (Real DocumentService)', () => {
   beforeEach(() => {
-    mockDbData = {
-      documents: [],
-      files: {}
-    };
-
-    mockDesktopApi = {
-      db: {
-        storeDocument: vi.fn(async (token, meta, buffer) => {
-          if (meta.expectedSha256 && meta.expectedSha256 !== 'validhash') {
-            return { success: false, error: 'Hash mismatch' };
-          }
-          mockDbData.documents.push(meta);
-          mockDbData.files[meta.id] = buffer;
-          return { success: true, sha256: 'validhash', id: meta.id };
-        }),
-        readDocument: vi.fn(async (token, id) => {
-          const doc = mockDbData.documents.find((d: any) => d.id === id);
-          if (!doc) return { success: false, error: 'Not found' };
-          const buffer = mockDbData.files[id];
-          if (!buffer) return { success: false, error: 'File missing on disk' };
-          return { success: true, buffer, mimeType: doc.mimeType, sha256: 'validhash' };
-        })
-      }
-    };
-    
-    (global as any).window = { desktopApi: mockDesktopApi };
-    (global as any).localStorage = { getItem: () => 'token', setItem: () => {} };
+    // Ensure BrowserDocumentAdapter path is exercised via fake-indexeddb
+    if (typeof (globalThis as any).window !== 'undefined') {
+      delete (globalThis as any).window.desktopApi;
+    }
   });
 
-  it('stores document and preserves SHA256', async () => {
-    const meta = { id: 'doc1', mimeType: 'image/png', byteSize: 4 };
+  it('stores document via DocumentService and preserves SHA-256 hash', async () => {
+    const buffer = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const storeRes = await DocumentService.storeDocument(
+      { id: 'doc_real_1', mimeType: 'image/png', byteSize: buffer.byteLength, ownerType: 'student', ownerId: 's1' },
+      buffer
+    );
+    expect(storeRes.success).toBe(true);
+    expect(storeRes.id).toBe('doc_real_1');
+    expect(storeRes.sha256).toMatch(/^[a-f0-9]{64}$/);
+
+    const readRes = await DocumentService.readDocument('doc_real_1');
+    expect(readRes.success).toBe(true);
+    expect(readRes.mimeType).toBe('image/png');
+    expect(readRes.sha256).toBe(storeRes.sha256);
+    expect(new Uint8Array(readRes.buffer!)).toEqual(buffer);
+  });
+
+  it('rejects tampered document when expectedSha256 does not match actual bytes', async () => {
     const buffer = new Uint8Array([1, 2, 3, 4]);
-    const res = await mockDesktopApi.db.storeDocument('token', meta, buffer);
-    expect(res.success).toBe(true);
-    expect(res.sha256).toBe('validhash');
-    expect(mockDbData.files['doc1']).toBeDefined();
+    const res = await DocumentService.storeDocument(
+      { id: 'doc_real_tampered', mimeType: 'image/png', byteSize: 4, expectedSha256: '0'.repeat(64) },
+      buffer
+    );
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/Hash mismatch/i);
   });
 
-  it('rejects tampered document', async () => {
-    const meta = { id: 'doc2', mimeType: 'image/png', byteSize: 4, expectedSha256: 'invalid' };
-    const buffer = new Uint8Array([1, 2, 3, 4]);
-    const res = await mockDesktopApi.db.storeDocument('token', meta, buffer);
+  it('reports missing document cleanly without throwing', async () => {
+    const res = await DocumentService.readDocument('doc_nonexistent_999');
     expect(res.success).toBe(false);
-    expect(res.error).toBe('Hash mismatch');
-  });
-
-  it('reports missing bytes as incomplete recovery', async () => {
-    mockDbData.documents.push({ id: 'doc3', mimeType: 'application/pdf' });
-    // File missing from disk
-    const res = await mockDesktopApi.db.readDocument('token', 'doc3');
-    expect(res.success).toBe(false);
-    expect(res.error).toBe('File missing on disk');
+    expect(res.error).toMatch(/Document not found/i);
   });
 });

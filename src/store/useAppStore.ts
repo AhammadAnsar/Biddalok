@@ -4318,7 +4318,7 @@ export const useAppStore = create<AppState>()(
  exportFullBackupAsync: async (password?: string) => {
    assertPermission('backup:export', 'Export System Backup');
    const { createFullInstitutionBackup } = await import('../services/backupService');
-   return createFullInstitutionBackup(password);
+   return createFullInstitutionBackup(password || '');
  },
 
  restoreBackupAsync: async (options: any) => {

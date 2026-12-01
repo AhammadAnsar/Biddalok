@@ -53,7 +53,17 @@ app.use('/api', (req, res, next) => {
   return applyRateLimit(req, res, next);
 });
 app.use('/api', validateOriginAndCsrf);
+const isPgSyncEnabled = process.env.BIDDALOK_ENABLE_PG_SYNC === 'true';
+if (isPgSyncEnabled) {
   app.use('/api/pg', apiRouter);
+} else {
+  app.use('/api/pg', (_req: Request, res: Response) => {
+    res.status(503).json({
+      success: false,
+      error: 'PostgreSQL sync API is disabled by default. Set BIDDALOK_ENABLE_PG_SYNC=true only for hardened self-hosted deployments.',
+    });
+  });
+}
 app.use('/Media', validateOriginAndCsrf);
 
 // Media Storage Directories

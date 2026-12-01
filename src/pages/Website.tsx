@@ -8,7 +8,7 @@ const Website = () => {
       titleEn="Website & Communication"
       titleBn="ওয়েবসাইট ও যোগাযোগ"
       descriptionEn="Manage public website content, notices, and communications."
-      descriptionBn="পাবলিক ওয়েবসাইটের কন্টেন্ট, নোটিশ এবং যোগাযোগ পরিচালনা করুন।"
+      descriptionBn="প্রতিষ্ঠানের ওয়েবসাইট কনটেন্ট, নোটিশ এবং যোগাযোগ পরিচালনা করুন।"
       modules={getModulesByCategory('website')}
     />
   );

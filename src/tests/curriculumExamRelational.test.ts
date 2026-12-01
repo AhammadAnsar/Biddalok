@@ -143,7 +143,7 @@ describe('Curriculum to Exam Relational Architecture', () => {
     });
 
     // Verify initial mapping has or can take short names
-    let mapping = store.curriculumMappings.find(m => m.subjectCode === '101');
+    const mapping = store.curriculumMappings.find(m => m.subjectCode === '101');
     expect(mapping).toBeDefined();
 
     // Now update master subject short name

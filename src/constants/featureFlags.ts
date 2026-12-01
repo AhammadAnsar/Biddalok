@@ -20,6 +20,8 @@ export interface FeatureFlagConfig {
   ENABLE_BETA_MODULES: boolean;
   /** Enables roadmap previews for 83 planned modules with full truthful disclosure */
   ENABLE_ROADMAP_PREVIEWS: boolean;
+  /** Enables experimental remote cloud/PostgreSQL synchronization (disabled by default until hardened) */
+  ENABLE_CLOUD_SYNC: boolean;
   /** Enforces strict 100% offline-first operation */
   STRICT_OFFLINE_AUTONOMY: boolean;
   /** Strict ban on hardcoded dummy fallbacks for institutions, students and signatories */
@@ -62,6 +64,8 @@ export const FEATURE_FLAGS: FeatureFlagConfig = {
   ENABLE_ONLINE_SERVICES: true,
   ENABLE_BETA_MODULES: true,
   ENABLE_ROADMAP_PREVIEWS: true,
+  // Unfinished remote sync is strictly disabled by default to prevent unauthorized external student data transmission
+  ENABLE_CLOUD_SYNC: Boolean(import.meta.env?.VITE_ENABLE_CLOUD_SYNC === 'true'),
   STRICT_OFFLINE_AUTONOMY: true,
   STRICT_TRUTHFUL_DATA: true,
 };

@@ -62,7 +62,7 @@ The codebase implements automated workflows intended to reduce manual clerical e
 
 ## 5. Recommended Impact Measurement Framework (For Future Verification)
 
-When Biddalok is formally piloted or adopted by partner institutions (with consent and privacy safeguards), the community can measure real impact through:
+A structured, privacy-preserving 12-week institutional evaluation protocol and PII-free submission template is published in [docs/PILOT_FEEDBACK_FRAMEWORK.md](./docs/PILOT_FEEDBACK_FRAMEWORK.md). When Biddalok is formally piloted or adopted by partner institutions (with consent and privacy safeguards), the community can measure real impact through:
 1. **Verified Pilot Case Studies (Opt-In):** Document anonymized institutional profiles (school type, approximate student band, hardware profile) with written institutional consent.
 2. **Operational Benchmarks:** Measure time required to process term exam results, generate ID cards, and compile HSP stipend registers before vs. after adoption.
 3. **Reliability & Accessibility Audits:** Track offline uptime, backup/restore success rates on low-spec school PCs (4 GB RAM), and Bengali print fidelity on standard office printers.

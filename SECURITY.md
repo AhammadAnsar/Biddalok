@@ -31,22 +31,23 @@ Because Biddalok is maintained as an open-source education project with limited 
 
 ## Security Architecture Summary (Verified)
 
-The current codebase implements the following security controls:
-- **Electron Process Hardening (`electron/main.cjs`, `electron/preload.cjs`):** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, explicit IPC channel allowlist, navigation and `window.open` restrictions, and IPC sender frame/origin validation (`electron/database.cjs`).
-- **Loopback-First Server Binding (`server.ts`):** Binds to `127.0.0.1` by default; LAN exposure (`0.0.0.0`) requires explicit `BIDDALOK_ENABLE_LAN=true`.
+The current codebase implements the following verified security controls:
+- **Electron Process & IPC Hardening (`electron/main.cjs`, `electron/preload.cjs`, `electron/database.cjs`):** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, explicit IPC channel allowlist, navigation and `window.open` restrictions, strict main-frame origin validation, session-authenticated `db:invoke`, `db:store-document`, `db:read-document`, `db:migrate-phase5-*`, and path-contained media restoration.
+- **Zero Hardcoded Credentials & Interactive Onboarding (`src/store/useAuthStore.ts`, `electron/database.cjs`):** Fresh desktop SQLite databases start with zero users and require strong interactive first-run administrator setup (`>= 10` characters, banned weak password list) via `auth:setup`, which locks permanently once a completed `super_admin` exists. Browser-only authentication stores salted PBKDF2-SHA-256 hashes (100,000 iterations) with a transparent one-time migration path for pre-1.1.0 Base64 records; all hardcoded fallback credentials have been removed.
+- **Desktop Authentication (`electron/database.cjs`):** PBKDF2-SHA-512 password hashing (100,000 iterations, random 16-byte salt), constant-time verification (`crypto.timingSafeEqual`), 512-bit random session tokens stored in SQLite `auth_sessions`, and authenticated `auth:change-password` with automatic sibling-session revocation.
+- **Backup Cryptography (`src/security/backupCrypto.ts`, `src/services/backupService.ts`):** AES-256-GCM authenticated encryption with PBKDF2-SHA-256 (100,000 iterations), mandatory user-provided passphrases (`>= 8` characters; static default keys rejected for new backups while retaining explicit legacy-fallback decryption for pre-1.1.0 archives), random 16-byte salt and 12-byte IV, SHA-256 integrity checksums, and dry-run verification.
+- **Loopback-First Server & Disabled-by-Default Sync (`server.ts`, `src/server/routes/api.ts`, `src/constants/featureFlags.ts`):** Express binds to `127.0.0.1` by default (`BIDDALOK_ENABLE_LAN=true` required for LAN); unfinished PostgreSQL sync (`/api/pg/*`) is **disabled by default** (`BIDDALOK_ENABLE_PG_SYNC=true` + `BIDDALOK_ENROLL_ADMIN_TOKEN` >= 24 chars required when opted in; no hardcoded DB password fallback); client cloud sync (`ENABLE_CLOUD_SYNC`) is `false` by default so student data never leaves the local device.
 - **Upload Defense-in-Depth (`src/security/uploadGuard.ts`, `server.ts`):** Extension allowlist, MIME-to-extension validation, magic-byte file signature checks (JPEG, PNG, PDF, WebP), polyglot script/HTML/PHP payload scanning, 10 MB upload limit, and strict one-way path containment.
-- **Desktop Authentication (`electron/database.cjs`):** PBKDF2-SHA-512 password hashing (100,000 iterations, random 16-byte salt) and 512-bit random session tokens stored in SQLite `auth_sessions`.
-- **Backup Cryptography (`src/security/backupCrypto.ts`):** AES-256-GCM authenticated encryption with PBKDF2-SHA-256 (100,000 iterations), random 16-byte salt and 12-byte IV, SHA-256 integrity checksums, and dry-run verification.
 - **Role-Based Access Control (`src/security/permissions.ts`, `src/App.tsx`):** Default-deny route and action permission checks across roles (`super_admin`, `admin`, `teacher`, `accountant`, `staff`, `student`).
+- **Automated Secret & Static Security Scanning (`.github/workflows/secret-scan.yml`, `.github/workflows/codeql.yml`, `.gitleaks.toml`):** Full-history Gitleaks secret detection with surgical rule-and-file allowlisting only for verified HSP question-key false positives, plus GitHub CodeQL `security-extended` static analysis.
 
-## Known Security Hardening Backlog (Transparent Disclosure)
+## Remaining Security Hardening Backlog (Transparent Disclosure)
 
-Audit findings currently tracked for remediation (see [docs/AUDIT_AND_REMEDIATION_REPORT.md](./docs/AUDIT_AND_REMEDIATION_REPORT.md) for full evidence):
-1. **Browser-mode authentication (`src/store/useAuthStore.ts`):** Browser-only mode currently encodes local admin passwords with Base64 (`btoa`) in `localStorage` and retains hardcoded development fallback credentials (`admin`/`admin123`, `106103`/`Admin123456!`). Production deployments should use Electron Desktop mode until browser auth is migrated to WebCrypto PBKDF2 and fallback credentials are removed.
-2. **Initial SQLite bootstrap password (`electron/database.cjs`):** Fresh desktop SQLite databases seed `admin` with default password `admin123` (`mustChangePassword = 1`). Operators must change this immediately during onboarding; future releases should enforce first-run setup without a fixed default password.
-3. **Backup fallback passphrase (`src/security/backupCrypto.ts`):** If a user exports a backup without entering a password, a hardcoded system fallback phrase is used. Operators should **always** set a strong institution-specific backup passphrase.
-4. **PostgreSQL optional sync server (`src/server/db.ts`, `src/server/routes/api.ts`):** Not yet production-hardened (`PG_PASSWORD` defaults to `'secret'`; `/api/pg/enroll` lacks admin authentication). Do not expose `/api/pg/*` to the public internet until hardened.
-5. **Upstream npm advisories:** Tracked via `npm audit` and Dependabot (`.github/dependabot.yml`).
+Tracked items remaining after Phase 1 remediation (see [docs/FINAL_OSS_READINESS_REPORT.md](./docs/FINAL_OSS_READINESS_REPORT.md) for full details):
+1. **Upstream npm Advisories:** `npm audit --omit=dev` currently reports 8 advisories (4 high, 3 moderate, 1 low) across `multer`, `react-router-dom`, `body-parser`/`qs`, `dompurify`, and `vite`. Review and merge safe Dependabot security PRs (`#11`, `#15`) and schedule controlled upgrade testing for `vite` (`#9`).
+2. **Windows Authenticode Code Signing:** Community release builds are currently **unsigned** (SHA-256 verified only) because no Authenticode signing certificate (`CSC_LINK`) is configured in GitHub Secrets.
+3. **Cloud / PostgreSQL Pull-Sync Completion:** `/api/pg/*` remains gated off by default until full multi-domain pull sync, conflict resolution, and per-institution JWT/mTLS sessions are completed in `v1.2`.
+4. **Local Database Encryption at Rest:** Local SQLite (`biddalok_offline.sqlite`) and browser IndexedDB rely on OS-level disk encryption (e.g., Windows BitLocker) and OS user isolation; backup archives (`.bdlk`) are encrypted with AES-256-GCM.
 
 ## Credential & Data Exposure Protocol
 

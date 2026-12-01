@@ -125,6 +125,7 @@ export interface DryRunValidationResult {
 export interface RestoreOptions {
   mergePolicy: 'replace' | 'merge_keep_current' | 'merge_overwrite';
   createEmergencyBackupFirst?: boolean;
+  emergencyBackupPassword?: string;
 }
 
 export interface RestoreResult {
