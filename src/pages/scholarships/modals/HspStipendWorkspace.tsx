@@ -1,0 +1,2617 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  X,
+  Search,
+  Save,
+  CheckCircle2,
+  AlertTriangle,
+  Upload,
+  Trash2,
+  Printer,
+  FileDown,
+  Loader2,
+  Lock,
+  ShieldCheck,
+  FileText,
+  ArrowRight,
+  RefreshCw,
+} from 'lucide-react';
+import { useAppStore } from '../../../store/useAppStore';
+import { useAuthStore } from '../../../store/useAuthStore';
+import { useGuardianStore } from '../../../store/useGuardianStore';
+import { hasRolePermission } from '../../../security/permissions';
+import { db } from '../../../db/database';
+import { defaultBanks } from '../../../data/defaultBanks';
+import { Student } from '../../../types';
+import { StudentEnrollmentRecord } from '../../../types/cca';
+import {
+  getHspFormDefinition,
+  HSP_ALLOWED_OTHER_GUARDIAN_RELATIONS,
+  HSP_MFS_PROVIDERS,
+  HspEvidenceType,
+  HspMfsProviderValue,
+} from '../hsp/hspFormDefinition';
+import {
+  HspAccountOwnerType,
+  HspCommitteeDecision,
+  HspEvidenceAttachment,
+  HspExternalPortalStatus,
+  HspGuardianSelectionType,
+  HspOtherGuardianRelation,
+  HspPaymentServiceType,
+  HspStipendApplication,
+  HspSyncConflictError,
+} from '../hsp/hspTypes';
+import {
+  getRequiredEvidenceTypes,
+  HspValidationIssue,
+  normalizeDigitsPreserveLeadingZeros,
+  sanitizePaymentForActiveChannel,
+  toBengaliDigitsPreserveLeadingZeros,
+  toggleMultiSelectWithExclusiveNone,
+  validateHspApplicationForFinalization,
+} from '../hsp/hspValidation';
+import {
+  buildStudentProfileSyncPatch,
+  HspResolvedFieldProvenance,
+  resolveHspApplicationFromSources,
+  resolveInstitutionId,
+} from '../hsp/hspDataResolver';
+import {
+  getOrCreateLocalDeviceId,
+  HspStipendService,
+  HspSyncConflictException,
+} from '../../../services/hspStipendService';
+import { HspStipendFormDocument } from '../components/HspStipendFormDocument';
+import { downloadHspStipendFivePagePdf } from '../utils/hspStipendPdfExporter';
+import { toast } from 'react-hot-toast';
+
+export type HspWorkspaceStep = 'select' | 'review' | 'fill' | 'print' | 'committee';
+type FillSubTab = 'identity' | 'payment' | 'address' | 'family_evidence';
+
+interface HspStipendWorkspaceProps {
+  isOpen: boolean;
+  onClose: () => void;
+  initialApplication?: HspStipendApplication | null;
+  initialStep?: HspWorkspaceStep;
+  onSaved?: (app: HspStipendApplication) => void;
+}
+
+export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
+  isOpen,
+  onClose,
+  initialApplication = null,
+  initialStep,
+  onSaved,
+}) => {
+  const {
+    students,
+    staff,
+    institution,
+    academicClasses,
+    academicSections,
+    academicGroups,
+    academicSessions,
+    admissionYears,
+    examResults,
+    learnedLocations,
+    masterBanks,
+    classTeacherAssignments,
+    managingCommittee,
+    subCommittees,
+    updateStudent,
+  } = useAppStore();
+
+  const { currentUser, activeRole } = useAuthStore();
+  const { guardians, studentGuardians, loadGuardians } = useGuardianStore();
+
+  const institutionId = useMemo(() => resolveInstitutionId(institution), [institution]);
+  const canDecideCommittee = useMemo(
+    () => hasRolePermission(activeRole, 'scholarships:committee_decide', currentUser?.allowedModules),
+    [activeRole, currentUser?.allowedModules]
+  );
+
+  const banksList = useMemo(
+    () => (masterBanks && masterBanks.length > 0 ? masterBanks : defaultBanks),
+    [masterBanks]
+  );
+
+  const [step, setStep] = useState<HspWorkspaceStep>(
+    initialStep || (initialApplication ? 'review' : 'select')
+  );
+  const [fillTab, setFillTab] = useState<FillSubTab>('identity');
+
+  // Step 1: Student Selection state
+  const [studentSearch, setStudentSearch] = useState('');
+  const [filterClassId, setFilterClassId] = useState('');
+  const [selectedAdmissionSession, setSelectedAdmissionSession] = useState(
+    admissionYears?.[0]?.year || new Date().getFullYear().toString()
+  );
+
+  // Active application + evidences + provenance
+  const [app, setApp] = useState<HspStipendApplication | null>(initialApplication);
+  const [loadedRevision, setLoadedRevision] = useState<number>(initialApplication?.revision ?? 0);
+  const [evidences, setEvidences] = useState<HspEvidenceAttachment[]>([]);
+  const [provenance, setProvenance] = useState<HspResolvedFieldProvenance[]>([]);
+  const [syncProfileBack, setSyncProfileBack] = useState<boolean>(false);
+
+  // Validation, conflicts, busy states
+  const [validationErrors, setValidationErrors] = useState<HspValidationIssue[]>([]);
+  const [validationWarnings, setValidationWarnings] = useState<HspValidationIssue[]>([]);
+  const [syncConflict, setSyncConflict] = useState<HspSyncConflictError | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
+  const [uploadingEvidenceType, setUploadingEvidenceType] = useState<string | null>(null);
+
+  // Committee decision form state
+  const [committeeDecisionChoice, setCommitteeDecisionChoice] =
+    useState<HspCommitteeDecision>('pending');
+  const [committeeRemarks, setCommitteeRemarks] = useState('');
+  const [committeeMemberName, setCommitteeMemberName] = useState('');
+  const [committeeSecretaryStaffId, setCommitteeSecretaryStaffId] = useState('');
+  const [committeeSecretaryName, setCommitteeSecretaryName] = useState('');
+
+  // Load guardians & enrollments on open
+  const [enrollments, setEnrollments] = useState<StudentEnrollmentRecord[]>([]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    loadGuardians().catch(() => {});
+    db.enrollments.toArray().then(setEnrollments).catch(() => setEnrollments([]));
+  }, [isOpen, loadGuardians]);
+
+  // Hydrate initialApplication when modal opens
+  useEffect(() => {
+    if (!isOpen) return;
+    setSyncConflict(null);
+    setValidationErrors([]);
+    setValidationWarnings([]);
+
+    if (initialApplication) {
+      setApp(initialApplication);
+      setLoadedRevision(initialApplication.revision);
+      setStep(initialStep || (initialApplication.workflowStatus === 'finalized' ? 'print' : 'review'));
+      setCommitteeDecisionChoice(initialApplication.committeeReview.decision);
+      setCommitteeRemarks(initialApplication.committeeReview.remarks || '');
+      setCommitteeMemberName(initialApplication.committeeReview.memberNameBn || '');
+      setCommitteeSecretaryStaffId(initialApplication.committeeReview.memberSecretaryStaffId || '');
+      setCommitteeSecretaryName(initialApplication.committeeReview.memberSecretaryNameBn || '');
+
+      HspStipendService.listEvidences(initialApplication.id, institutionId)
+        .then(setEvidences)
+        .catch(() => setEvidences([]));
+    } else {
+      setApp(null);
+      setLoadedRevision(0);
+      setEvidences([]);
+      setProvenance([]);
+      setStep('select');
+    }
+  }, [isOpen, initialApplication, initialStep, institutionId]);
+
+  const selectedStudent = useMemo(
+    () => (app ? (students || []).find((s) => s.id === app.studentId) : undefined),
+    [app, students]
+  );
+
+  const formDef = useMemo(
+    () => getHspFormDefinition(app?.finalizedSnapshot?.templateVersion || app?.templateVersion),
+    [app?.finalizedSnapshot?.templateVersion, app?.templateVersion]
+  );
+
+  const isReadOnlyFinalized = app?.workflowStatus === 'finalized';
+
+  const filteredCandidates = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    return (students || [])
+      .filter((s) => {
+        const matchCls = !filterClassId || s.classId === filterClassId || s.class === filterClassId;
+        const matchQ =
+          !q ||
+          (s.nameBn || '').toLowerCase().includes(q) ||
+          (s.name || '').toLowerCase().includes(q) ||
+          (s.roll || '').includes(q) ||
+          (s.studentId || '').toLowerCase().includes(q);
+        return matchCls && matchQ;
+      })
+      .slice(0, 25);
+  }, [students, filterClassId, studentSearch]);
+
+  // Location cascades from learnedLocations
+  const divisions = useMemo(
+    () => (learnedLocations || []).filter((l) => l.type === 'division'),
+    [learnedLocations]
+  );
+  const getDistrictsFor = (divId?: string) =>
+    (learnedLocations || []).filter((l) => l.type === 'district' && (!divId || l.parentId === divId));
+  const getUpazilasFor = (distId?: string) =>
+    (learnedLocations || []).filter((l) => l.type === 'upazila' && (!distId || l.parentId === distId));
+  const getUnionsFor = (upzId?: string) =>
+    (learnedLocations || []).filter((l) => l.type === 'union' && (!upzId || l.parentId === upzId));
+
+  // Selecting a student: loads existing application if present, otherwise resolves all sources
+  const handleSelectStudent = async (st: Student) => {
+    const admissionSess = (st.admissionYear || st.year || selectedAdmissionSession || '').trim();
+    try {
+      // 1. Check if an application already exists for (institutionId, studentId, admissionSession)
+      if (admissionSess) {
+        const existing = await HspStipendService.findByCompositeKey(
+          institutionId,
+          st.id,
+          admissionSess
+        );
+        if (existing) {
+          setApp(existing);
+          setLoadedRevision(existing.revision);
+          setCommitteeDecisionChoice(existing.committeeReview.decision);
+          setCommitteeRemarks(existing.committeeReview.remarks || '');
+          setCommitteeMemberName(existing.committeeReview.memberNameBn || '');
+          setCommitteeSecretaryStaffId(existing.committeeReview.memberSecretaryStaffId || '');
+          setCommitteeSecretaryName(existing.committeeReview.memberSecretaryNameBn || '');
+          const evs = await HspStipendService.listEvidences(existing.id, institutionId);
+          setEvidences(evs);
+          toast.success('এই শিক্ষার্থীর বিদ্যমান আবেদন খোলা হয়েছে।');
+          setStep(existing.workflowStatus === 'finalized' ? 'print' : 'review');
+          return;
+        }
+      }
+
+      // 2. Otherwise resolve from canonical relational records
+      const priorApps = await HspStipendService.listApplicationsByStudent(institutionId, st.id);
+      const resolved = resolveHspApplicationFromSources({
+        institution,
+        student: st,
+        enrollments,
+        guardians,
+        studentGuardians,
+        examResults,
+        academicClasses,
+        academicSections,
+        academicGroups,
+        academicSessions,
+        learnedLocations,
+        staff,
+        classTeacherAssignments,
+        managingCommittee,
+        subCommittees,
+        priorApplications: priorApps,
+        explicitAdmissionSession: admissionSess,
+        deviceId: getOrCreateLocalDeviceId(),
+        currentUserId: currentUser?.id,
+      });
+
+      setApp(resolved.draft);
+      setLoadedRevision(0);
+      setProvenance(resolved.provenance);
+      setEvidences([]);
+      setCommitteeDecisionChoice('pending');
+      setCommitteeRemarks('');
+      setCommitteeMemberName(resolved.draft.committeeReview.memberNameBn || '');
+      setCommitteeSecretaryStaffId(resolved.draft.committeeReview.memberSecretaryStaffId || '');
+      setCommitteeSecretaryName(resolved.draft.committeeReview.memberSecretaryNameBn || '');
+      setStep('review');
+    } catch (err: any) {
+      toast.error(err?.message || 'শিক্ষার্থীর তথ্য লোড করতে সমস্যা হয়েছে।');
+    }
+  };
+
+  // Resolve a source conflict explicitly
+  const handleResolveConflict = (conflictId: string, choice: 'sourceA' | 'sourceB') => {
+    if (!app) return;
+    const target = app.unresolvedConflicts.find((c) => c.id === conflictId);
+    if (!target) return;
+    const chosenVal = choice === 'sourceA' ? target.sourceAValue : target.sourceBValue;
+
+    const nextApp: HspStipendApplication = {
+      ...app,
+      unresolvedConflicts: app.unresolvedConflicts.map((c) =>
+        c.id === conflictId ? { ...c, resolvedChoice: choice, resolvedValue: chosenVal } : c
+      ),
+    };
+
+    if (target.fieldPath === 'studentInfo.boardRegistrationNo') {
+      nextApp.studentInfo = { ...nextApp.studentInfo, boardRegistrationNo: chosenVal };
+    } else if (target.fieldPath === 'father.nid') {
+      nextApp.father = { ...nextApp.father, nid: normalizeDigitsPreserveLeadingZeros(chosenVal) };
+    } else if (target.fieldPath === 'father.mobile') {
+      nextApp.father = { ...nextApp.father, mobile: normalizeDigitsPreserveLeadingZeros(chosenVal) };
+    } else if (target.fieldPath === 'mother.nid') {
+      nextApp.mother = { ...nextApp.mother, nid: normalizeDigitsPreserveLeadingZeros(chosenVal) };
+    } else if (target.fieldPath === 'mother.mobile') {
+      nextApp.mother = { ...nextApp.mother, mobile: normalizeDigitsPreserveLeadingZeros(chosenVal) };
+    }
+
+    setApp(nextApp);
+  };
+
+  // Switch guardian selection cleanly & sanitize payment channel
+  const handleGuardianChange = (nextSel: HspGuardianSelectionType) => {
+    if (!app || isReadOnlyFinalized) return;
+
+    let nextSelectedGuardian = { ...app.selectedGuardian };
+    if (nextSel === 'father') {
+      nextSelectedGuardian = { ...app.father };
+    } else if (nextSel === 'mother') {
+      nextSelectedGuardian = { ...app.mother };
+    } else {
+      nextSelectedGuardian = {
+        nameBn: '',
+        nameEn: '',
+        nid: '',
+        dob: '',
+        mobile: '',
+        occupation: '',
+      };
+    }
+
+    const nextPayment = sanitizePaymentForActiveChannel(app.payment, nextSel);
+
+    setApp({
+      ...app,
+      guardianSelection: nextSel,
+      otherGuardianRelation: nextSel === 'other' ? app.otherGuardianRelation || '' : '',
+      selectedGuardian: nextSelectedGuardian,
+      payment: nextPayment,
+    });
+  };
+
+  // Switch payment service channel cleanly (clearing inactive branch values!)
+  const handlePaymentServiceChange = (serviceType: HspPaymentServiceType) => {
+    if (!app || isReadOnlyFinalized) return;
+
+    let nextOwner: HspAccountOwnerType | null = app.payment.accountOwner;
+    if (serviceType === 'school_banking') {
+      nextOwner = 'student';
+    } else if (serviceType === 'general_banking' || serviceType === 'mobile_banking') {
+      nextOwner =
+        app.guardianSelection === 'father' || app.guardianSelection === 'mother'
+          ? app.guardianSelection
+          : nextOwner === 'student'
+          ? null
+          : nextOwner;
+    }
+
+    const nextPay = sanitizePaymentForActiveChannel(
+      { ...app.payment, serviceType, accountOwner: nextOwner },
+      app.guardianSelection
+    );
+
+    setApp({ ...app, payment: nextPay });
+  };
+
+  // Jump directly to a validation error field
+  const jumpToIssue = (issue: HspValidationIssue) => {
+    if (issue.section === 'conflicts') {
+      setStep('review');
+      return;
+    }
+    setStep('fill');
+    if (issue.section === 'student' || issue.section === 'parents_guardian') {
+      setFillTab('identity');
+    } else if (issue.section === 'payment') {
+      setFillTab('payment');
+    } else if (issue.section === 'address') {
+      setFillTab('address');
+    } else {
+      setFillTab('family_evidence');
+    }
+    setTimeout(() => {
+      const el = document.getElementById(issue.fieldId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.focus?.();
+      }
+    }, 120);
+  };
+
+  // Save draft (incomplete fields allowed!)
+  const handleSaveDraft = async () => {
+    if (!app) return;
+    try {
+      setIsSaving(true);
+      setSyncConflict(null);
+      const saved = await HspStipendService.saveDraft(app, loadedRevision);
+      setApp(saved);
+      setLoadedRevision(saved.revision);
+
+      // Explicitly approved profile write-back ONLY
+      if (syncProfileBack && selectedStudent) {
+        const patch = buildStudentProfileSyncPatch(saved, selectedStudent);
+        if (Object.keys(patch).length > 0) {
+          updateStudent(selectedStudent.id, patch);
+        }
+      }
+
+      onSaved?.(saved);
+      toast.success('আবেদনের খসড়া সংরক্ষিত হয়েছে।');
+    } catch (err: any) {
+      if (err instanceof HspSyncConflictException) {
+        setSyncConflict(err.conflict);
+        toast.error('অন্য ডিভাইসে পরিবর্তন হয়েছে; সংঘাত সমাধান করুন।');
+      } else {
+        toast.error(err?.message || 'খসড়া সংরক্ষণ ব্যর্থ হয়েছে।');
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Finalize application (strict validation + immutable snapshot)
+  const handleFinalize = async () => {
+    if (!app) return;
+    const val = validateHspApplicationForFinalization(app, evidences);
+    setValidationErrors(val.errors);
+    setValidationWarnings(val.warnings);
+
+    if (!val.isValid) {
+      toast.error(`${toBengaliDigitsPreserveLeadingZeros(val.errors.length)}টি আবশ্যক তথ্য বা প্রমাণপত্র অসম্পূর্ণ রয়েছে।`);
+      return;
+    }
+
+    try {
+      setIsSaving(true);
+      setSyncConflict(null);
+      const finalized = await HspStipendService.finalizeApplication(app, loadedRevision);
+      setApp(finalized);
+      setLoadedRevision(finalized.revision);
+
+      if (syncProfileBack && selectedStudent) {
+        const patch = buildStudentProfileSyncPatch(finalized, selectedStudent);
+        if (Object.keys(patch).length > 0) {
+          updateStudent(selectedStudent.id, patch);
+        }
+      }
+
+      onSaved?.(finalized);
+      toast.success('চূড়ান্ত আবেদন তৈরি ও স্থির সংস্করণ সংরক্ষিত হয়েছে।');
+      setStep('print');
+    } catch (err: any) {
+      if (err instanceof HspSyncConflictException) {
+        setSyncConflict(err.conflict);
+        toast.error('অন্য ডিভাইসে পরিবর্তন হয়েছে; সংঘাত সমাধান করুন।');
+      } else {
+        toast.error(err?.message || 'চূড়ান্ত আবেদন তৈরি ব্যর্থ হয়েছে।');
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Evidence file upload via DocumentService
+  const handleUploadEvidence = async (
+    evidenceType: HspEvidenceType,
+    labelBn: string,
+    file: File | undefined
+  ) => {
+    if (!app || !file) return;
+    try {
+      setUploadingEvidenceType(evidenceType);
+      // Ensure draft exists in Dexie before attaching evidence
+      let activeApp = app;
+      if (loadedRevision === 0) {
+        activeApp = await HspStipendService.saveDraft(app, 0);
+        setApp(activeApp);
+        setLoadedRevision(activeApp.revision);
+      }
+
+      const attached = await HspStipendService.attachEvidenceFile({
+        applicationId: activeApp.id,
+        institutionId: activeApp.institutionId,
+        studentId: activeApp.studentId,
+        evidenceType,
+        labelBn,
+        file,
+      });
+
+      setEvidences((prev) => {
+        const exists = prev.some((e) => e.id === attached.id);
+        return exists ? prev : [...prev, attached];
+      });
+      toast.success(`প্রমাণপত্র সংযুক্ত হয়েছে: ${file.name}`);
+    } catch (err: any) {
+      toast.error(err?.message || 'প্রমাণপত্র সংযুক্ত করতে সমস্যা হয়েছে।');
+    } finally {
+      setUploadingEvidenceType(null);
+    }
+  };
+
+  const handleRemoveEvidence = async (evidenceId: string) => {
+    if (!app || isReadOnlyFinalized) return;
+    try {
+      await HspStipendService.removeEvidence(evidenceId, app.institutionId);
+      setEvidences((prev) => prev.filter((e) => e.id !== evidenceId));
+      toast.success('প্রমাণপত্র অপসারণ করা হয়েছে।');
+    } catch (err: any) {
+      toast.error(err?.message || 'প্রমাণপত্র অপসারণ ব্যর্থ হয়েছে।');
+    }
+  };
+
+  // Save Institutional Committee Decision (permission-gated!)
+  const handleSaveCommitteeDecision = async () => {
+    if (!app) return;
+    try {
+      setIsSaving(true);
+      const updated = await HspStipendService.recordCommitteeDecision({
+        applicationId: app.id,
+        institutionId: app.institutionId,
+        decision: committeeDecisionChoice,
+        memberNameBn: committeeMemberName,
+        memberSecretaryStaffId: committeeSecretaryStaffId || undefined,
+        memberSecretaryNameBn: committeeSecretaryName,
+        remarks: committeeRemarks,
+        expectedRevision: loadedRevision,
+      });
+      setApp(updated);
+      setLoadedRevision(updated.revision);
+      onSaved?.(updated);
+      toast.success('যাচাই-বাছাই কমিটির সিদ্ধান্ত সংরক্ষিত হয়েছে।');
+    } catch (err: any) {
+      if (err instanceof HspSyncConflictException) {
+        setSyncConflict(err.conflict);
+      } else {
+        toast.error(err?.message || 'কমিটির সিদ্ধান্ত সংরক্ষণ ব্যর্থ হয়েছে।');
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Manual external HSP-MIS portal tracking status
+  const handleUpdatePortalStatus = async (status: HspExternalPortalStatus) => {
+    if (!app) return;
+    try {
+      setIsSaving(true);
+      const updated = await HspStipendService.updateExternalPortalStatus(
+        app.id,
+        app.institutionId,
+        status,
+        loadedRevision
+      );
+      setApp(updated);
+      setLoadedRevision(updated.revision);
+      onSaved?.(updated);
+      toast.success('HSP-MIS পোর্টাল স্ট্যাটাস হালনাগাদ হয়েছে।');
+    } catch (err: any) {
+      toast.error(err?.message || 'পোর্টাল স্ট্যাটাস হালনাগাদ ব্যর্থ হয়েছে।');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDownloadFivePagePdf = async () => {
+    if (!app) return;
+    try {
+      setIsDownloadingPdf(true);
+      toast.loading('৫ পৃষ্ঠার আবেদন পিডিএফ তৈরি হচ্ছে...', { id: 'ws-hsp-pdf' });
+      await downloadHspStipendFivePagePdf(app, selectedStudent, institution);
+      toast.success('৫ পৃষ্ঠার আবেদন পিডিএফ ডাউনলোড হয়েছে', { id: 'ws-hsp-pdf' });
+    } catch (err: any) {
+      toast.error(err?.message || 'পিডিএফ তৈরি ব্যর্থ হয়েছে', { id: 'ws-hsp-pdf' });
+    } finally {
+      setIsDownloadingPdf(false);
+    }
+  };
+
+  const requiredEvidences = useMemo(
+    () => (app ? getRequiredEvidenceTypes(app) : []),
+    [app]
+  );
+
+  // Live summary of missing items for Review step
+  const liveValidation = useMemo(
+    () => (app ? validateHspApplicationForFinalization(app, evidences) : null),
+    [app, evidences]
+  );
+
+  if (!isOpen) return null;
+
+  const steps: Array<{ id: HspWorkspaceStep; label: string; disabled: boolean }> = [
+    { id: 'select', label: '১. শিক্ষার্থী নির্বাচন', disabled: Boolean(initialApplication) },
+    { id: 'review', label: '২. পাওয়া তথ্য পর্যালোচনা', disabled: !app },
+    { id: 'fill', label: '৩. তথ্য ও প্রমাণপত্র', disabled: !app },
+    { id: 'print', label: '৪. আবেদন প্রিন্ট (৫ পৃষ্ঠা)', disabled: !app },
+    { id: 'committee', label: '৫. কমিটির সিদ্ধান্ত', disabled: !app || loadedRevision === 0 },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-2 sm:p-4 overflow-y-auto">
+      <div className="bg-white w-full max-w-5xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[94vh]">
+        {/* Clean Header */}
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50 shrink-0">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              সমন্বিত উপবৃত্তির আবেদন (HSP-PMEAT)
+            </h2>
+            {app && (
+              <p className="text-xs text-slate-600 mt-0.5">
+                {app.studentInfo.nameBn || app.studentInfo.nameEn} • শ্রেণি: {app.studentInfo.currentClassNameBn || '—'} •
+                রোল: {toBengaliDigitsPreserveLeadingZeros(app.studentInfo.currentRoll || '—')} •
+                ভর্তির সেশন: {toBengaliDigitsPreserveLeadingZeros(app.studentInfo.admissionSession || '—')}
+                {app.workflowStatus === 'finalized' && (
+                  <span className="ml-2 inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                    <Lock className="w-3 h-3" /> চূড়ান্ত সংস্করণ
+                  </span>
+                )}
+              </p>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer"
+            aria-label="বন্ধ করুন"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* 5-Stage Direct Navigation Bar */}
+        <div className="px-4 py-2 border-b border-slate-200 bg-white flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0">
+          {steps.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              disabled={s.disabled}
+              onClick={() => setStep(s.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors shrink-0 ${
+                step === s.id
+                  ? 'bg-emerald-700 text-white'
+                  : s.disabled
+                  ? 'text-slate-300 cursor-not-allowed'
+                  : 'text-slate-600 hover:bg-slate-100 cursor-pointer'
+              }`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Optimistic Concurrency Conflict Banner (Never silently overwrites!) */}
+        {syncConflict && (
+          <div className="mx-5 mt-3 p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">অন্য ডিভাইস/সেশনে এই আবেদনটি ইতিমধ্যে পরিবর্তিত হয়েছে।</div>
+                <div>
+                  আপনার খসড়া সংস্করণ: {toBengaliDigitsPreserveLeadingZeros(syncConflict.expectedRevision)}, সর্বশেষ সংরক্ষিত সংস্করণ:{' '}
+                  {toBengaliDigitsPreserveLeadingZeros(syncConflict.actualRevision)}। নীরবে ওভাররাইট করা হয়নি।
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setApp(syncConflict.remoteRecord);
+                setLoadedRevision(syncConflict.remoteRecord.revision);
+                setSyncConflict(null);
+                toast.success('সর্বশেষ সংরক্ষিত তথ্য লোড করা হয়েছে।');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-rose-700 text-white font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>সর্বশেষ তথ্য লোড করুন</span>
+            </button>
+          </div>
+        )}
+
+        {/* Clickable Validation Error Drawer */}
+        {validationErrors.length > 0 && step === 'fill' && (
+          <div className="mx-5 mt-3 p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 max-h-36 overflow-y-auto shrink-0">
+            <div className="font-bold mb-1.5 flex items-center justify-between">
+              <span>চূড়ান্ত করার আগে নিচের ঘরগুলো পূরণ/সংশোধন করুন (ক্লিক করলে সরাসরি ঘরে যাবে):</span>
+              <button
+                type="button"
+                onClick={() => setValidationErrors([])}
+                className="text-amber-700 underline cursor-pointer"
+              >
+                লুকান
+              </button>
+            </div>
+            <ul className="space-y-1">
+              {validationErrors.map((err, i) => (
+                <li key={`${err.fieldId}-${i}`}>
+                  <button
+                    type="button"
+                    onClick={() => jumpToIssue(err)}
+                    className="text-left hover:underline text-rose-800 font-medium cursor-pointer"
+                  >
+                    • {err.messageBn}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Main Scrollable Content */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {/* ============ STEP 1: শিক্ষার্থী নির্বাচন ============ */}
+          {step === 'select' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    ভর্তির শিক্ষাবর্ষ/সেশন (যদি প্রোফাইলে না থাকে)
+                  </label>
+                  <input
+                    type="text"
+                    value={selectedAdmissionSession}
+                    onChange={(e) => setSelectedAdmissionSession(e.target.value)}
+                    placeholder="যেমন: ২০২৬ বা ২০২৫-২৬"
+                    className="w-full text-xs px-3 py-2 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">শ্রেণি ফিল্টার</label>
+                  <select
+                    value={filterClassId}
+                    onChange={(e) => setFilterClassId(e.target.value)}
+                    className="w-full text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">সকল শ্রেণি</option>
+                    {(academicClasses || []).map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nameBn || c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    শিক্ষার্থী খুঁজুন (নাম, রোল বা আইডি)
+                  </label>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={studentSearch}
+                      onChange={(e) => setStudentSearch(e.target.value)}
+                      placeholder="নাম বা রোল লিখুন..."
+                      className="w-full text-xs pl-8 pr-3 py-2 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-[55vh] overflow-y-auto">
+                {filteredCandidates.map((st) => (
+                  <div
+                    key={st.id}
+                    className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-900 truncate">
+                        {st.nameBn || st.name}
+                        {st.nameBn && st.name ? (
+                          <span className="font-normal text-slate-500 ml-1.5">({st.name})</span>
+                        ) : null}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        শ্রেণি: {st.class || '—'} • রোল: {toBengaliDigitsPreserveLeadingZeros(st.roll || '—')} •
+                        ভর্তির সন: {toBengaliDigitsPreserveLeadingZeros(st.admissionYear || st.year || 'অনির্ধারিত')}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectStudent(st)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <span>নির্বাচন</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+                {filteredCandidates.length === 0 && (
+                  <div className="p-8 text-center text-xs text-slate-500">
+                    কোনো শিক্ষার্থী পাওয়া যায়নি।
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ============ STEP 2: পাওয়া তথ্য পর্যালোচনা ============ */}
+          {step === 'review' && app && (
+            <div className="space-y-4">
+              {/* Source Conflicts Resolver */}
+              {app.unresolvedConflicts.length > 0 && (
+                <div id="section-conflicts" className="p-4 rounded-xl bg-amber-50 border border-amber-300 space-y-3">
+                  <div className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-700" />
+                    <span>দুটি উৎসে ভিন্ন তথ্য পাওয়া গেছে — সঠিকটি নির্বাচন করুন</span>
+                  </div>
+                  {app.unresolvedConflicts.map((c) => (
+                    <div key={c.id} className="bg-white p-3 rounded-lg border border-amber-200 text-xs space-y-2">
+                      <div className="font-bold text-slate-800">{c.fieldLabelBn}</div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleResolveConflict(c.id, 'sourceA')}
+                          className={`p-2 rounded-lg border text-left cursor-pointer ${
+                            c.resolvedChoice === 'sourceA'
+                              ? 'border-emerald-600 bg-emerald-50 font-bold'
+                              : 'border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="text-[10px] text-slate-500">{c.sourceALabelBn}</div>
+                          <div className="font-mono mt-0.5">{c.sourceAValue}</div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleResolveConflict(c.id, 'sourceB')}
+                          className={`p-2 rounded-lg border text-left cursor-pointer ${
+                            c.resolvedChoice === 'sourceB'
+                              ? 'border-emerald-600 bg-emerald-50 font-bold'
+                              : 'border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="text-[10px] text-slate-500">{c.sourceBLabelBn}</div>
+                          <div className="font-mono mt-0.5">{c.sourceBValue}</div>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Nationality mismatch check */}
+              {app.studentInfo.nationalityProfileValue &&
+                !['বাংলাদেশী', 'বাংলাদেশি', 'bangladeshi'].includes(
+                  app.studentInfo.nationalityProfileValue.trim().toLowerCase()
+                ) && (
+                  <div id="field-nationality-mismatch" className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs flex items-center justify-between gap-3">
+                    <div>
+                      <span className="font-bold text-amber-950">জাতীয়তা অমিল:</span> প্রোফাইলে ‘
+                      {app.studentInfo.nationalityProfileValue}’ রয়েছে, কিন্তু সরকারি ফরমে মুদ্রিত মান ‘বাংলাদেশী’।
+                    </div>
+                    <label className="flex items-center gap-1.5 font-bold shrink-0 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(app.studentInfo.nationalityMismatchConfirmed)}
+                        onChange={(e) =>
+                          setApp({
+                            ...app,
+                            studentInfo: {
+                              ...app.studentInfo,
+                              nationalityMismatchConfirmed: e.target.checked,
+                            },
+                          })
+                        }
+                      />
+                      <span>যাচাই করেছি</span>
+                    </label>
+                  </div>
+                )}
+
+              {/* Compact Summary of Resolved Data */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <div className="border border-slate-200 rounded-xl p-4 space-y-1.5">
+                  <div className="font-bold text-slate-900 border-b border-slate-100 pb-1.5 mb-2">
+                    শিক্ষার্থী ও ভর্তি তথ্য (স্বয়ংক্রিয়ভাবে প্রাপ্ত)
+                  </div>
+                  <div>নাম (বাংলা): <span className="font-semibold">{app.studentInfo.nameBn || 'অনুপস্থিত'}</span></div>
+                  <div>নাম (ইংরেজি): <span className="font-semibold uppercase">{app.studentInfo.nameEn || 'অনুপস্থিত'}</span></div>
+                  <div>জন্মসনদ (১৭ অঙ্ক): <span className="font-mono font-semibold">{app.studentInfo.birthRegistrationNo || 'অনুপস্থিত'}</span></div>
+                  <div>জন্মতারিখ: <span className="font-semibold">{app.studentInfo.dateOfBirth || 'অনুপস্থিত'}</span></div>
+                  <div>ভর্তির শিক্ষাবর্ষ/সেশন: <span className="font-semibold">{app.studentInfo.admissionSession || 'অনুপস্থিত'}</span></div>
+                  <div>বর্তমান শ্রেণি/রোল: <span className="font-semibold">{app.studentInfo.currentClassNameBn || '—'} / রোল {toBengaliDigitsPreserveLeadingZeros(app.studentInfo.currentRoll || '—')}</span></div>
+                  <div>বোর্ড রেজিস্ট্রেশন: <span className="font-mono font-semibold">{app.studentInfo.boardRegistrationNo || 'নেই (প্রযোজ্য হলে লিখুন)'}</span></div>
+                </div>
+
+                <div className="border border-slate-200 rounded-xl p-4 space-y-1.5">
+                  <div className="font-bold text-slate-900 border-b border-slate-100 pb-1.5 mb-2">
+                    পিতা, মাতা ও ঠিকানা (প্রাপ্ত রেকর্ড)
+                  </div>
+                  <div>পিতা: <span className="font-semibold">{app.father.nameBn || app.father.nameEn || 'অনুপস্থিত'}</span> {app.father.nid ? `(NID: ${app.father.nid})` : '(NID অনুপস্থিত)'}</div>
+                  <div>মাতা: <span className="font-semibold">{app.mother.nameBn || app.mother.nameEn || 'অনুপস্থিত'}</span> {app.mother.nid ? `(NID: ${app.mother.nid})` : '(NID অনুপস্থিত)'}</div>
+                  <div>স্থায়ী ঠিকানা: <span className="font-semibold">{[app.permanentAddress.villageOrHouseBn, app.permanentAddress.unionOrPourashavaBn, app.permanentAddress.upazilaBn, app.permanentAddress.districtBn].filter(Boolean).join(', ') || 'অনুপস্থিত'}</span></div>
+                  <div>প্রতিষ্ঠান: <span className="font-semibold">{app.institutionInfo.nameBn} (EIIN: {toBengaliDigitsPreserveLeadingZeros(app.institutionInfo.eiin)})</span></div>
+                </div>
+              </div>
+
+              {/* Missing / Remaining Checklist with Direct Jump */}
+              {liveValidation && !liveValidation.isValid && (
+                <div className="border border-slate-200 rounded-xl p-4 space-y-2">
+                  <div className="text-xs font-bold text-slate-800">
+                    আবেদন চূড়ান্ত করতে এখনো {toBengaliDigitsPreserveLeadingZeros(liveValidation.errors.length)}টি তথ্য/প্রমাণপত্র বাকি আছে:
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {liveValidation.errors.slice(0, 8).map((err, idx) => (
+                      <button
+                        key={`${err.fieldId}-${idx}`}
+                        type="button"
+                        onClick={() => jumpToIssue(err)}
+                        className="text-[11px] px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 hover:bg-amber-100 cursor-pointer text-left"
+                      >
+                        {err.messageBn}
+                      </button>
+                    ))}
+                    {liveValidation.errors.length > 8 && (
+                      <button
+                        type="button"
+                        onClick={() => setStep('fill')}
+                        className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                      >
+                        + আরও {toBengaliDigitsPreserveLeadingZeros(liveValidation.errors.length - 8)}টি দেখুন
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {provenance.length > 0 && (
+                <div className="text-[11px] text-slate-500">
+                  তথ্যের উৎস: {provenance.map((p) => `${p.labelBn} (${p.sourceLabelBn})`).join(' • ')}
+                </div>
+              )}
+
+              {!isReadOnlyFinalized && (
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={syncProfileBack}
+                    onChange={(e) => setSyncProfileBack(e.target.checked)}
+                  />
+                  <span>সংশোধিত শিক্ষার্থী, পিতা-মাতা ও ঠিকানার তথ্য মূল শিক্ষার্থী প্রোফাইলেও সংরক্ষণ করুন</span>
+                </label>
+              )}
+            </div>
+          )}
+
+          {/* ============ STEP 3: অনুপস্থিত/অমিল তথ্য ও প্রমাণপত্র ============ */}
+          {step === 'fill' && app && (
+            <div className="space-y-4">
+              {/* Sub-section tabs for clean mobile & desktop entry */}
+              <div className="flex items-center gap-1.5 border-b border-slate-200 pb-2 overflow-x-auto">
+                {[
+                  { id: 'identity', label: 'ক. শিক্ষার্থী ও অভিভাবক' },
+                  { id: 'payment', label: 'খ. পেমেন্ট হিসাব' },
+                  { id: 'address', label: 'গ. ঠিকানা' },
+                  { id: 'family_evidence', label: `ঘ. পারিবারিক প্রশ্ন (১–${toBengaliDigitsPreserveLeadingZeros(formDef.questions.length)}) ও প্রমাণ` },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setFillTab(t.id as FillSubTab)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
+                      fillTab === t.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* SUBTAB A: Identity, Father, Mother, Guardian */}
+              {fillTab === 'identity' && (
+                <div className="space-y-5 text-xs">
+                  <fieldset disabled={isReadOnlyFinalized} className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label htmlFor="field-admissionSession" className="block font-bold text-slate-700 mb-1">
+                          ভর্তির শিক্ষাবর্ষ/সেশন *
+                        </label>
+                        <input
+                          id="field-admissionSession"
+                          type="text"
+                          value={app.studentInfo.admissionSession}
+                          onChange={(e) =>
+                            setApp({
+                              ...app,
+                              admissionSession: e.target.value.trim(),
+                              studentInfo: { ...app.studentInfo, admissionSession: e.target.value },
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-boardRegistrationNo" className="block font-bold text-slate-700 mb-1">
+                          বোর্ড রেজিস্ট্রেশন নম্বর
+                        </label>
+                        <input
+                          id="field-boardRegistrationNo"
+                          type="text"
+                          value={app.studentInfo.boardRegistrationNo}
+                          onChange={(e) =>
+                            setApp({
+                              ...app,
+                              studentInfo: {
+                                ...app.studentInfo,
+                                boardRegistrationNo: normalizeDigitsPreserveLeadingZeros(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-birthRegistrationNo" className="block font-bold text-slate-700 mb-1">
+                          ১৭ অঙ্কের অনলাইন জন্মসনদ নম্বর *
+                        </label>
+                        <input
+                          id="field-birthRegistrationNo"
+                          type="text"
+                          maxLength={17}
+                          value={app.studentInfo.birthRegistrationNo}
+                          onChange={(e) =>
+                            setApp({
+                              ...app,
+                              studentInfo: {
+                                ...app.studentInfo,
+                                birthRegistrationNo: normalizeDigitsPreserveLeadingZeros(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-nameBn" className="block font-bold text-slate-700 mb-1">শিক্ষার্থীর নাম (বাংলা) *</label>
+                        <input
+                          id="field-nameBn"
+                          type="text"
+                          value={app.studentInfo.nameBn}
+                          onChange={(e) =>
+                            setApp({ ...app, studentInfo: { ...app.studentInfo, nameBn: e.target.value } })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-nameEn" className="block font-bold text-slate-700 mb-1">শিক্ষার্থীর নাম (ইংরেজি) *</label>
+                        <input
+                          id="field-nameEn"
+                          type="text"
+                          value={app.studentInfo.nameEn}
+                          onChange={(e) =>
+                            setApp({ ...app, studentInfo: { ...app.studentInfo, nameEn: e.target.value } })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-dateOfBirth" className="block font-bold text-slate-700 mb-1">জন্মতারিখ *</label>
+                        <input
+                          id="field-dateOfBirth"
+                          type="date"
+                          value={app.studentInfo.dateOfBirth}
+                          onChange={(e) =>
+                            setApp({ ...app, studentInfo: { ...app.studentInfo, dateOfBirth: e.target.value } })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-gender" className="block font-bold text-slate-700 mb-1">জেন্ডার *</label>
+                        <select
+                          id="field-gender"
+                          value={app.studentInfo.gender}
+                          onChange={(e) =>
+                            setApp({
+                              ...app,
+                              studentInfo: { ...app.studentInfo, gender: e.target.value as any },
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="">নির্বাচন করুন</option>
+                          <option value="Male">ছেলে</option>
+                          <option value="Female">মেয়ে</option>
+                          <option value="Other">তৃতীয় লিঙ্গ (প্রমাণপত্র আবশ্যক)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label htmlFor="field-birthPlace" className="block font-bold text-slate-700 mb-1">জন্মস্থান *</label>
+                        <input
+                          id="field-birthPlace"
+                          type="text"
+                          value={app.studentInfo.birthPlace}
+                          onChange={(e) =>
+                            setApp({ ...app, studentInfo: { ...app.studentInfo, birthPlace: e.target.value } })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-religion" className="block font-bold text-slate-700 mb-1">ধর্ম *</label>
+                        <input
+                          id="field-religion"
+                          type="text"
+                          value={app.studentInfo.religion}
+                          onChange={(e) =>
+                            setApp({ ...app, studentInfo: { ...app.studentInfo, religion: e.target.value } })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Father & Mother side-by-side */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
+                      <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="font-bold text-slate-800">পিতার তথ্য</div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label htmlFor="field-fatherNid" className="block text-[11px] font-semibold mb-0.5">এনআইডি (১০ বা ১৭ অঙ্ক)</label>
+                            <input
+                              id="field-fatherNid"
+                              type="text"
+                              maxLength={17}
+                              value={app.father.nid}
+                              onChange={(e) => {
+                                const nid = normalizeDigitsPreserveLeadingZeros(e.target.value);
+                                setApp({
+                                  ...app,
+                                  father: { ...app.father, nid },
+                                  selectedGuardian:
+                                    app.guardianSelection === 'father'
+                                      ? { ...app.selectedGuardian, nid }
+                                      : app.selectedGuardian,
+                                });
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="field-fatherDob" className="block text-[11px] font-semibold mb-0.5">জন্মতারিখ</label>
+                            <input
+                              id="field-fatherDob"
+                              type="date"
+                              value={app.father.dob}
+                              onChange={(e) =>
+                                setApp({
+                                  ...app,
+                                  father: { ...app.father, dob: e.target.value },
+                                  selectedGuardian:
+                                    app.guardianSelection === 'father'
+                                      ? { ...app.selectedGuardian, dob: e.target.value }
+                                      : app.selectedGuardian,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="field-fatherNameBn" className="block text-[11px] font-semibold mb-0.5">নাম (বাংলা)</label>
+                            <input
+                              id="field-fatherNameBn"
+                              type="text"
+                              value={app.father.nameBn}
+                              onChange={(e) =>
+                                setApp({
+                                  ...app,
+                                  father: { ...app.father, nameBn: e.target.value },
+                                  selectedGuardian:
+                                    app.guardianSelection === 'father'
+                                      ? { ...app.selectedGuardian, nameBn: e.target.value }
+                                      : app.selectedGuardian,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="field-fatherNameEn" className="block text-[11px] font-semibold mb-0.5">নাম (ইংরেজি)</label>
+                            <input
+                              id="field-fatherNameEn"
+                              type="text"
+                              value={app.father.nameEn}
+                              onChange={(e) =>
+                                setApp({
+                                  ...app,
+                                  father: { ...app.father, nameEn: e.target.value },
+                                  selectedGuardian:
+                                    app.guardianSelection === 'father'
+                                      ? { ...app.selectedGuardian, nameEn: e.target.value }
+                                      : app.selectedGuardian,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        <div className="font-bold text-slate-800">মাতার তথ্য</div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label htmlFor="field-motherNid" className="block text-[11px] font-semibold mb-0.5">এনআইডি (১০ বা ১৭ অঙ্ক)</label>
+                            <input
+                              id="field-motherNid"
+                              type="text"
+                              maxLength={17}
+                              value={app.mother.nid}
+                              onChange={(e) => {
+                                const nid = normalizeDigitsPreserveLeadingZeros(e.target.value);
+                                setApp({
+                                  ...app,
+                                  mother: { ...app.mother, nid },
+                                  selectedGuardian:
+                                    app.guardianSelection === 'mother'
+                                      ? { ...app.selectedGuardian, nid }
+                                      : app.selectedGuardian,
+                                });
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="field-motherDob" className="block text-[11px] font-semibold mb-0.5">জন্মতারিখ</label>
+                            <input
+                              id="field-motherDob"
+                              type="date"
+                              value={app.mother.dob}
+                              onChange={(e) =>
+                                setApp({
+                                  ...app,
+                                  mother: { ...app.mother, dob: e.target.value },
+                                  selectedGuardian:
+                                    app.guardianSelection === 'mother'
+                                      ? { ...app.selectedGuardian, dob: e.target.value }
+                                      : app.selectedGuardian,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="field-motherNameBn" className="block text-[11px] font-semibold mb-0.5">নাম (বাংলা)</label>
+                            <input
+                              id="field-motherNameBn"
+                              type="text"
+                              value={app.mother.nameBn}
+                              onChange={(e) =>
+                                setApp({
+                                  ...app,
+                                  mother: { ...app.mother, nameBn: e.target.value },
+                                  selectedGuardian:
+                                    app.guardianSelection === 'mother'
+                                      ? { ...app.selectedGuardian, nameBn: e.target.value }
+                                      : app.selectedGuardian,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="field-motherNameEn" className="block text-[11px] font-semibold mb-0.5">নাম (ইংরেজি)</label>
+                            <input
+                              id="field-motherNameEn"
+                              type="text"
+                              value={app.mother.nameEn}
+                              onChange={(e) =>
+                                setApp({
+                                  ...app,
+                                  mother: { ...app.mother, nameEn: e.target.value },
+                                  selectedGuardian:
+                                    app.guardianSelection === 'mother'
+                                      ? { ...app.selectedGuardian, nameEn: e.target.value }
+                                      : app.selectedGuardian,
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Designated Guardian */}
+                    <div id="field-guardianSelection" className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900">শিক্ষার্থীর অভিভাবক কে? *</span>
+                        <div className="flex flex-wrap items-center gap-4">
+                          {(['father', 'mother', 'other'] as const).map((gType) => (
+                            <label key={gType} className="flex items-center gap-1.5 font-bold cursor-pointer">
+                              <input
+                                type="radio"
+                                name="hsp-guardian-sel"
+                                checked={app.guardianSelection === gType}
+                                onChange={() => handleGuardianChange(gType)}
+                              />
+                              <span>
+                                {gType === 'father'
+                                  ? 'পিতা'
+                                  : gType === 'mother'
+                                  ? 'মাতা'
+                                  : 'অন্যান্য অভিভাবক (কেবল পিতা-মাতা উভয় মৃত হলে)'}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+
+                      {app.guardianSelection === 'other' && (
+                        <div className="max-w-xs">
+                          <label htmlFor="field-otherGuardianRelation" className="block font-bold text-slate-700 mb-1">
+                            অন্যান্য অভিভাবকের সম্পর্ক *
+                          </label>
+                          <select
+                            id="field-otherGuardianRelation"
+                            value={app.otherGuardianRelation || ''}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                otherGuardianRelation: e.target.value as HspOtherGuardianRelation,
+                              })
+                            }
+                            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          >
+                            <option value="">অনুমোদিত সম্পর্ক নির্বাচন করুন</option>
+                            {HSP_ALLOWED_OTHER_GUARDIAN_RELATIONS.map((rel) => (
+                              <option key={rel.value} value={rel.value}>
+                                {rel.labelBn}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label htmlFor="field-guardianNid" className="block text-[11px] font-semibold mb-0.5">অভিভাবকের এনআইডি *</label>
+                          <input
+                            id="field-guardianNid"
+                            type="text"
+                            maxLength={17}
+                            value={app.selectedGuardian.nid}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                selectedGuardian: {
+                                  ...app.selectedGuardian,
+                                  nid: normalizeDigitsPreserveLeadingZeros(e.target.value),
+                                },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="field-guardianDob" className="block text-[11px] font-semibold mb-0.5">জন্মতারিখ *</label>
+                          <input
+                            id="field-guardianDob"
+                            type="date"
+                            value={app.selectedGuardian.dob}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                selectedGuardian: { ...app.selectedGuardian, dob: e.target.value },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="field-guardianMobile" className="block text-[11px] font-semibold mb-0.5">যোগাযোগের মোবাইল নম্বর *</label>
+                          <input
+                            id="field-guardianMobile"
+                            type="text"
+                            maxLength={11}
+                            value={app.selectedGuardian.mobile || ''}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                selectedGuardian: {
+                                  ...app.selectedGuardian,
+                                  mobile: normalizeDigitsPreserveLeadingZeros(e.target.value),
+                                },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="field-guardianNameBn" className="block text-[11px] font-semibold mb-0.5">নাম (বাংলা) *</label>
+                          <input
+                            id="field-guardianNameBn"
+                            type="text"
+                            value={app.selectedGuardian.nameBn}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                selectedGuardian: { ...app.selectedGuardian, nameBn: e.target.value },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="field-guardianNameEn" className="block text-[11px] font-semibold mb-0.5">নাম (ইংরেজি) *</label>
+                          <input
+                            id="field-guardianNameEn"
+                            type="text"
+                            value={app.selectedGuardian.nameEn}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                selectedGuardian: { ...app.selectedGuardian, nameEn: e.target.value },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="field-guardianOccupation" className="block text-[11px] font-semibold mb-0.5">পেশা *</label>
+                          <input
+                            id="field-guardianOccupation"
+                            type="text"
+                            value={app.selectedGuardian.occupation || ''}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                selectedGuardian: { ...app.selectedGuardian, occupation: e.target.value },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </fieldset>
+                </div>
+              )}
+
+              {/* SUBTAB B: Payment Account */}
+              {fillTab === 'payment' && (
+                <fieldset disabled={isReadOnlyFinalized} className="space-y-4 text-xs">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div id="field-paymentServiceType" className="p-3.5 rounded-xl border border-slate-200 space-y-2">
+                      <div className="font-bold text-slate-900">আর্থিক সেবার ধরন *</div>
+                      {(
+                        [
+                          { id: 'general_banking', label: 'অনলাইন জেনারেল ব্যাংকিং (অভিভাবকের নামে)' },
+                          { id: 'school_banking', label: 'অনলাইন স্কুল ব্যাংকিং (শিক্ষার্থীর নিজ নামে)' },
+                          { id: 'agent_banking', label: 'এজেন্ট ব্যাংকিং (শিক্ষার্থী বা অভিভাবকের নামে)' },
+                          { id: 'mobile_banking', label: 'মোবাইল ব্যাংকিং (অভিভাবকের NID-তে খোলা)' },
+                        ] as const
+                      ).map((opt) => {
+                        const disabledByOtherGuardian =
+                          app.guardianSelection === 'other' && opt.id !== 'school_banking';
+                        return (
+                          <label
+                            key={opt.id}
+                            className={`flex items-center gap-2 ${
+                              disabledByOtherGuardian ? 'text-slate-400 cursor-not-allowed' : 'cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name="hsp-payment-service"
+                              disabled={disabledByOtherGuardian}
+                              checked={app.payment.serviceType === opt.id}
+                              onChange={() => handlePaymentServiceChange(opt.id)}
+                            />
+                            <span>{opt.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    <div id="field-paymentAccountOwner" className="p-3.5 rounded-xl border border-slate-200 space-y-2">
+                      <div className="font-bold text-slate-900">হিসাবধারীর মালিকানা *</div>
+                      {(
+                        [
+                          { id: 'father', label: 'পিতার নামীয় হিসাব' },
+                          { id: 'mother', label: 'মাতার নামীয় হিসাব' },
+                          { id: 'student', label: 'শিক্ষার্থীর নিজ নামীয় হিসাব' },
+                        ] as const
+                      ).map((opt) => (
+                        <label key={opt.id} className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="hsp-payment-owner"
+                            checked={app.payment.accountOwner === opt.id}
+                            onChange={() =>
+                              setApp({
+                                ...app,
+                                payment: { ...app.payment, accountOwner: opt.id },
+                              })
+                            }
+                          />
+                          <span>{opt.label}</span>
+                        </label>
+                      ))}
+
+                      {app.payment.serviceType === 'agent_banking' &&
+                        app.payment.accountOwner === 'student' && (
+                          <div id="field-studentAgentPolicy" className="mt-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] space-y-1.5">
+                            <div className="font-bold text-amber-950">
+                              পৃষ্ঠা ২ বনাম পৃষ্ঠা ৫ সমন্বয় নোট:
+                            </div>
+                            <div className="text-amber-900">
+                              পৃষ্ঠা ৫ (নিয়ম ৩) শিক্ষার্থীর নামে এজেন্ট ব্যাংকিং অনুমোদন করে, কিন্তু পৃষ্ঠা ২-এর মালিকানা ঘরে ‘স্কুল ব্যাংকিং’ লেখা।
+                            </div>
+                            <select
+                              value={app.payment.studentAgentOwnerTickPolicy || 'leave_owner_box_blank'}
+                              onChange={(e) =>
+                                setApp({
+                                  ...app,
+                                  payment: {
+                                    ...app.payment,
+                                    studentAgentOwnerTickPolicy: e.target.value as any,
+                                  },
+                                })
+                              }
+                              className="w-full px-2 py-1 rounded border border-amber-300 bg-white text-[11px]"
+                            >
+                              <option value="leave_owner_box_blank">
+                                পৃষ্ঠা ২-এর ‘স্কুল ব্যাংকিং’ মালিকানা ঘর ফাঁকা রাখুন (এজেন্ট ব্যাংকিং ঘরে শিক্ষার্থীর নাম মুদ্রিত হবে)
+                              </option>
+                              <option value="tick_student_box">
+                                অনুমোদিত ব্যাখ্যা অনুযায়ী ‘নিজ নামীয়’ ঘরে টিক দিন
+                              </option>
+                            </select>
+                          </div>
+                        )}
+                    </div>
+                  </div>
+
+                  {/* Active Channel Inputs ONLY */}
+                  {(app.payment.serviceType === 'general_banking' ||
+                    app.payment.serviceType === 'school_banking') && (
+                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="field-bankName" className="block font-bold mb-1">ব্যাংকের নাম *</label>
+                        <select
+                          id="field-bankName"
+                          value={app.payment.bankName}
+                          onChange={(e) => {
+                            const found = banksList.find((b) => (b.nameBn || b.nameEn) === e.target.value);
+                            setApp({
+                              ...app,
+                              payment: {
+                                ...app.payment,
+                                bankId: found?.id,
+                                bankName: e.target.value,
+                              },
+                            });
+                          }}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="">ব্যাংক নির্বাচন করুন</option>
+                          {banksList.map((b) => (
+                            <option key={b.id} value={b.nameBn || b.nameEn}>
+                              {b.nameBn || b.nameEn}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label htmlFor="field-branchName" className="block font-bold mb-1">শাখার নাম *</label>
+                        <input
+                          id="field-branchName"
+                          type="text"
+                          value={app.payment.branchName}
+                          onChange={(e) =>
+                            setApp({ ...app, payment: { ...app.payment, branchName: e.target.value } })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-accountHolderName" className="block font-bold mb-1">একাউন্টধারীর নাম *</label>
+                        <input
+                          id="field-accountHolderName"
+                          type="text"
+                          value={app.payment.accountHolderName}
+                          onChange={(e) =>
+                            setApp({
+                              ...app,
+                              payment: { ...app.payment, accountHolderName: e.target.value },
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white uppercase"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-accountNumber" className="block font-bold mb-1">
+                          ব্যাংক একাউন্ট নম্বর (১৩–১৭ সংখ্যা, শুরুর শূন্যসহ) *
+                        </label>
+                        <input
+                          id="field-accountNumber"
+                          type="text"
+                          maxLength={17}
+                          value={app.payment.accountNumber}
+                          onChange={(e) =>
+                            setApp({
+                              ...app,
+                              payment: {
+                                ...app.payment,
+                                accountNumber: normalizeDigitsPreserveLeadingZeros(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {app.payment.serviceType === 'agent_banking' && (
+                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="field-agentBankName" className="block font-bold mb-1">ব্যাংকের নাম *</label>
+                        <select
+                          id="field-agentBankName"
+                          value={app.payment.agentBankName}
+                          onChange={(e) => {
+                            const found = banksList.find((b) => (b.nameBn || b.nameEn) === e.target.value);
+                            setApp({
+                              ...app,
+                              payment: {
+                                ...app.payment,
+                                agentBankId: found?.id,
+                                agentBankName: e.target.value,
+                              },
+                            });
+                          }}
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="">ব্যাংক নির্বাচন করুন</option>
+                          {banksList.map((b) => (
+                            <option key={b.id} value={b.nameBn || b.nameEn}>
+                              {b.nameBn || b.nameEn}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label htmlFor="field-agentBranchName" className="block font-bold mb-1">
+                          শাখার নাম (স্ব স্ব ব্যাংকের এজেন্ট ব্যাংকিং) *
+                        </label>
+                        <input
+                          id="field-agentBranchName"
+                          type="text"
+                          value={app.payment.agentBranchName}
+                          onChange={(e) =>
+                            setApp({ ...app, payment: { ...app.payment, agentBranchName: e.target.value } })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-agentAccountHolderName" className="block font-bold mb-1">একাউন্টধারীর নাম *</label>
+                        <input
+                          id="field-agentAccountHolderName"
+                          type="text"
+                          value={app.payment.agentAccountHolderName}
+                          onChange={(e) =>
+                            setApp({
+                              ...app,
+                              payment: { ...app.payment, agentAccountHolderName: e.target.value },
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white uppercase"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="field-agentAccountNumber" className="block font-bold mb-1">
+                          এজেন্ট ব্যাংকিং একাউন্ট নম্বর (১৩–১৭ সংখ্যা) *
+                        </label>
+                        <input
+                          id="field-agentAccountNumber"
+                          type="text"
+                          maxLength={17}
+                          value={app.payment.agentAccountNumber}
+                          onChange={(e) =>
+                            setApp({
+                              ...app,
+                              payment: {
+                                ...app.payment,
+                                agentAccountNumber: normalizeDigitsPreserveLeadingZeros(e.target.value),
+                              },
+                            })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {app.payment.serviceType === 'mobile_banking' && (
+                    <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label htmlFor="field-mfsProvider" className="block font-bold mb-1">মোবাইল ব্যাংকিং এর নাম *</label>
+                          <select
+                            id="field-mfsProvider"
+                            value={app.payment.mfsProvider}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                payment: {
+                                  ...app.payment,
+                                  mfsProvider: e.target.value as HspMfsProviderValue,
+                                },
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                          >
+                            <option value="">নির্বাচন করুন</option>
+                            {HSP_MFS_PROVIDERS.map((p) => (
+                              <option key={p.value} value={p.value}>
+                                {p.labelBn}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="field-mfsAccountNumber" className="block font-bold mb-1">
+                            মোবাইল ব্যাংকিং একাউন্ট নম্বর (১১ সংখ্যা) *
+                          </label>
+                          <input
+                            id="field-mfsAccountNumber"
+                            type="text"
+                            maxLength={11}
+                            placeholder="০১XXXXXXXXX (যাচাই করে লিখুন)"
+                            value={app.payment.mfsAccountNumber}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                payment: {
+                                  ...app.payment,
+                                  mfsAccountNumber: normalizeDigitsPreserveLeadingZeros(e.target.value),
+                                  // Changing number resets ownership verification!
+                                  mfsOwnershipVerified: false,
+                                },
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="field-mfsAccountHolderName" className="block font-bold mb-1">একাউন্টধারীর নাম *</label>
+                          <input
+                            id="field-mfsAccountHolderName"
+                            type="text"
+                            value={app.payment.mfsAccountHolderName}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                payment: { ...app.payment, mfsAccountHolderName: e.target.value },
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white uppercase"
+                          />
+                        </div>
+                      </div>
+
+                      <div id="field-mfsOwnershipVerified" className="bg-white p-3 rounded-lg border border-emerald-200 space-y-2">
+                        <div className="font-bold text-slate-800">
+                          মালিকানা ও এনআইডি যাচাই (শুধু ১১ অঙ্কের নম্বর হলেই যাচাই সম্পূর্ণ নয়):
+                        </div>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={app.payment.simRegisteredWithGuardianNid}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                payment: {
+                                  ...app.payment,
+                                  simRegisteredWithGuardianNid: e.target.checked,
+                                },
+                              })
+                            }
+                          />
+                          <span>সংশ্লিষ্ট সিম নির্বাচিত পিতা/মাতার এনআইডি দিয়ে নিবন্ধিত</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={app.payment.mfsOpenedWithGuardianNid}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                payment: {
+                                  ...app.payment,
+                                  mfsOpenedWithGuardianNid: e.target.checked,
+                                },
+                              })
+                            }
+                          />
+                          <span>মোবাইল ব্যাংকিং হিসাবটি একই পিতা/মাতার এনআইডি দিয়ে খোলা</span>
+                        </label>
+                        <label className="flex items-center gap-2 font-bold text-emerald-900 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={app.payment.mfsOwnershipVerified}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                payment: {
+                                  ...app.payment,
+                                  mfsOwnershipVerified: e.target.checked,
+                                  mfsOwnershipVerifiedAt: e.target.checked
+                                    ? new Date().toISOString()
+                                    : undefined,
+                                  mfsOwnershipVerifiedBy: e.target.checked
+                                    ? currentUser?.nameBn || currentUser?.name
+                                    : undefined,
+                                },
+                              })
+                            }
+                          />
+                          <span>একাউন্টধারীর নাম ও এনআইডি মালিকানা প্রত্যক্ষভাবে যাচাই করা হয়েছে</span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </fieldset>
+              )}
+
+              {/* SUBTAB C: Permanent & Present Addresses */}
+              {fillTab === 'address' && (
+                <fieldset disabled={isReadOnlyFinalized} className="space-y-5 text-xs">
+                  {/* Permanent Address */}
+                  <div id="section-address-permanent" className="p-4 rounded-xl border border-slate-200 space-y-3">
+                    <div className="font-bold text-slate-900">শিক্ষার্থীর স্থায়ী ঠিকানা *</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block font-semibold mb-1">বিভাগ *</label>
+                        <select
+                          value={app.permanentAddress.divisionId || ''}
+                          onChange={(e) => {
+                            const d = divisions.find((x) => x.id === e.target.value);
+                            const nextPerm = {
+                              ...app.permanentAddress,
+                              divisionId: d?.id,
+                              divisionBn: d ? d.nameBn || d.name : '',
+                              districtId: undefined,
+                              districtBn: '',
+                              upazilaId: undefined,
+                              upazilaBn: '',
+                              unionId: undefined,
+                              unionOrPourashavaBn: '',
+                            };
+                            setApp({
+                              ...app,
+                              permanentAddress: nextPerm,
+                              presentAddress: app.presentAddressSameAsPermanent ? nextPerm : app.presentAddress,
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="">{app.permanentAddress.divisionBn || 'বিভাগ নির্বাচন'}</option>
+                          {divisions.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.nameBn || d.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">জেলা *</label>
+                        <select
+                          value={app.permanentAddress.districtId || ''}
+                          onChange={(e) => {
+                            const list = getDistrictsFor(app.permanentAddress.divisionId);
+                            const dist = list.find((x) => x.id === e.target.value);
+                            const nextPerm = {
+                              ...app.permanentAddress,
+                              districtId: dist?.id,
+                              districtBn: dist ? dist.nameBn || dist.name : '',
+                              upazilaId: undefined,
+                              upazilaBn: '',
+                              unionId: undefined,
+                              unionOrPourashavaBn: '',
+                            };
+                            setApp({
+                              ...app,
+                              permanentAddress: nextPerm,
+                              presentAddress: app.presentAddressSameAsPermanent ? nextPerm : app.presentAddress,
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="">{app.permanentAddress.districtBn || 'জেলা নির্বাচন'}</option>
+                          {getDistrictsFor(app.permanentAddress.divisionId).map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.nameBn || d.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">উপজেলা/থানা *</label>
+                        <select
+                          value={app.permanentAddress.upazilaId || ''}
+                          onChange={(e) => {
+                            const list = getUpazilasFor(app.permanentAddress.districtId);
+                            const upz = list.find((x) => x.id === e.target.value);
+                            const nextPerm = {
+                              ...app.permanentAddress,
+                              upazilaId: upz?.id,
+                              upazilaBn: upz ? upz.nameBn || upz.name : '',
+                              unionId: undefined,
+                              unionOrPourashavaBn: '',
+                            };
+                            setApp({
+                              ...app,
+                              permanentAddress: nextPerm,
+                              presentAddress: app.presentAddressSameAsPermanent ? nextPerm : app.presentAddress,
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="">{app.permanentAddress.upazilaBn || 'উপজেলা নির্বাচন'}</option>
+                          {getUpazilasFor(app.permanentAddress.districtId).map((u) => (
+                            <option key={u.id} value={u.id}>
+                              {u.nameBn || u.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">ইউনিয়ন/পৌরসভা/সিটি কর্পোরেশন</label>
+                        <input
+                          type="text"
+                          list="hsp-perm-unions"
+                          value={app.permanentAddress.unionOrPourashavaBn}
+                          onChange={(e) => {
+                            const nextPerm = {
+                              ...app.permanentAddress,
+                              unionOrPourashavaBn: e.target.value,
+                            };
+                            setApp({
+                              ...app,
+                              permanentAddress: nextPerm,
+                              presentAddress: app.presentAddressSameAsPermanent ? nextPerm : app.presentAddress,
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                        <datalist id="hsp-perm-unions">
+                          {getUnionsFor(app.permanentAddress.upazilaId).map((u) => (
+                            <option key={u.id} value={u.nameBn || u.name} />
+                          ))}
+                        </datalist>
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">ওয়ার্ড নং</label>
+                        <input
+                          type="text"
+                          value={app.permanentAddress.wardNo}
+                          onChange={(e) => {
+                            const nextPerm = { ...app.permanentAddress, wardNo: e.target.value };
+                            setApp({
+                              ...app,
+                              permanentAddress: nextPerm,
+                              presentAddress: app.presentAddressSameAsPermanent ? nextPerm : app.presentAddress,
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-semibold mb-1">গ্রাম/বাসার নম্বর *</label>
+                        <input
+                          type="text"
+                          value={app.permanentAddress.villageOrHouseBn}
+                          onChange={(e) => {
+                            const nextPerm = { ...app.permanentAddress, villageOrHouseBn: e.target.value };
+                            setApp({
+                              ...app,
+                              permanentAddress: nextPerm,
+                              presentAddress: app.presentAddressSameAsPermanent ? nextPerm : app.presentAddress,
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Present Address */}
+                  <div id="section-address-present" className="p-4 rounded-xl border border-slate-200 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900">শিক্ষার্থীর বর্তমান ঠিকানা *</span>
+                      <label className="flex items-center gap-1.5 font-semibold text-emerald-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={app.presentAddressSameAsPermanent}
+                          onChange={(e) =>
+                            setApp({
+                              ...app,
+                              presentAddressSameAsPermanent: e.target.checked,
+                              presentAddress: e.target.checked
+                                ? { ...app.permanentAddress }
+                                : app.presentAddress,
+                            })
+                          }
+                        />
+                        <span>স্থায়ী ঠিকানার সাথে একই</span>
+                      </label>
+                    </div>
+
+                    {!app.presentAddressSameAsPermanent && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block font-semibold mb-1">বিভাগ *</label>
+                          <input
+                            type="text"
+                            value={app.presentAddress.divisionBn}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                presentAddress: { ...app.presentAddress, divisionBn: e.target.value },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">জেলা *</label>
+                          <input
+                            type="text"
+                            value={app.presentAddress.districtBn}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                presentAddress: { ...app.presentAddress, districtBn: e.target.value },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">উপজেলা/থানা *</label>
+                          <input
+                            type="text"
+                            value={app.presentAddress.upazilaBn}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                presentAddress: { ...app.presentAddress, upazilaBn: e.target.value },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">ইউনিয়ন/পৌরসভা/সিটি কর্পোরেশন</label>
+                          <input
+                            type="text"
+                            value={app.presentAddress.unionOrPourashavaBn}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                presentAddress: {
+                                  ...app.presentAddress,
+                                  unionOrPourashavaBn: e.target.value,
+                                },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">ওয়ার্ড নং</label>
+                          <input
+                            type="text"
+                            value={app.presentAddress.wardNo}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                presentAddress: { ...app.presentAddress, wardNo: e.target.value },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-semibold mb-1">গ্রাম/বাসার নম্বর *</label>
+                          <input
+                            type="text"
+                            value={app.presentAddress.villageOrHouseBn}
+                            onChange={(e) =>
+                              setApp({
+                                ...app,
+                                presentAddress: {
+                                  ...app.presentAddress,
+                                  villageOrHouseBn: e.target.value,
+                                },
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </fieldset>
+              )}
+
+              {/* SUBTAB D: All 30 Family Financial Questions & Conditional Proofs */}
+              {fillTab === 'family_evidence' && (
+                <div className="space-y-5 text-xs">
+                  <fieldset disabled={isReadOnlyFinalized} className="space-y-3">
+                    {formDef.questions.map((q) => {
+                      const val = app.familyAnswers[q.key];
+
+                      return (
+                        <div
+                          key={q.key}
+                          id={`field-${q.key}`}
+                          className="p-3 rounded-xl border border-slate-200 bg-white space-y-2"
+                        >
+                          <div className="font-bold text-slate-900">
+                            {q.numberBn}। {q.questionBn}
+                          </div>
+                          {q.helperNoteBn && (
+                            <div className="text-[11px] text-slate-500">{q.helperNoteBn}</div>
+                          )}
+
+                          {/* Multi-select with exclusive 'none' (Q23 & Q28) */}
+                          {q.answerType === 'multi_exclusive_none' ? (
+                            <div className="flex flex-wrap gap-2">
+                              {q.options.map((opt) => {
+                                const selected = Array.isArray(val) && val.includes(opt.value);
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    onClick={() => {
+                                      const nextArr = toggleMultiSelectWithExclusiveNone(
+                                        val,
+                                        opt.value,
+                                        Boolean(opt.isExclusiveNone)
+                                      );
+                                      setApp({
+                                        ...app,
+                                        familyAnswers: { ...app.familyAnswers, [q.key]: nextArr },
+                                      });
+                                    }}
+                                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                                      selected
+                                        ? 'bg-emerald-700 text-white border-emerald-700'
+                                        : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {opt.labelBn}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            /* Single choice / Boolean (preserving null vs 'no'!) */
+                            <div className="flex flex-wrap items-center gap-2">
+                              {q.options.map((opt) => {
+                                const selected = val === opt.value;
+                                return (
+                                  <button
+                                    key={opt.value}
+                                    type="button"
+                                    onClick={() => {
+                                      const nextFamily = {
+                                        ...app.familyAnswers,
+                                        [q.key]: selected ? null : opt.value,
+                                      };
+                                      // If Q17 standard option chosen, sync actual count cleanly
+                                      if (q.number === 17 && !selected) {
+                                        nextFamily.q17_actualFamilyMembers = Number(opt.value);
+                                      }
+                                      setApp({ ...app, familyAnswers: nextFamily });
+                                    }}
+                                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                                      selected
+                                        ? 'bg-emerald-700 text-white border-emerald-700'
+                                        : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {opt.labelBn}
+                                  </button>
+                                );
+                              })}
+
+                              {/* Q17 Out-of-Range Actual Member Count Input */}
+                              {q.allowOutOfRangeActualValue && (
+                                <div className="flex items-center gap-1.5 ml-2">
+                                  <span className="text-[11px] text-slate-600">অন্য সংখ্যা (যেমন ২ বা ৭):</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={30}
+                                    value={app.familyAnswers.q17_actualFamilyMembers ?? ''}
+                                    onChange={(e) => {
+                                      const num = e.target.value ? parseInt(e.target.value, 10) : null;
+                                      const inRange =
+                                        num !== null && [3, 4, 5, 6].includes(num);
+                                      setApp({
+                                        ...app,
+                                        familyAnswers: {
+                                          ...app.familyAnswers,
+                                          q17_actualFamilyMembers: num,
+                                          q17_familyMembers: inRange ? (String(num) as any) : null,
+                                        },
+                                      });
+                                    }}
+                                    className="w-16 px-2 py-1 rounded-lg border border-slate-300 text-center"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Q19 Ethnic group name input when 'yes' */}
+                          {q.detailFieldWhen && val === q.detailFieldWhen.answerEquals && (
+                            <div className="pt-1 max-w-sm">
+                              <label
+                                htmlFor={`field-${q.detailFieldWhen.detailKey}`}
+                                className="block text-[11px] font-bold text-slate-700 mb-1"
+                              >
+                                {q.detailFieldWhen.detailLabelBn} *
+                              </label>
+                              <input
+                                id={`field-${q.detailFieldWhen.detailKey}`}
+                                type="text"
+                                value={app.familyAnswers[q.detailFieldWhen.detailKey] || ''}
+                                onChange={(e) =>
+                                  setApp({
+                                    ...app,
+                                    familyAnswers: {
+                                      ...app.familyAnswers,
+                                      [q.detailFieldWhen!.detailKey]: e.target.value,
+                                    },
+                                  })
+                                }
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300"
+                              />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </fieldset>
+
+                  {/* Conditional Proof Documents Section */}
+                  {requiredEvidences.length > 0 && (
+                    <div className="p-4 rounded-xl border border-amber-300 bg-amber-50/50 space-y-3">
+                      <div className="font-bold text-amber-950 flex items-center gap-1.5">
+                        <FileText className="w-4 h-4 text-amber-700" />
+                        <span>প্রযোজ্য শর্তসাপেক্ষ প্রমাণপত্র সংযুক্তি</span>
+                      </div>
+
+                      {requiredEvidences.map((req) => {
+                        const attached = evidences.filter((e) => e.evidenceType === req.evidenceType);
+                        return (
+                          <div
+                            key={req.evidenceType}
+                            id={req.fieldId}
+                            className="bg-white p-3 rounded-lg border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          >
+                            <div>
+                              <div className="font-bold text-slate-900">{req.labelBn}</div>
+                              <div className="text-[11px] text-slate-500">{req.reasonBn}</div>
+                              {attached.length > 0 && (
+                                <div className="mt-1 space-y-1">
+                                  {attached.map((a) => (
+                                    <div
+                                      key={a.id}
+                                      className="inline-flex items-center gap-1.5 text-[11px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded mr-1.5"
+                                    >
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      <span>{a.fileName}</span>
+                                      {!isReadOnlyFinalized && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveEvidence(a.id)}
+                                          className="text-rose-600 hover:text-rose-800 cursor-pointer"
+                                          title="অপসারণ"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            {!isReadOnlyFinalized && (
+                              <label className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0">
+                                {uploadingEvidenceType === req.evidenceType ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Upload className="w-3.5 h-3.5" />
+                                )}
+                                <span>ফাইল সংযুক্ত করুন</span>
+                                <input
+                                  type="file"
+                                  accept="image/*,.pdf"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    handleUploadEvidence(req.evidenceType, req.labelBn, file);
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ============ STEP 4: আবেদন প্রিন্ট (৫ পৃষ্ঠা) ============ */}
+          {step === 'print' && app && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 p-3 rounded-xl text-xs print:hidden">
+                <div className="text-slate-700">
+                  <span className="font-bold">মুদ্রণ সংস্করণ:</span>{' '}
+                  {app.finalizedSnapshot?.templateVersion || app.templateVersion} •{' '}
+                  {app.committeeReview.decision === 'pending'
+                    ? 'কমিটির সিদ্ধান্তের আগে প্রিন্ট করা হচ্ছে (পৃষ্ঠা ৪-এর দুটি সিদ্ধান্তের ঘর ফাঁকা থাকবে)'
+                    : 'কমিটির অনুমোদিত সিদ্ধান্তসহ মুদ্রিত হবে'}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-800 font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>প্রিন্ট</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDownloadingPdf}
+                    onClick={handleDownloadFivePagePdf}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {isDownloadingPdf ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FileDown className="w-3.5 h-3.5" />
+                    )}
+                    <span>৫ পৃষ্ঠা পিডিএফ</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto pb-4">
+                <HspStipendFormDocument
+                  application={app}
+                  student={selectedStudent}
+                  institution={institution}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* ============ STEP 5: কমিটির সিদ্ধান্ত ============ */}
+          {step === 'committee' && app && (
+            <div className="space-y-5 text-xs">
+              {!canDecideCommittee ? (
+                <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                  <span>
+                    যাচাই-বাছাই কমিটির সিদ্ধান্ত প্রদানের অনুমতি (scholarships:committee_decide) আপনার অ্যাকাউন্টে নেই। শুধুমাত্র প্রতিষ্ঠান প্রধান/অনুমোদিত অ্যাডমিন এই সিদ্ধান্ত দিতে পারবেন।
+                  </span>
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl border border-slate-200 space-y-4">
+                  <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                    <span>প্রাতিষ্ঠানিক আবেদনপত্র যাচাই-বাছাই কমিটির সিদ্ধান্ত</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <div className="text-[11px] font-bold text-slate-600 mb-1">সভাপতি (প্রতিষ্ঠান প্রধান)</div>
+                      <div className="font-bold text-slate-900">
+                        {app.committeeReview.presidentNameBn || institution.headmasterNameBn || institution.headmasterName || '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        সদস্য (অভিভাবক/শিক্ষক প্রতিনিধি)
+                      </label>
+                      <input
+                        type="text"
+                        value={committeeMemberName}
+                        onChange={(e) => setCommitteeMemberName(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        সদস্য সচিব (শ্রেণি শিক্ষক)
+                      </label>
+                      <select
+                        value={committeeSecretaryStaffId}
+                        onChange={(e) => {
+                          const stf = (staff || []).find((s) => s.id === e.target.value);
+                          setCommitteeSecretaryStaffId(e.target.value);
+                          setCommitteeSecretaryName(stf?.nameBn || stf?.name || '');
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                      >
+                        <option value="">{committeeSecretaryName || 'শ্রেণি শিক্ষক নির্বাচন'}</option>
+                        {(staff || []).map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.nameBn || s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-slate-200">
+                    <div className="font-bold text-slate-800">কমিটির সুপারিশ:</div>
+                    <div className="flex flex-wrap gap-4">
+                      <label className="flex items-center gap-1.5 font-bold cursor-pointer">
+                        <input
+                          type="radio"
+                          name="hsp-comm-decision"
+                          checked={committeeDecisionChoice === 'pending'}
+                          onChange={() => setCommitteeDecisionChoice('pending')}
+                        />
+                        <span>অমীমাংসিত (পৃষ্ঠা ৪-এ দুটি ঘর ফাঁকা)</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 font-bold text-emerald-800 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="hsp-comm-decision"
+                          checked={committeeDecisionChoice === 'recommended'}
+                          onChange={() => setCommitteeDecisionChoice('recommended')}
+                        />
+                        <span>ক) HSP-MIS এ এন্ট্রির জন্য সুপারিশ যোগ্য</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 font-bold text-rose-800 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="hsp-comm-decision"
+                          checked={committeeDecisionChoice === 'not_recommended'}
+                          onChange={() => setCommitteeDecisionChoice('not_recommended')}
+                        />
+                        <span>খ) HSP-MIS এ এন্ট্রির জন্য সুপারিশের অযোগ্য</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">মন্তব্য / যাচাই নোট</label>
+                    <textarea
+                      rows={2}
+                      value={committeeRemarks}
+                      onChange={(e) => setCommitteeRemarks(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                    />
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={handleSaveCommitteeDecision}
+                      className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      কমিটির সিদ্ধান্ত সংরক্ষণ
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Separate Manual HSP-MIS Portal Status Tracking */}
+              {canDecideCommittee && (
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                  <div className="font-bold text-slate-800">
+                    সরকারি HSP-MIS পোর্টাল স্ট্যাটাস (ঐচ্ছিক ম্যানুয়াল ট্র্যাকিং)
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    স্থানীয়ভাবে আবেদন সংরক্ষণ বা সুপারিশ করলেই সরকারি HSP-MIS-এ স্বয়ংক্রিয়ভাবে এন্ট্রি বা অনুমোদিত হয় না। পোর্টালে কাজ শেষে নিজে আপডেট করুন।
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {(
+                      [
+                        { id: 'not_submitted', label: 'পোর্টালে এন্ট্রি হয়নি' },
+                        { id: 'manually_marked_entered', label: 'HSP-MIS-এ এন্ট্রি করা হয়েছে' },
+                        { id: 'manually_marked_approved', label: 'PMEAT কর্তৃক চূড়ান্ত অনুমোদিত' },
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        disabled={isSaving}
+                        onClick={() => handleUpdatePortalStatus(st.id)}
+                        className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                          app.hspMisSyncStatus === st.id
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Decision Audit History */}
+              {app.committeeReview.decisionHistory &&
+                app.committeeReview.decisionHistory.length > 0 && (
+                  <div className="p-4 rounded-xl border border-slate-200 space-y-2">
+                    <div className="font-bold text-slate-800">সিদ্ধান্ত পরিবর্তনের ইতিহাস</div>
+                    <div className="divide-y divide-slate-100">
+                      {app.committeeReview.decisionHistory.map((h) => (
+                        <div key={h.id} className="py-2 flex flex-wrap justify-between gap-2 text-[11px]">
+                          <div>
+                            <span className="font-bold text-slate-900">{h.decidedByName}</span> ({h.decidedByRole}) →{' '}
+                            <span className="font-bold">
+                              {h.decision === 'recommended'
+                                ? 'সুপারিশযোগ্য'
+                                : h.decision === 'not_recommended'
+                                ? 'সুপারিশের অযোগ্য'
+                                : 'অমীমাংসিত'}
+                            </span>
+                            {h.remarks ? ` — ${h.remarks}` : ''}
+                          </div>
+                          <div className="text-slate-500 font-mono">
+                            {new Date(h.decidedAt).toLocaleString('bn-BD')}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+            </div>
+          )}
+        </div>
+
+        {/* Clean Context-Sensitive Footer */}
+        <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0 print:hidden">
+          <div className="text-[11px] text-slate-500">
+            {app
+              ? `সংস্করণ: ${app.templateVersion} • রিভিশন ${toBengaliDigitsPreserveLeadingZeros(app.revision)}`
+              : 'শিক্ষার্থী নির্বাচন করে শুরু করুন'}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-lg text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+            >
+              বন্ধ করুন
+            </button>
+
+            {app && !isReadOnlyFinalized && (step === 'review' || step === 'fill') && (
+              <>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={handleSaveDraft}
+                  className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>খসড়া সংরক্ষণ</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={handleFinalize}
+                  className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>চূড়ান্ত আবেদন তৈরি</span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

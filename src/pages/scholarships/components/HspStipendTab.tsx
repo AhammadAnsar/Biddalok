@@ -1,0 +1,384 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  Search,
+  Plus,
+  Printer,
+  Edit3,
+  Trash2,
+  ShieldCheck,
+  FileText,
+  Lock,
+} from 'lucide-react';
+import { useAppStore } from '../../../store/useAppStore';
+import { useAuthStore } from '../../../store/useAuthStore';
+import { hasRolePermission } from '../../../security/permissions';
+import { HspStipendApplication } from '../hsp/hspTypes';
+import { getMfsProviderLabelBn } from '../hsp/hspFormDefinition';
+import { resolveInstitutionId } from '../hsp/hspDataResolver';
+import {
+  maskSensitiveIdentifier,
+  toBengaliDigitsPreserveLeadingZeros,
+} from '../hsp/hspValidation';
+import { HspStipendService } from '../../../services/hspStipendService';
+import { runHspStipendMigration } from '../../../db/migrations/hspStipendMigration';
+import { HspStipendWorkspace, HspWorkspaceStep } from '../modals/HspStipendWorkspace';
+import { HspStipendPrintView } from './HspStipendPrintView';
+import { HspStipendRegisterModal } from './HspStipendRegisterModal';
+import { toast } from 'react-hot-toast';
+
+export const HspStipendTab: React.FC = () => {
+  const { institution, academicClasses, hspStipends } = useAppStore();
+  const { currentUser, activeRole } = useAuthStore();
+
+  const institutionId = useMemo(() => resolveInstitutionId(institution), [institution]);
+  const canViewSensitive = useMemo(
+    () => hasRolePermission(activeRole, 'scholarships:view_sensitive', currentUser?.allowedModules),
+    [activeRole, currentUser?.allowedModules]
+  );
+  const canDecideCommittee = useMemo(
+    () => hasRolePermission(activeRole, 'scholarships:committee_decide', currentUser?.allowedModules),
+    [activeRole, currentUser?.allowedModules]
+  );
+
+  const [applications, setApplications] = useState<HspStipendApplication[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterClassId, setFilterClassId] = useState('');
+  const [filterStatus, setFilterStatus] = useState<'all' | 'draft' | 'finalized' | 'recommended' | 'not_recommended'>('all');
+
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceApp, setWorkspaceApp] = useState<HspStipendApplication | null>(null);
+  const [workspaceInitialStep, setWorkspaceInitialStep] = useState<HspWorkspaceStep>('select');
+  const [printApp, setPrintApp] = useState<HspStipendApplication | null>(null);
+  const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
+
+  const loadApplications = useCallback(async () => {
+    try {
+      setIsLoading(true);
+      // Ensure any legacy records are migrated idempotently into Dexie before listing
+      await runHspStipendMigration({
+        legacyRecords: hspStipends || [],
+        institution,
+      }).catch(() => {});
+      const list = await HspStipendService.listApplications(institutionId);
+      setApplications(list);
+    } catch (err) {
+      console.warn('[HspStipendTab] Failed to load HSP applications:', err);
+    } finally {
+      setIsLoading(false);
+    }
+  }, [institutionId, institution, hspStipends]);
+
+  useEffect(() => {
+    loadApplications();
+  }, [loadApplications]);
+
+  const filteredList = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return applications.filter((app) => {
+      const sInfo = app.finalizedSnapshot?.studentInfo || app.studentInfo;
+      const matchClass = !filterClassId || sInfo.currentClassId === filterClassId;
+      const matchStatus =
+        filterStatus === 'all' ||
+        (filterStatus === 'draft' && app.workflowStatus === 'draft') ||
+        (filterStatus === 'finalized' && app.workflowStatus === 'finalized') ||
+        (filterStatus === 'recommended' && app.committeeReview.decision === 'recommended') ||
+        (filterStatus === 'not_recommended' && app.committeeReview.decision === 'not_recommended');
+
+      const matchQuery =
+        !q ||
+        (sInfo.nameBn || '').toLowerCase().includes(q) ||
+        (sInfo.nameEn || '').toLowerCase().includes(q) ||
+        (sInfo.currentRoll || '').includes(q) ||
+        (app.admissionSession || '').toLowerCase().includes(q);
+
+      return matchClass && matchStatus && matchQuery;
+    });
+  }, [applications, filterClassId, filterStatus, searchQuery]);
+
+  const handleDelete = async (app: HspStipendApplication) => {
+    if (!window.confirm('আপনি কি নিশ্চিতভাবে এই উপবৃত্তির আবেদনটি মুছে ফেলতে চান?')) return;
+    try {
+      await HspStipendService.deleteApplication(app.id, institutionId);
+      setApplications((prev) => prev.filter((x) => x.id !== app.id));
+      toast.success('উপবৃত্তির আবেদন মুছে ফেলা হয়েছে।');
+    } catch (err: any) {
+      toast.error(err?.message || 'আবেদন মুছা ব্যর্থ হয়েছে।');
+    }
+  };
+
+  if (printApp) {
+    return (
+      <HspStipendPrintView
+        application={printApp}
+        onClose={() => setPrintApp(null)}
+      />
+    );
+  }
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Focused Single-Row Toolbar (No decorative bloat or redundant buttons) */}
+      <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 flex-1">
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="নাম, রোল বা ভর্তির সেশন খুঁজুন..."
+              className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-emerald-600 focus:outline-none"
+            />
+          </div>
+
+          <select
+            value={filterClassId}
+            onChange={(e) => setFilterClassId(e.target.value)}
+            className="text-xs py-2 px-3 rounded-xl border border-slate-300 bg-white text-slate-700"
+          >
+            <option value="">সকল শ্রেণি</option>
+            {(academicClasses || []).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.nameBn || c.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={filterStatus}
+            onChange={(e) => setFilterStatus(e.target.value as any)}
+            className="text-xs py-2 px-3 rounded-xl border border-slate-300 bg-white text-slate-700"
+          >
+            <option value="all">সকল অবস্থা ({toBengaliDigitsPreserveLeadingZeros(applications.length)})</option>
+            <option value="draft">খসড়া</option>
+            <option value="finalized">চূড়ান্ত আবেদন</option>
+            <option value="recommended">কমিটি সুপারিশযোগ্য</option>
+            <option value="not_recommended">সুপারিশের অযোগ্য</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={filteredList.length === 0}
+            onClick={() => setIsRegisterModalOpen(true)}
+            className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <Printer className="w-4 h-4" />
+            <span>তালিকা প্রিন্ট</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setWorkspaceApp(null);
+              setWorkspaceInitialStep('select');
+              setWorkspaceOpen(true);
+            }}
+            className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>নতুন উপবৃত্তি আবেদন</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Application List Table (Sensitive numbers strictly masked!) */}
+      <div className="p-4 sm:p-5 overflow-x-auto flex-1">
+        <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                <th className="py-3 px-3 text-center w-10">ক্রঃ</th>
+                <th className="py-3 px-3">শিক্ষার্থী</th>
+                <th className="py-3 px-3">শ্রেণি ও রোল</th>
+                <th className="py-3 px-3">ভর্তির সেশন</th>
+                <th className="py-3 px-3">অভিভাবক ও হিসাব (মাস্ককৃত)</th>
+                <th className="py-3 px-3 text-center">আবেদন অবস্থা</th>
+                <th className="py-3 px-3 text-center">কমিটির সিদ্ধান্ত</th>
+                <th className="py-3 px-3 text-right">কার্যক্রম</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filteredList.map((app, idx) => {
+                const sInfo = app.finalizedSnapshot?.studentInfo || app.studentInfo;
+                const gSel = app.finalizedSnapshot?.guardianSelection || app.guardianSelection;
+                const guardian = app.finalizedSnapshot?.selectedGuardian || app.selectedGuardian;
+                const pay = app.finalizedSnapshot?.payment || app.payment;
+
+                const activeAccount =
+                  pay.serviceType === 'mobile_banking'
+                    ? pay.mfsAccountNumber
+                    : pay.serviceType === 'agent_banking'
+                    ? pay.agentAccountNumber
+                    : pay.accountNumber;
+
+                const serviceLabel =
+                  pay.serviceType === 'mobile_banking'
+                    ? `${getMfsProviderLabelBn(pay.mfsProvider) || 'মোবাইল ব্যাংকিং'}`
+                    : pay.serviceType === 'agent_banking'
+                    ? 'এজেন্ট ব্যাংকিং'
+                    : pay.serviceType === 'school_banking'
+                    ? 'স্কুল ব্যাংকিং'
+                    : pay.serviceType === 'general_banking'
+                    ? 'জেনারেল ব্যাংকিং'
+                    : 'অনির্ধারিত';
+
+                return (
+                  <tr key={app.id} className="hover:bg-slate-50/70">
+                    <td className="py-3 px-3 text-center text-slate-500 font-mono">
+                      {toBengaliDigitsPreserveLeadingZeros(idx + 1)}
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="font-bold text-slate-900">{sInfo.nameBn || '—'}</div>
+                      <div className="text-[11px] text-slate-500 uppercase">{sInfo.nameEn || ''}</div>
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="font-semibold text-slate-800">{sInfo.currentClassNameBn || '—'}</div>
+                      <div className="text-[11px] text-slate-500">
+                        রোল: {toBengaliDigitsPreserveLeadingZeros(sInfo.currentRoll || '—')}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 font-mono font-semibold text-slate-700">
+                      {toBengaliDigitsPreserveLeadingZeros(app.admissionSession || '—')}
+                      <div className="text-[10px] text-slate-400 font-sans">
+                        {app.finalizedSnapshot?.templateVersion || app.templateVersion}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3">
+                      <div className="font-semibold text-slate-800">
+                        {guardian.nameBn || '—'}{' '}
+                        {gSel ? `(${gSel === 'father' ? 'পিতা' : gSel === 'mother' ? 'মাতা' : 'অন্যান্য'})` : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500 font-mono">
+                        {serviceLabel}: {maskSensitiveIdentifier(activeAccount)}
+                      </div>
+                    </td>
+                    <td className="py-3 px-3 text-center">
+                      {app.workflowStatus === 'finalized' ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[11px]">
+                          <Lock className="w-3 h-3" /> চূড়ান্ত
+                        </span>
+                      ) : (
+                        <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold text-[11px]">
+                          খসড়া
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-center">
+                      {app.committeeReview.decision === 'recommended' ? (
+                        <span className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold text-[11px]">
+                          সুপারিশযোগ্য
+                        </span>
+                      ) : app.committeeReview.decision === 'not_recommended' ? (
+                        <span className="inline-block px-2 py-0.5 rounded bg-rose-100 text-rose-900 font-bold text-[11px]">
+                          সুপারিশের অযোগ্য
+                        </span>
+                      ) : (
+                        <span className="inline-block px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold text-[11px]">
+                          অমীমাংসিত
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-right">
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWorkspaceApp(app);
+                            setWorkspaceInitialStep(
+                              app.workflowStatus === 'finalized' ? 'review' : 'fill'
+                            );
+                            setWorkspaceOpen(true);
+                          }}
+                          className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                          title={app.workflowStatus === 'finalized' ? 'আবেদন দেখুন' : 'সম্পাদনা করুন'}
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setPrintApp(app)}
+                          className="p-1.5 rounded-lg text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 cursor-pointer"
+                          title="৫ পৃষ্ঠা প্রিন্ট / পিডিএফ"
+                        >
+                          <Printer className="w-4 h-4" />
+                        </button>
+
+                        {canDecideCommittee && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWorkspaceApp(app);
+                              setWorkspaceInitialStep('committee');
+                              setWorkspaceOpen(true);
+                            }}
+                            className="p-1.5 rounded-lg text-slate-600 hover:bg-amber-50 hover:text-amber-700 cursor-pointer"
+                            title="কমিটির সিদ্ধান্ত"
+                          >
+                            <ShieldCheck className="w-4 h-4" />
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(app)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+                          title="মুছে ফেলুন"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+
+              {!isLoading && filteredList.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-slate-500">
+                    <FileText className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                    <div className="font-semibold text-sm">কোনো উপবৃত্তির আবেদন পাওয়া যায়নি</div>
+                    <div className="text-xs text-slate-400 mt-1">
+                      উপরের ‘নতুন উপবৃত্তি আবেদন’ বাটনে ক্লিক করে শিক্ষার্থী নির্বাচন করুন।
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Focused 5-Stage HSP Workspace */}
+      {workspaceOpen && (
+        <HspStipendWorkspace
+          isOpen={workspaceOpen}
+          onClose={() => {
+            setWorkspaceOpen(false);
+            setWorkspaceApp(null);
+          }}
+          initialApplication={workspaceApp}
+          initialStep={workspaceInitialStep}
+          onSaved={() => {
+            loadApplications();
+          }}
+        />
+      )}
+
+      {/* Landscape Register Preview & Print Modal */}
+      {isRegisterModalOpen && (
+        <HspStipendRegisterModal
+          isOpen={isRegisterModalOpen}
+          onClose={() => setIsRegisterModalOpen(false)}
+          applications={filteredList}
+          institution={institution}
+          canViewSensitive={canViewSensitive}
+        />
+      )}
+    </div>
+  );
+};

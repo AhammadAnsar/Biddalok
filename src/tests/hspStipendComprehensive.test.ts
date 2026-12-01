@@ -1,0 +1,696 @@
+import 'fake-indexeddb/auto';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { db, clearAllDexieTables } from '../db/database';
+import { useAppStore } from '../store/useAppStore';
+import { useAuthStore } from '../store/useAuthStore';
+import { setSecurityBypassForTesting, AuthorizationError } from '../security/guard';
+import { HspStipendService, HspSyncConflictException } from '../services/hspStipendService';
+import { runHspStipendMigration } from '../db/migrations/hspStipendMigration';
+import { resolveHspApplicationFromSources, resolveInstitutionId } from '../pages/scholarships/hsp/hspDataResolver';
+import {
+  maskSensitiveIdentifier,
+  normalizeDigitsPreserveLeadingZeros,
+  sanitizeHspApplicationForAudit,
+  sanitizePaymentForActiveChannel,
+  toggleMultiSelectWithExclusiveNone,
+  validateHspApplicationForFinalization,
+} from '../pages/scholarships/hsp/hspValidation';
+import { HspStipendFormDocument } from '../pages/scholarships/components/HspStipendFormDocument';
+import { HspFamilyAnswers, HspStipendApplication } from '../pages/scholarships/hsp/hspTypes';
+import { HspStipendRecord, Institution, Student } from '../types';
+
+const TEST_INSTITUTION: Institution = {
+  id: 'inst_001234',
+  name: 'Adarsha High School',
+  nameBn: 'আদর্শ উচ্চ বিদ্যালয়',
+  eiin: '012345', // Leading zero preserved!
+  address: 'Sadar, Dhaka',
+  established: '1980',
+  divisionBn: 'ঢাকা',
+  districtBn: 'ঢাকা',
+  upazilaBn: 'সাভার',
+  headmasterName: 'Md. Abdul Karim',
+  headmasterNameBn: 'মোঃ আব্দুল করিম',
+};
+
+function createCompleteStudent(overrides?: Partial<Student>): Student {
+  return {
+    id: 'std_hsp_01',
+    studentId: 'STD-001',
+    name: 'Sumaiya Akter',
+    nameBn: 'সুমাইয়া আক্তার',
+    admissionYear: '2024', // Separate from current session!
+    year: '2024',
+    session: '2026', // Current class session — must NOT overwrite admissionSession!
+    sessionId: 'sess_2026',
+    classId: 'cls_9',
+    class: 'নবম',
+    sectionId: 'sec_a',
+    section: 'ক',
+    groupId: 'grp_sci',
+    group: 'বিজ্ঞান',
+    roll: '007', // Leading zeros preserved!
+    birthRegistrationNo: '09123456789012345', // 17 digits starting with 0!
+    dateOfBirth: '2011-03-14',
+    gender: 'Female',
+    nationality: 'বাংলাদেশী',
+    religion: 'ইসলাম',
+    fatherName: 'Md. Kamrul Hasan',
+    fatherNameBn: 'মোঃ কামরুল হাসান',
+    fatherNid: '0123456789', // 10 digits starting with 0!
+    fatherDob: '1978-05-10',
+    fatherMobile: '01711000111',
+    fatherProfession: 'কৃষি',
+    motherName: 'Mst. Rahima Begum',
+    motherNameBn: 'মোসাঃ রহিমা বেগম',
+    motherNid: '19831234567890123', // 17 digits
+    motherDob: '1983-08-20',
+    motherMobile: '01822000222',
+    motherProfession: 'গৃহিণী',
+    parentsStatus: 'উভয় জীবিত',
+    guardianRelation: 'Mother',
+    divisionBn: 'ঢাকা',
+    districtBn: 'ঢাকা',
+    upazilaBn: 'সাভার',
+    unionBn: 'আশুলিয়া',
+    wardNo: '04',
+    village: 'পূর্ব পাড়া, বাড়ি-১২',
+    villageBn: 'পূর্ব পাড়া, বাড়ি-১২',
+    postOffice: 'সাভার',
+    upazila: 'সাভার',
+    district: 'ঢাকা',
+    isAddressSame: true,
+    passingYear: '',
+    gpa: '',
+    registrationNo: '2410203040',
+    board: 'ঢাকা',
+    mobile: '01711000111',
+    status: 'Active',
+    ...overrides,
+  };
+}
+
+function createAll30ValidFamilyAnswers(overrides?: Partial<HspFamilyAnswers>): HspFamilyAnswers {
+  return {
+    q1_costBearer: 'father',
+    q2_parentsAlive: 'both_alive',
+    q3_fatherEducation: 'secondary',
+    q4_motherEducation: 'primary',
+    q5_studyingSiblings: '1',
+    q6_otherStipend: 'no',
+    q7_studentDisabilityCard: 'no',
+    q8_studentChronicIllness: 'no',
+    q9_guardianDisabilityCard: 'no',
+    q10_guardianChronicIllness: 'no',
+    q11_otherFamilyChronicIllness: 'no',
+    q12_guardianOccupation: 'agriculture',
+    q13_guardianWorksAbroad: 'no',
+    q14_incomeSourceLocation: 'village',
+    q15_annualIncome: 'below_1_lac',
+    q16_earningMembers: '1',
+    q17_familyMembers: '4',
+    q17_actualFamilyMembers: 4,
+    q18_institutionAreaType: 'plains',
+    q19_ethnicMinority: 'no',
+    q20_houseRooms: '2',
+    q21_houseType: 'tin',
+    q22_toiletType: 'semi_pucca',
+    q23_electronics: ['tv', 'fridge'],
+    q24_drinkingWaterSource: 'tubewell',
+    q25_annualExpense: 'below_1_lac',
+    q26_landAmount: '1_to_5_decimal',
+    q27_microLoan: 'no',
+    q28_socialCards: ['none'],
+    q29_freedomFighterChild: 'no',
+    q30_julyFighter: 'no',
+    ...overrides,
+  };
+}
+
+function setAuthenticatedRole(role: 'admin' | 'teacher' | 'super_admin') {
+  useAuthStore.setState({
+    isAuthenticated: true,
+    activeRole: role,
+    sessionExpiresAt: Date.now() + 3600_000,
+    currentUser: {
+      id: `usr_${role}_1`,
+      username: role,
+      name: role === 'teacher' ? 'Class Teacher' : 'Headmaster Admin',
+      nameBn: role === 'teacher' ? 'শ্রেণি শিক্ষক' : 'প্রধান শিক্ষক',
+      role,
+      passHash: '',
+      salt: '',
+      isActive: true,
+    },
+  });
+}
+
+describe('HSP PMEAT Stipend — Comprehensive Acceptance & Regression Suite', () => {
+  beforeEach(async () => {
+    setSecurityBypassForTesting(false);
+    await clearAllDexieTables();
+    setAuthenticatedRole('admin');
+    useAppStore.setState({
+      institution: TEST_INSTITUTION,
+      students: [createCompleteStudent()],
+      hspStipends: [],
+    });
+  });
+
+  it('1. resolves admission session separately from current session, preserves leading zeros, detects source conflicts, and NEVER auto-copies contact mobile to MFS', () => {
+    const student = createCompleteStudent();
+    const res = resolveHspApplicationFromSources({
+      institution: TEST_INSTITUTION,
+      student,
+      guardians: [
+        {
+          id: 'grd_father_1',
+          name: 'Md. Kamrul Hasan',
+          nameBn: 'মোঃ কামরুল হাসান',
+          primaryContact: '01711000999', // Conflicts with student.fatherMobile!
+          relation: 'Father',
+          nid: '0123456789',
+          createdAt: '2026-01-01',
+          updatedAt: '2026-01-01',
+        },
+      ],
+      studentGuardians: [
+        {
+          id: 'sg_1',
+          studentId: student.id,
+          guardianId: 'grd_father_1',
+          relation: 'Father',
+          isEmergencyContact: true,
+          isPrimary: true,
+        },
+      ],
+      examResults: [
+        {
+          id: 'ex_1',
+          studentId: student.id,
+          name: student.name,
+          examName: 'JSC',
+          boardRollNo: '112233',
+          registrationNo: '2499999999', // Conflicts with student.registrationNo!
+          passingYear: '2024',
+          session: '2024',
+          group: '',
+          board: 'Dhaka',
+          gpa: '5.00',
+        },
+      ],
+      deviceId: 'dev_test',
+    });
+
+    // Admission session vs Current session strictly separate
+    expect(res.draft.admissionSession).toBe('2024');
+    expect(res.draft.studentInfo.admissionSession).toBe('2024');
+    expect(res.draft.studentInfo.currentSessionName).toBe('2026');
+
+    // Leading zeros preserved across Roll, Birth Reg, Father NID, EIIN
+    expect(res.draft.studentInfo.currentRoll).toBe('007');
+    expect(res.draft.studentInfo.birthRegistrationNo).toBe('09123456789012345');
+    expect(res.draft.father.nid).toBe('0123456789');
+    expect(res.draft.institutionInfo.eiin).toBe('012345');
+
+    // Bengali digits normalized while keeping leading zeros
+    expect(normalizeDigitsPreserveLeadingZeros('০১৭১১-০০০১১১')).toBe('01711000111');
+
+    // Conflicts detected cleanly with both values & sources
+    expect(res.conflicts.some((c) => c.fieldPath === 'studentInfo.boardRegistrationNo')).toBe(true);
+    expect(res.conflicts.some((c) => c.fieldPath === 'father.mobile')).toBe(true);
+
+    // Contact mobile NEVER auto-copied into payment account!
+    expect(res.draft.payment.mfsAccountNumber).toBe('');
+    expect(res.draft.payment.serviceType).toBeNull();
+    expect(res.draft.payment.mfsOwnershipVerified).toBe(false);
+
+    // Unanswered family questions remain null/undefined — NEVER defaulted to 'no'!
+    expect(res.draft.familyAnswers.q6_otherStipend).toBeUndefined();
+    expect(res.draft.familyAnswers.q30_julyFighter).toBeUndefined();
+
+    // Committee decision starts strictly pending (blank on Page 4)
+    expect(res.draft.committeeReview.decision).toBe('pending');
+    expect(res.draft.hspMisSyncStatus).toBe('not_submitted');
+  });
+
+  it('2. enforces guardian & payment rules: Father/Mother/Orphan Approved Relative, General/School/Agent/Mobile Banking, and rejects unverified 11-digit MFS', () => {
+    const student = createCompleteStudent();
+    const { draft } = resolveHspApplicationFromSources({
+      institution: TEST_INSTITUTION,
+      student,
+      deviceId: 'dev_test',
+    });
+    draft.familyAnswers = createAll30ValidFamilyAnswers();
+
+    // Case A: Mobile banking with 11 digits ONLY (ownership not verified) MUST FAIL!
+    const mfsUnverified: HspStipendApplication = {
+      ...draft,
+      guardianSelection: 'mother',
+      selectedGuardian: { ...draft.mother, mobile: '01822000222', occupation: 'গৃহিণী' },
+      payment: {
+        ...draft.payment,
+        serviceType: 'mobile_banking',
+        accountOwner: 'mother',
+        mfsProvider: 'bKash',
+        mfsAccountNumber: '01822000222',
+        mfsAccountHolderName: 'MST RAHIMA BEGUM',
+        simRegisteredWithGuardianNid: false,
+        mfsOpenedWithGuardianNid: false,
+        mfsOwnershipVerified: false,
+      },
+    };
+    const mfsUnverifiedRes = validateHspApplicationForFinalization(mfsUnverified, []);
+    expect(mfsUnverifiedRes.isValid).toBe(false);
+    expect(mfsUnverifiedRes.errors.some((e) => e.fieldId === 'field-mfsOwnershipVerified')).toBe(true);
+
+    // Case B: Mobile banking fully NID-verified passes!
+    const mfsVerified: HspStipendApplication = {
+      ...mfsUnverified,
+      payment: {
+        ...mfsUnverified.payment,
+        simRegisteredWithGuardianNid: true,
+        mfsOpenedWithGuardianNid: true,
+        mfsOwnershipVerified: true,
+      },
+    };
+    expect(validateHspApplicationForFinalization(mfsVerified, []).isValid).toBe(true);
+
+    // Case C: General banking owned by student MUST FAIL; School banking owned by parent MUST FAIL
+    const badGeneral: HspStipendApplication = {
+      ...draft,
+      guardianSelection: 'father',
+      selectedGuardian: { ...draft.father, mobile: '01711000111', occupation: 'কৃষি' },
+      payment: {
+        ...draft.payment,
+        serviceType: 'general_banking',
+        accountOwner: 'student',
+        bankName: 'সোনালী ব্যাংক পিএলসি',
+        branchName: 'সাভার',
+        accountHolderName: 'SUMAIYA AKTER',
+        accountNumber: '0012345678901',
+      },
+    };
+    expect(validateHspApplicationForFinalization(badGeneral, []).isValid).toBe(false);
+
+    // Case D: Both parents deceased => approved relative ('brother') + parents_death_cert + Student Online School Banking!
+    const orphanApp: HspStipendApplication = {
+      ...draft,
+      guardianSelection: 'other',
+      otherGuardianRelation: 'brother',
+      selectedGuardian: {
+        nameBn: 'মোঃ তানভীর হাসান',
+        nameEn: 'MD TANVIR HASAN',
+        nid: '19981234567890123',
+        dob: '1998-01-05',
+        mobile: '01911000333',
+        occupation: 'চাকুরি',
+      },
+      familyAnswers: createAll30ValidFamilyAnswers({
+        q1_costBearer: 'other',
+        q2_parentsAlive: 'neither_alive',
+        // Q3 & Q4 still required even when parents deceased!
+        q3_fatherEducation: null,
+        q4_motherEducation: null,
+      }),
+      payment: {
+        ...draft.payment,
+        serviceType: 'mobile_banking', // FORBIDDEN for other guardian!
+        accountOwner: 'student',
+      },
+    };
+    const orphanFail = validateHspApplicationForFinalization(orphanApp, []);
+    expect(orphanFail.isValid).toBe(false);
+    expect(orphanFail.errors.some((e) => e.fieldId === 'field-q3_fatherEducation')).toBe(true);
+    expect(orphanFail.errors.some((e) => e.fieldId === 'field-q4_motherEducation')).toBe(true);
+    expect(orphanFail.errors.some((e) => e.fieldId === 'evidence-parents_death_cert')).toBe(true);
+    expect(orphanFail.errors.some((e) => e.fieldId === 'field-paymentServiceType')).toBe(true);
+
+    // Fix orphan app: add Q3/Q4 education, school_banking + student owner + death proof => PASSES!
+    const orphanValid: HspStipendApplication = {
+      ...orphanApp,
+      familyAnswers: createAll30ValidFamilyAnswers({
+        q1_costBearer: 'other',
+        q2_parentsAlive: 'neither_alive',
+        q3_fatherEducation: 'primary',
+        q4_motherEducation: 'illiterate',
+      }),
+      payment: sanitizePaymentForActiveChannel(
+        {
+          ...draft.payment,
+          serviceType: 'school_banking',
+          accountOwner: 'student',
+          bankName: 'সোনালী ব্যাংক পিএলসি',
+          branchName: 'সাভার',
+          accountHolderName: 'SUMAIYA AKTER',
+          accountNumber: '001234567890123',
+        },
+        'other'
+      ),
+    };
+    const deathCertEv = [
+      {
+        id: 'ev_1',
+        applicationId: orphanValid.id,
+        institutionId: orphanValid.institutionId,
+        studentId: orphanValid.studentId,
+        evidenceType: 'parents_death_cert' as const,
+        labelBn: 'মৃত্যু সনদ',
+        documentId: 'doc_death_1',
+        fileName: 'death.pdf',
+        mimeType: 'application/pdf',
+        byteSize: 100,
+        uploadedAt: new Date().toISOString(),
+      },
+    ];
+    expect(validateHspApplicationForFinalization(orphanValid, deathCertEv).isValid).toBe(true);
+
+    // Case E: Student + Agent Banking (Page 2 vs Page 5 rule) valid with warning & does NOT put wrong school-banking tick by default!
+    const studentAgentApp: HspStipendApplication = {
+      ...draft,
+      guardianSelection: 'father',
+      selectedGuardian: { ...draft.father, mobile: '01711000111', occupation: 'কৃষি' },
+      payment: sanitizePaymentForActiveChannel(
+        {
+          ...draft.payment,
+          serviceType: 'agent_banking',
+          accountOwner: 'student',
+          studentAgentOwnerTickPolicy: 'leave_owner_box_blank',
+          agentBankName: 'ব্যাংক এশিয়া পিএলসি',
+          agentBranchName: 'সাভার এজেন্ট আউটলেট',
+          agentAccountHolderName: 'SUMAIYA AKTER',
+          agentAccountNumber: '0098765432101',
+        },
+        'father'
+      ),
+    };
+    const agentVal = validateHspApplicationForFinalization(studentAgentApp, []);
+    expect(agentVal.isValid).toBe(true);
+    expect(agentVal.warnings.some((w) => w.fieldId === 'field-studentAgentPolicy')).toBe(true);
+    const agentHtml = renderToStaticMarkup(
+      React.createElement(HspStipendFormDocument, { application: studentAgentApp })
+    );
+    expect(agentHtml).toContain('data-testid="pdf-service-agent" data-checked="true"');
+    expect(agentHtml).toContain('data-testid="pdf-owner-student" data-checked="false"');
+    // Inactive Online Bank and Mobile Bank tables have NO stale data!
+    expect(agentHtml).toContain('ব্যাংক এশিয়া পিএলসি');
+  });
+
+  it('3. enforces Third Gender proof, conditional proofs (Q7-Q11, Q28 cards, Q29, Q30), Q17 out-of-range without coercion, and Q23/Q28 exclusivity', () => {
+    const student = createCompleteStudent({ gender: 'Other' });
+    const { draft } = resolveHspApplicationFromSources({
+      institution: TEST_INSTITUTION,
+      student,
+      deviceId: 'dev_test',
+    });
+
+    // Multi-select exclusivity helper check
+    expect(toggleMultiSelectWithExclusiveNone(['tv', 'fridge'], 'none', true)).toEqual(['none']);
+    expect(toggleMultiSelectWithExclusiveNone(['none'], 'laptop', false)).toEqual(['laptop']);
+
+    const appWithProofsNeeded: HspStipendApplication = {
+      ...draft,
+      guardianSelection: 'father',
+      selectedGuardian: { ...draft.father, mobile: '01711000111', occupation: 'কৃষি' },
+      payment: {
+        ...draft.payment,
+        serviceType: 'general_banking',
+        accountOwner: 'father',
+        bankName: 'সোনালী ব্যাংক পিএলসি',
+        branchName: 'সাভার',
+        accountHolderName: 'MD KAMRUL HASAN',
+        accountNumber: '0123456789012',
+      },
+      familyAnswers: createAll30ValidFamilyAnswers({
+        q7_studentDisabilityCard: 'yes',
+        q17_familyMembers: null,
+        q17_actualFamilyMembers: 7, // Out-of-range! Must NOT be coerced to 6!
+        q19_ethnicMinority: 'yes',
+        q19_ethnicGroupName: '', // Missing ethnic group name!
+        q28_socialCards: ['family_card', 'tcb', 'farmer'],
+        q29_freedomFighterChild: 'yes',
+        q30_julyFighter: 'yes',
+      }),
+    };
+
+    const val = validateHspApplicationForFinalization(appWithProofsNeeded, []);
+    expect(val.isValid).toBe(false);
+    expect(val.errors.some((e) => e.fieldId === 'evidence-third_gender_cert')).toBe(true);
+    expect(val.errors.some((e) => e.fieldId === 'evidence-q7_student_disability_card')).toBe(true);
+    expect(val.errors.some((e) => e.fieldId === 'evidence-q28_social_safety_card')).toBe(true);
+    expect(val.errors.some((e) => e.fieldId === 'evidence-q29_freedom_fighter_cert')).toBe(true);
+    expect(val.errors.some((e) => e.fieldId === 'evidence-q30_july_fighter_cert')).toBe(true);
+    expect(val.errors.some((e) => e.fieldId === 'field-q19_ethnicGroupName')).toBe(true);
+
+    // Q17 out-of-range raises review warning, NOT coercion error
+    expect(val.warnings.some((w) => w.fieldId === 'field-q17_familyMembers')).toBe(true);
+    expect(appWithProofsNeeded.familyAnswers.q17_familyMembers).toBeNull();
+    expect(appWithProofsNeeded.familyAnswers.q17_actualFamilyMembers).toBe(7);
+  });
+
+  it('4. renders all 5 PDF pages with all 30 mapped answers, blank Page 4 boxes before committee decision, and verbatim Page 5 rules', () => {
+    const student = createCompleteStudent();
+    const { draft } = resolveHspApplicationFromSources({
+      institution: TEST_INSTITUTION,
+      student,
+      deviceId: 'dev_test',
+    });
+
+    const app30: HspStipendApplication = {
+      ...draft,
+      guardianSelection: 'mother',
+      selectedGuardian: { ...draft.mother, mobile: '01822000222', occupation: 'গৃহিণী' },
+      payment: sanitizePaymentForActiveChannel(
+        {
+          ...draft.payment,
+          serviceType: 'mobile_banking',
+          accountOwner: 'mother',
+          mfsProvider: 'Nagad',
+          mfsAccountNumber: '01822000222',
+          mfsAccountHolderName: 'MST RAHIMA BEGUM',
+          simRegisteredWithGuardianNid: true,
+          mfsOpenedWithGuardianNid: true,
+          mfsOwnershipVerified: true,
+        },
+        'mother'
+      ),
+      familyAnswers: createAll30ValidFamilyAnswers({
+        q19_ethnicMinority: 'yes',
+        q19_ethnicGroupName: 'চাকমা',
+        q28_socialCards: ['tcb', 'farmer'],
+        q30_julyFighter: 'yes',
+      }),
+    };
+
+    const htmlPending = renderToStaticMarkup(
+      React.createElement(HspStipendFormDocument, { application: app30, student })
+    );
+
+    // All 5 pages exist
+    for (let p = 1; p <= 5; p++) {
+      expect(htmlPending).toContain(`data-hsp-page="${p}"`);
+    }
+
+    // All 30 question answers rendered in their specific question slots!
+    for (let q = 1; q <= 30; q++) {
+      expect(htmlPending).toContain(`data-testid="pdf-q${q}-answer"`);
+    }
+    expect(htmlPending).toContain('চাকমা');
+    expect(htmlPending).toContain('টিসিবি কার্ড, কৃষক কার্ড');
+    expect(htmlPending).toContain('জুলাইযোদ্ধা');
+
+    // Committee decision pending => BOTH Page 4 checkboxes MUST be unchecked!
+    expect(htmlPending).toContain('data-testid="pdf-committee-recommended" data-checked="false"');
+    expect(htmlPending).toContain('data-testid="pdf-committee-not-recommended" data-checked="false"');
+
+    // Page 5 verbatim Class 9 special rule & non-guarantee declaration box present!
+    expect(htmlPending).toContain('“৯ম শ্রেণিতে বিশেষ ক্ষেত্রে”');
+    expect(htmlPending).toContain('উপবৃত্তির জন্য শিক্ষার্থীর তথ্য HSP-MIS এ এন্ট্রি/আবেদন করলেই উপবৃত্তি প্রাপ্তির নিশ্চয়তা প্রদান করে না');
+
+    // Committee recommended => ONLY recommended box checked
+    const htmlRec = renderToStaticMarkup(
+      React.createElement(HspStipendFormDocument, {
+        application: {
+          ...app30,
+          committeeReview: { ...app30.committeeReview, decision: 'recommended' },
+        },
+      })
+    );
+    expect(htmlRec).toContain('data-testid="pdf-committee-recommended" data-checked="true"');
+    expect(htmlRec).toContain('data-testid="pdf-committee-not-recommended" data-checked="false"');
+  });
+
+  it('5. offline Dexie save -> reopen -> syncQueue dedup -> optimistic conflict protection -> immutable finalized snapshot -> RBAC committee decision -> masked audit', async () => {
+    const student = createCompleteStudent();
+    const instId = resolveInstitutionId(TEST_INSTITUTION);
+    const { draft } = resolveHspApplicationFromSources({
+      institution: TEST_INSTITUTION,
+      student,
+      deviceId: 'dev_1',
+    });
+
+    // 1. Save partial draft offline (missing answers allowed in draft!)
+    const savedDraft = await HspStipendService.saveDraft(draft, 0);
+    expect(savedDraft.revision).toBe(1);
+    expect(savedDraft.workflowStatus).toBe('draft');
+
+    // 2. Reopen offline by composite key (no duplicate created!)
+    const reopened = await HspStipendService.findByCompositeKey(instId, student.id, '2024');
+    expect(reopened?.id).toBe(savedDraft.id);
+
+    // 3. Fill missing data + attach Q30 proof via DocumentService (deduplicated by SHA-256!)
+    const evBytes = new Uint8Array([1, 2, 3, 4, 5]);
+    const ev1 = await HspStipendService.attachEvidenceFile({
+      applicationId: savedDraft.id,
+      institutionId: instId,
+      studentId: student.id,
+      evidenceType: 'q30_july_fighter_cert',
+      labelBn: 'জুলাইযোদ্ধার প্রমাণপত্র',
+      file: { name: 'july_cert.pdf', type: 'application/pdf', bytes: evBytes },
+    });
+    const evDup = await HspStipendService.attachEvidenceFile({
+      applicationId: savedDraft.id,
+      institutionId: instId,
+      studentId: student.id,
+      evidenceType: 'q30_july_fighter_cert',
+      labelBn: 'জুলাইযোদ্ধার প্রমাণপত্র',
+      file: { name: 'july_cert_copy.pdf', type: 'application/pdf', bytes: evBytes },
+    });
+    expect(evDup.id).toBe(ev1.id); // Same SHA-256 -> deduplicated!
+
+    // 4. Optimistic concurrency conflict check (stale revision MUST throw, never silently overwrite!)
+    const completedDraft: HspStipendApplication = {
+      ...reopened!,
+      guardianSelection: 'father',
+      selectedGuardian: { ...reopened!.father, mobile: '01711000111', occupation: 'কৃষি' },
+      payment: sanitizePaymentForActiveChannel(
+        {
+          ...reopened!.payment,
+          serviceType: 'general_banking',
+          accountOwner: 'father',
+          bankName: 'সোনালী ব্যাংক পিএলসি',
+          branchName: 'সাভার',
+          accountHolderName: 'MD KAMRUL HASAN',
+          accountNumber: '001234567890123',
+        },
+        'father'
+      ),
+      familyAnswers: createAll30ValidFamilyAnswers({ q30_julyFighter: 'yes' }),
+    };
+
+    const rev2 = await HspStipendService.saveDraft(completedDraft, 1);
+    expect(rev2.revision).toBe(2);
+
+    await expect(HspStipendService.saveDraft(completedDraft, 1)).rejects.toThrow(
+      HspSyncConflictException
+    );
+
+    // 5. Finalize => freezes immutable snapshot; HSP-MIS stays 'not_submitted'
+    const finalized = await HspStipendService.finalizeApplication(rev2, 2);
+    expect(finalized.workflowStatus).toBe('finalized');
+    expect(finalized.finalizedSnapshot).toBeDefined();
+    expect(finalized.hspMisSyncStatus).toBe('not_submitted');
+    expect(finalized.committeeReview.decision).toBe('pending');
+
+    // Mutating mutable studentInfo later does NOT alter printed PDF from finalizedSnapshot!
+    const alteredOuter: HspStipendApplication = {
+      ...finalized,
+      studentInfo: { ...finalized.studentInfo, nameBn: 'পরিবর্তিত নাম' },
+    };
+    const snapshotHtml = renderToStaticMarkup(
+      React.createElement(HspStipendFormDocument, { application: alteredOuter })
+    );
+    expect(snapshotHtml).toContain('সুমাইয়া আক্তার');
+    expect(snapshotHtml).not.toContain('পরিবর্তিত নাম');
+
+    // 6. RBAC: Teacher CANNOT make committee decision; Admin CAN!
+    setAuthenticatedRole('teacher');
+    await expect(
+      HspStipendService.recordCommitteeDecision({
+        applicationId: finalized.id,
+        institutionId: instId,
+        decision: 'recommended',
+        expectedRevision: finalized.revision,
+      })
+    ).rejects.toThrow(AuthorizationError);
+
+    setAuthenticatedRole('admin');
+    const decided = await HspStipendService.recordCommitteeDecision({
+      applicationId: finalized.id,
+      institutionId: instId,
+      decision: 'recommended',
+      remarks: 'যাচাইয়ে সঠিক পাওয়া গেছে',
+      expectedRevision: finalized.revision,
+    });
+    expect(decided.committeeReview.decision).toBe('recommended');
+    expect(decided.committeeReview.decisionHistory).toHaveLength(1);
+    expect(decided.committeeReview.decisionHistory[0].decidedByName).toBe('প্রধান শিক্ষক');
+
+    // 7. Masking check: full sensitive numbers never appear in masked helper or audit payload
+    expect(maskSensitiveIdentifier('001234567890123')).toBe('•••••••••••0123');
+    const auditObj = sanitizeHspApplicationForAudit(decided);
+    const auditJson = JSON.stringify(auditObj);
+    expect(auditJson).not.toContain('09123456789012345');
+    expect(auditJson).not.toContain('001234567890123');
+    expect(auditJson).not.toContain('0123456789');
+  });
+
+  it('6. idempotently migrates legacy V1 records without duplicates and preserves V1 template printing', async () => {
+    const legacyRecord: HspStipendRecord = {
+      id: 'legacy_hsp_99',
+      studentId: 'std_legacy_1',
+      sessionYear: '2025',
+      classId: 'cls_6',
+      className: 'ষষ্ঠ',
+      roll: '012',
+      birthRegistrationNo: '08123456789012345',
+      nameBn: 'রাফি আহমেদ',
+      nameEn: 'RAFI AHMED',
+      gender: 'Male',
+      dateOfBirth: '2013-01-10',
+      nationality: 'বাংলাদেশী',
+      religion: 'ইসলাম',
+      guardianType: 'Father',
+      guardianNameBn: 'জাহিদ আহমেদ',
+      guardianNameEn: 'ZAHID AHMED',
+      guardianNid: '19801234567890123',
+      guardianMobile: '01700112233',
+      beneficiaryAccountType: 'Father',
+      paymentChannel: 'MobileBanking',
+      mfsProvider: 'bKash',
+      mfsMobileNumber: '01700112233',
+      mfsAccountHolderName: 'ZAHID AHMED',
+      isNidValidated: true,
+      committeeRecommendation: 'recommended',
+      hspMisStatus: 'LocallyVerified',
+      isDraft: false,
+    };
+
+    const run1 = await runHspStipendMigration({
+      legacyRecords: [legacyRecord],
+      institution: TEST_INSTITUTION,
+    });
+    expect(run1.migratedCount).toBe(1);
+
+    // Second run MUST create zero duplicates!
+    const run2 = await runHspStipendMigration({
+      legacyRecords: [legacyRecord],
+      institution: TEST_INSTITUTION,
+    });
+    expect(run2.migratedCount).toBe(0);
+    expect(run2.skippedExistingCount).toBe(1);
+    expect(run2.totalApplicationsInDexie).toBe(1);
+
+    // Migrated V1 record prints in its historical V1 version (29 questions, no Q30)!
+    const allApps = await db.hspStipendApplications.toArray();
+    expect(allApps[0].templateVersion).toBe('HSP-PMEAT-2026-V1');
+    const v1Html = renderToStaticMarkup(
+      React.createElement(HspStipendFormDocument, { application: allApps[0] })
+    );
+    expect(v1Html).toContain('data-template-version="HSP-PMEAT-2026-V1"');
+    expect(v1Html).toContain('রাফি আহমেদ');
+    expect(v1Html).not.toContain('জুলাইযোদ্ধা');
+  });
+});

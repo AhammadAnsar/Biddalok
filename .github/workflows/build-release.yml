@@ -1,0 +1,84 @@
+name: Biddalok Reproducible Release Pipeline
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Verify & Release Biddalok (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js Environment
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Clean Deterministic Dependency Installation (npm ci)
+        run: npm ci
+
+      - name: TypeScript Typecheck
+        run: npm run typecheck
+
+      - name: Lint Verification
+        run: npm run lint
+
+      - name: Run Test Suite (Regression & Integrity Checks)
+        run: npm test
+
+      - name: Build Web & Server Production Assets
+        run: npm run build
+
+      - name: Package Electron Executable & NSIS Installer
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win nsis --publish never
+
+      - name: Generate Release Manifest, Checksums, SBOM & Build Provenance
+        run: node scripts/generate-release-artifacts.cjs
+
+      - name: Assert Artifact Completeness & Size Gate
+        shell: bash
+        run: |
+          shopt -s nullglob
+          EXES=(release/*.exe)
+          if [ ${#EXES[@]} -eq 0 ]; then
+            echo "FATAL: No .exe release artifact generated in release/"
+            exit 1
+          fi
+          for file in "${EXES[@]}"; do
+            SIZE=$(wc -c < "$file")
+            echo "Checking $file (Size: $SIZE bytes)"
+            if [ "$SIZE" -lt 20971520 ]; then
+              echo "FATAL: Release binary $file is under 20MB ($SIZE bytes). Incomplete artifact rejected!"
+              exit 1
+            fi
+          done
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: |
+            release/*.exe
+            release/release-manifest.json
+            release/CHECKSUMS.sha256
+            release/SBOM.json
+            release/BUILD_PROVENANCE.json
+          draft: false
+          prerelease: false
+          generate_release_notes: true
