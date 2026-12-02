@@ -20,6 +20,65 @@ import {
   sanitizePaymentForActiveChannel,
   validateHspApplicationForFinalization,
 } from '../pages/scholarships/hsp/hspValidation';
+import {
+  resolveHspApplicationFromSources,
+  resolveInstitutionId,
+} from '../pages/scholarships/hsp/hspDataResolver';
+import { Institution, MasterLookupItem, Student } from '../types';
+import { StudentEnrollmentRecord } from '../types/cca';
+import { Guardian, StudentGuardian } from '../store/useGuardianStore';
+
+/**
+ * Relationally determines whether a student's special facility corresponds to
+ * Government Stipend (উপবৃত্তি) using the institution's masterFacilities lookup table.
+ */
+export function isStipendFacilityMatch(
+  facilityId?: string | null,
+  facilityLabel?: string | null,
+  masterFacilities?: MasterLookupItem[]
+): boolean {
+  if (facilityId === 'fac_stipend') return true;
+
+  const list = masterFacilities || [];
+  if (facilityId) {
+    const matchedById = list.find((f) => f.id === facilityId);
+    if (matchedById) {
+      const n = `${matchedById.id} ${matchedById.name} ${matchedById.nameBn}`.toLowerCase();
+      return n.includes('stipend') || n.includes('উপবৃত্তি');
+    }
+  }
+
+  if (facilityLabel && facilityLabel.trim()) {
+    const clean = facilityLabel.trim().toLowerCase();
+    const matchedByLabel = list.find(
+      (f) => f.name.trim().toLowerCase() === clean || f.nameBn.trim().toLowerCase() === clean
+    );
+    if (matchedByLabel) {
+      if (matchedByLabel.id === 'fac_stipend') return true;
+      const n = `${matchedByLabel.name} ${matchedByLabel.nameBn}`.toLowerCase();
+      return n.includes('stipend') || n.includes('উপবৃত্তি');
+    }
+    return clean.includes('stipend') || clean.includes('উপবৃত্তি');
+  }
+
+  return false;
+}
+
+export interface BulkRegisterHspParams {
+  students: Student[];
+  institution: Institution;
+  explicitAdmissionSession?: string;
+  enrollments?: StudentEnrollmentRecord[];
+  guardians?: Guardian[];
+  studentGuardians?: StudentGuardian[];
+  masterFacilities?: MasterLookupItem[];
+}
+
+export interface BulkRegisterHspResult {
+  created: HspStipendApplication[];
+  skippedExistingCount: number;
+  updatedStudentIds: string[];
+}
 
 export class HspSyncConflictException extends Error {
   public readonly conflict: HspSyncConflictError;
@@ -696,7 +755,8 @@ export const HspStipendService = {
   },
 
   /**
-   * Deletes an HSP Stipend application & its evidence records cleanly, updating student flags.
+   * Deletes an HSP Stipend application & its evidence records permanently across Dexie,
+   * desktop SQLite, legacy store mirror, and clears student stipend/specialFacility flags durably.
    */
   async deleteApplication(applicationId: string, institutionId: string): Promise<void> {
     assertPermission('scholarships:manage', 'Delete HSP Stipend Application', {
@@ -734,6 +794,26 @@ export const HspStipendService = {
       }
     );
 
+    // 1. Delete from desktop SQLite mirror if active
+    DatabaseProvider.bulkDelete('hsp_stipend_applications', [applicationId]).catch(() => {});
+
+    // 2. Purge any matching legacy hspStipends entries so migration never resurrects the deleted record
+    const storeState = useAppStore.getState();
+    const legacyList = storeState.hspStipends || [];
+    const nextLegacy = legacyList.filter(
+      (r) =>
+        r.id !== applicationId &&
+        r.id !== target.migratedFromLegacyId &&
+        !(
+          r.studentId === target.studentId &&
+          (!target.admissionSession || (r.sessionYear || '').trim() === target.admissionSession)
+        )
+    );
+    if (nextLegacy.length !== legacyList.length) {
+      useAppStore.setState({ hspStipends: nextLegacy });
+      DatabaseProvider.saveSettings('hspStipends', nextLegacy).catch(() => {});
+    }
+
     recordAuditEvent({
       eventType: 'HSP_STIPEND_MUTATION',
       userId: actor.userId,
@@ -744,18 +824,272 @@ export const HspStipendService = {
       details: sanitizeHspApplicationForAudit(target),
     });
 
-    // Reset student flag if no remaining HSP applications exist for this student
+    // 3. Reset student stipend flags AND stipend specialFacility durably if no remaining HSP apps exist
     const remaining = await db.hspStipendApplications
       .where('studentId')
       .equals(target.studentId)
+      .filter((a) => a.institutionId === institutionId)
       .count();
+
     if (remaining === 0) {
-      const nextStudents = (useAppStore.getState().students || []).map((st) =>
-        st.id === target.studentId
-          ? { ...st, stipendEligible: false, isStipend: false, stipend: false }
-          : st
-      );
-      useAppStore.setState({ students: nextStudents });
+      const facilitiesMaster = storeState.masterFacilities || [];
+      let updatedStudent: Student | null = null;
+      const nextStudents = (storeState.students || []).map((st) => {
+        if (st.id !== target.studentId) return st;
+        const hasStipendFacility = isStipendFacilityMatch(
+          st.specialFacilityId,
+          st.specialFacility,
+          facilitiesMaster
+        );
+        updatedStudent = {
+          ...st,
+          stipendEligible: false,
+          isStipend: false,
+          stipend: false,
+          ...(hasStipendFacility ? { specialFacilityId: '', specialFacility: '' } : {}),
+        };
+        return updatedStudent;
+      });
+
+      if (updatedStudent) {
+        useAppStore.setState({ students: nextStudents });
+        await db.students.put(updatedStudent).catch(() => {});
+        DatabaseProvider.insertOrReplace('students', updatedStudent).catch(() => {});
+      }
     }
+  },
+
+  /**
+   * Bulk registers selected students into the HSP Stipend Register (Dexie hspStipendApplications).
+   * - Deduplicates cleanly by [institutionId + studentId + admissionSession] (zero duplicates)
+   * - Pulls all existing student/guardian/enrollment/location/exam/committee records relationally
+   * - Never hardcodes session or academic year
+   * - Updates students' stipend flags and specialFacility relationally from masterFacilities
+   */
+  async bulkRegisterStudents(params: BulkRegisterHspParams): Promise<BulkRegisterHspResult> {
+    assertPermission('scholarships:manage', 'Bulk Register HSP Stipend Applications', {
+      count: params.students.length,
+    });
+
+    if (!params.students || params.students.length === 0) {
+      return { created: [], skippedExistingCount: 0, updatedStudentIds: [] };
+    }
+
+    const storeState = useAppStore.getState();
+    const institution = params.institution || storeState.institution;
+    const institutionId = resolveInstitutionId(institution);
+    const actor = getCurrentActorInfo();
+    const deviceId = getOrCreateLocalDeviceId();
+    const now = new Date().toISOString();
+
+    let enrollments = params.enrollments;
+    if (!enrollments) {
+      try {
+        enrollments = await db.enrollments.toArray();
+      } catch {
+        enrollments = [];
+      }
+    }
+
+    let guardians = params.guardians;
+    let studentGuardians = params.studentGuardians;
+    if (!guardians || !studentGuardians) {
+      try {
+        guardians = (await db.table('guardians').toArray()) as Guardian[];
+        studentGuardians = (await db.table('student_guardians').toArray()) as StudentGuardian[];
+      } catch {
+        guardians = [];
+        studentGuardians = [];
+      }
+    }
+
+    const existingApps = await db.hspStipendApplications
+      .where('institutionId')
+      .equals(institutionId)
+      .toArray();
+    const existingKeys = new Set(
+      existingApps.map((a) => `${a.institutionId}::${a.studentId}::${a.admissionSession}`)
+    );
+
+    const created: HspStipendApplication[] = [];
+    let skippedExistingCount = 0;
+    const updatedStudentIds: string[] = [];
+
+    for (const student of params.students) {
+      const admissionSession = (
+        student.admissionYear ||
+        student.year ||
+        params.explicitAdmissionSession ||
+        student.session ||
+        ''
+      ).trim();
+
+      const compKey = `${institutionId}::${student.id}::${admissionSession}`;
+      if (existingKeys.has(compKey)) {
+        skippedExistingCount++;
+        updatedStudentIds.push(student.id);
+        continue;
+      }
+
+      const resolved = resolveHspApplicationFromSources({
+        institution,
+        student,
+        enrollments,
+        guardians,
+        studentGuardians,
+        examResults: storeState.examResults || [],
+        academicClasses: storeState.academicClasses || [],
+        academicSections: storeState.academicSections || [],
+        academicGroups: storeState.academicGroups || [],
+        academicSessions: storeState.academicSessions || [],
+        learnedLocations: storeState.learnedLocations || [],
+        staff: storeState.staff || [],
+        classTeacherAssignments: storeState.classTeacherAssignments || [],
+        managingCommittee: storeState.managingCommittee,
+        subCommittees: storeState.subCommittees || [],
+        priorApplications: existingApps.filter((a) => a.studentId === student.id),
+        explicitAdmissionSession: admissionSession,
+        deviceId,
+        currentUserId: actor.userId,
+      });
+
+      const appToSave: HspStipendApplication = {
+        ...resolved.draft,
+        admissionSession,
+        studentInfo: {
+          ...resolved.draft.studentInfo,
+          admissionSession,
+        },
+        workflowStatus: 'draft',
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+        createdByUserId: actor.userId,
+        updatedByUserId: actor.userId,
+      };
+
+      created.push(appToSave);
+      existingKeys.add(compKey);
+      updatedStudentIds.push(student.id);
+    }
+
+    if (created.length > 0) {
+      await db.transaction('rw', [db.hspStipendApplications, db.syncQueue], async () => {
+        await db.hspStipendApplications.bulkPut(created);
+        for (const app of created) {
+          await enqueueIdempotentSyncOp(
+            app.institutionId,
+            'hspStipendApplications',
+            'upsert',
+            app.id,
+            app.revision,
+            app
+          );
+        }
+      });
+
+      // Mirror non-blockingly to desktop SQLite if present
+      for (const saved of created) {
+        DatabaseProvider.insertOrReplace('hsp_stipend_applications', {
+          id: saved.id,
+          institutionId: saved.institutionId,
+          studentId: saved.studentId,
+          programCode: saved.programCode,
+          admissionSession: saved.admissionSession,
+          currentSessionId: saved.currentSessionId || null,
+          templateVersion: saved.templateVersion,
+          workflowStatus: saved.workflowStatus,
+          committeeDecision: saved.committeeReview.decision,
+          hspMisSyncStatus: saved.hspMisSyncStatus,
+          revision: saved.revision,
+          deviceId: saved.deviceId,
+          createdAt: saved.createdAt,
+          updatedAt: saved.updatedAt,
+          rawJson: JSON.stringify(saved),
+        }).catch(() => {});
+      }
+
+      recordAuditEvent({
+        eventType: 'HSP_STIPEND_MUTATION',
+        userId: actor.userId,
+        username: actor.username,
+        role: actor.role,
+        action: 'HSP_STIPEND_BULK_REGISTER',
+        status: 'SUCCESS',
+        details: {
+          institutionId,
+          createdCount: created.length,
+          skippedExistingCount,
+        },
+      });
+    }
+
+    // Relationally sync stipend flag & specialFacilityId from masterFacilities on students
+    const facilitiesMaster = params.masterFacilities || storeState.masterFacilities || [];
+    const stipendMasterItem =
+      facilitiesMaster.find((f) => f.id === 'fac_stipend') ||
+      facilitiesMaster.find((f) =>
+        `${f.name} ${f.nameBn}`.toLowerCase().includes('stipend') ||
+        `${f.name} ${f.nameBn}`.includes('উপবৃত্তি')
+      );
+
+    const targetIdSet = new Set(updatedStudentIds);
+    const currentStudents = useAppStore.getState().students || [];
+    const changedStudents: Student[] = [];
+    const nextStudents = currentStudents.map((st) => {
+      if (!targetIdSet.has(st.id)) return st;
+      const alreadyHasStipendFac = isStipendFacilityMatch(
+        st.specialFacilityId,
+        st.specialFacility,
+        facilitiesMaster
+      );
+      if (st.stipendEligible && st.isStipend && alreadyHasStipendFac) return st;
+      const updatedSt: Student = {
+        ...st,
+        stipendEligible: true,
+        isStipend: true,
+        stipend: true,
+        ...(stipendMasterItem && !alreadyHasStipendFac
+          ? {
+              specialFacilityId: stipendMasterItem.id,
+              specialFacility: stipendMasterItem.nameBn || stipendMasterItem.name,
+            }
+          : {}),
+      };
+      changedStudents.push(updatedSt);
+      return updatedSt;
+    });
+
+    if (changedStudents.length > 0) {
+      useAppStore.setState({ students: nextStudents });
+      await db.students.bulkPut(changedStudents).catch(() => {});
+      DatabaseProvider.bulkInsertOrReplace('students', changedStudents).catch(() => {});
+    }
+
+    return { created, skippedExistingCount, updatedStudentIds };
+  },
+
+  /**
+   * Synchronizes students whose specialFacility was set to Stipend (via Bulk Edit or Enrollment)
+   * directly into the HSP Stipend Register in Dexie (idempotently, zero duplicates).
+   */
+  async syncStudentsWithStipendFacility(
+    studentsList: Student[],
+    institution: Institution,
+    masterFacilities?: MasterLookupItem[]
+  ): Promise<BulkRegisterHspResult> {
+    const storeState = useAppStore.getState();
+    const facilities = masterFacilities || storeState.masterFacilities || [];
+    const eligibleStudents = (studentsList || []).filter((s) =>
+      isStipendFacilityMatch(s.specialFacilityId, s.specialFacility, facilities)
+    );
+    if (eligibleStudents.length === 0) {
+      return { created: [], skippedExistingCount: 0, updatedStudentIds: [] };
+    }
+    return await this.bulkRegisterStudents({
+      students: eligibleStudents,
+      institution,
+      masterFacilities: facilities,
+    });
   },
 };

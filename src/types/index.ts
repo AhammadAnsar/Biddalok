@@ -1991,3 +1991,29 @@ export interface MessageQueueRecord {
   updatedAt?: string;
 }
 export interface StudentAttendance { id: string; studentId: string; classId: string; sectionId: string; date: string; status: 'present' | 'absent' | 'late' | 'leave'; leaveType?: string; note?: string; recordedBy?: string; createdAt: string; updatedAt: string; }
+
+// ==========================================
+// Centralized Authority Logo Management Types
+// ==========================================
+export type AuthorityLogoCode =
+  | 'govt'
+  | 'pm_trust'
+  | 'dshe'
+  | 'moe'
+  | 'board'
+  | 'bmeb'
+  | 'bteb'
+  | (string & {});
+
+export interface AuthorityLogoItem {
+  id: string;
+  code: AuthorityLogoCode;
+  name: string;
+  nameBn: string;
+  shortLabelBn?: string;
+  usageModulesBn?: string;
+  logoDataUrl: string; // Empty string until uploaded by institution admin (zero dummy images)
+  isSystem?: boolean;
+  updatedAt?: string;
+}
+

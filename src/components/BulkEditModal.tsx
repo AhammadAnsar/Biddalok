@@ -29,6 +29,7 @@ import {
  linkStudentIds 
 } from '../utils/academicRelations';
 import { useMasterData } from '../hooks/useMasterData';
+import { HspStipendService, isStipendFacilityMatch } from '../services/hspStipendService';
 
 interface BulkEditModalProps {
  isOpen: boolean;
@@ -46,12 +47,13 @@ const PARENTS_STATUSES = ['দুজনেই জীবিত', 'পিতা �
 const GUARDIAN_RELATIONS = ['পিতা', 'মাতা', 'ভাই', 'বোন', 'চাচা/মামা', 'দাদা/নানা', 'অন্যান্য'];
 const PAYMENT_METHODS = ['নগদ / ক্যাশ', 'বিকাশ', 'নগদ (Nagad)', 'রকেট', 'ব্যাংক', 'অন্যান্য'];
 const BOARDS = ['Dhaka', 'Cumilla', 'Chattogram', 'Rajshahi', 'Jashore', 'Barishal', 'Sylhet', 'Dinajpur', 'Mymensingh', 'Madrasah', 'Technical'];
-const SPECIAL_FACILITIES = ['প্রযোজ্য নয়', 'মেধাবী কোটা', 'অসহায়/দরিদ্র কোটা', 'মুক্তিযোদ্ধা কোটা', 'প্রতিবন্ধী কোটা', 'উপজাতি কোটা'];
 
 export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose }) => {
  const language = useAppStore(state => state.language);
+ const institution = useAppStore(state => state.institution);
  const students = useAppStore(state => state.students);
  const academicSessions = useAppStore(state => state.academicSessions);
+ const admissionYears = useAppStore(state => state.admissionYears);
  const academicClasses = useAppStore(state => state.academicClasses);
  const academicGroups = useAppStore(state => state.academicGroups);
  const academicSections = useAppStore(state => state.academicSections);
@@ -64,6 +66,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  const classesList: AcademicClass[] = useMemo(() => Array.isArray(academicClasses) ? academicClasses : [], [academicClasses]);
  const groupsList: AcademicGroup[] = useMemo(() => Array.isArray(academicGroups) ? academicGroups : [], [academicGroups]);
  const sectionsList: AcademicSection[] = useMemo(() => Array.isArray(academicSections) ? academicSections : [], [academicSections]);
+ const facilitiesList = useMemo(() => Array.isArray(masterData.facilities) ? masterData.facilities : [], [masterData.facilities]);
  const studentList: Student[] = useMemo(() => Array.isArray(students) ? students : [], [students]);
 
  const [selectedClass, setSelectedClass] = useState<string>('all');
@@ -81,30 +84,30 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  const [columnCategory, setColumnCategory] = useState<ColumnCategory>('all');
  const [successToast, setSuccessToast] = useState<string | null>(null);
 
- // Available years in DB
+ // Available years strictly from DB (admissionYears + existing student years)
  const availableYears = useMemo(() => {
  const ySet = new Set<string>();
- const currentYr = new Date().getFullYear().toString();
- ySet.add(currentYr);
- ySet.add((new Date().getFullYear() - 1).toString());
- ySet.add((new Date().getFullYear() + 1).toString());
+ (admissionYears || []).forEach(y => {
+ if (y?.year) ySet.add(y.year);
+ });
  studentList.forEach(s => {
+ if (s.admissionYear) ySet.add(s.admissionYear);
  if (s.year) ySet.add(s.year);
  });
  return Array.from(ySet);
- }, [studentList]);
+ }, [admissionYears, studentList]);
 
- // Available sessions in DB
+ // Available sessions strictly from DB (academicSessions + existing student sessions)
  const availableSessions = useMemo(() => {
  const sSet = new Set<string>();
- const currentYr = new Date().getFullYear().toString();
- sSet.add(`${currentYr}-${new Date().getFullYear() + 1}`);
- sSet.add(currentYr);
+ (academicSessions || []).forEach(sess => {
+ if (sess?.name) sSet.add(sess.name);
+ });
  studentList.forEach(s => {
  if (s.session) sSet.add(s.session);
  });
  return Array.from(sSet);
- }, [studentList]);
+ }, [academicSessions, studentList]);
 
  useEffect(() => {
  if (isOpen) {
@@ -234,9 +237,16 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  updated.guardianRelationId = matched.id;
  }
  } else if (field === 'specialFacility') {
- const matched = (masterData.facilities || []).find(f => f.name === value || f.nameBn === value || f.id === value);
+ const matched = facilitiesList.find(f => f.name === value || f.nameBn === value || f.id === value);
  if (matched) {
  updated.specialFacilityId = matched.id;
+ updated.specialFacility = isBn ? matched.nameBn : matched.name;
+ }
+ const isStipendFac = isStipendFacilityMatch(matched?.id, value, facilitiesList);
+ if (isStipendFac) {
+ updated.stipendEligible = true;
+ updated.isStipend = true;
+ updated.stipend = true;
  }
  } else if (field === 'prevSchoolName') {
  const matched = (masterData.institutions || []).find(i => i.name === value || i.nameBn === value || i.id === value);
@@ -340,9 +350,16 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  updated.prevBoardId = matched.id;
  }
  } else if (batchField === 'specialFacility') {
- const matched = (masterData.facilities || []).find(f => f.name === batchValue || f.nameBn === batchValue || f.id === batchValue);
+ const matched = facilitiesList.find(f => f.name === batchValue || f.nameBn === batchValue || f.id === batchValue);
  if (matched) {
  updated.specialFacilityId = matched.id;
+ updated.specialFacility = isBn ? matched.nameBn : matched.name;
+ }
+ const isStipendFac = isStipendFacilityMatch(matched?.id, batchValue, facilitiesList);
+ if (isStipendFac) {
+ updated.stipendEligible = true;
+ updated.isStipend = true;
+ updated.stipend = true;
  }
  }
  return updated;
@@ -481,10 +498,11 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  }
  }
  };
- const handleSave = () => {
+ const handleSave = async () => {
  if (editingStudents.length === 0) return;
  setIsSaving(true);
- const linked = editingStudents.map(s => linkStudentIds(s, {
+ const linked = editingStudents.map(s => {
+ const base = linkStudentIds(s, {
  classes: classesList,
  groups: groupsList,
  sections: sectionsList,
@@ -499,14 +517,36 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  relations: masterData.relations,
  institutions: masterData.institutions,
  boards: masterData.boards,
- facilities: masterData.facilities
- }));
+ facilities: facilitiesList
+ });
+ if (isStipendFacilityMatch(base.specialFacilityId, base.specialFacility, facilitiesList)) {
+ return { ...base, stipendEligible: true, isStipend: true, stipend: true };
+ }
+ return base;
+ });
  bulkUpdateStudents(linked);
+
+ // Automatically register students with Stipend special facility into HSP Stipend Register
+ let hspCreatedCount = 0;
+ try {
+ const syncRes = await HspStipendService.syncStudentsWithStipendFacility(
+ linked,
+ institution,
+ facilitiesList
+ );
+ hspCreatedCount = syncRes.created.length;
+ } catch (err) {
+ console.warn('[BulkEditModal] HSP Stipend register sync note:', err);
+ }
 
  setIsSaving(false);
  setSuccessToast(
  isBn 
- ? `${editingStudents.length} জন শিক্ষার্থীর সম্পূর্ণ ডাটা সফলভাবে সংরক্ষিত হয়েছে!` 
+ ? hspCreatedCount > 0
+ ? `${editingStudents.length} জন শিক্ষার্থীর ডাটা সংরক্ষিত এবং ${hspCreatedCount} জন উপবৃত্তি রেজিস্টারে যুক্ত হয়েছে!`
+ : `${editingStudents.length} জন শিক্ষার্থীর সম্পূর্ণ ডাটা সফলভাবে সংরক্ষিত হয়েছে!`
+ : hspCreatedCount > 0
+ ? `${editingStudents.length} students updated & ${hspCreatedCount} added to Stipend Register!`
  : `${editingStudents.length} Students updated successfully!`
  );
  setTimeout(() => {
@@ -678,7 +718,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['bulk_fill'] : EN_DICT['bulk_fill']}</span>
  <select
  value={batchField}
- onChange={(e) => setBatchField(e.target.value)}
+ onChange={(e) => { setBatchField(e.target.value); setBatchValue(''); }}
  className="border border-slate-200 rounded px-1.5 py-0.5 text-xs outline-none bg-slate-50"
  >
  <option value="">{isBn ? BN_DICT['choose_field'] : EN_DICT['choose_field']}</option>
@@ -690,9 +730,28 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  <option value="religion">{isBn ? BN_DICT['religion'] : EN_DICT['religion']}</option>
  <option value="bloodGroup">{isBn ? BN_DICT['blood_group'] : EN_DICT['blood_group']}</option>
  <option value="paymentMethod">{isBn ? BN_DICT['payment_method'] : EN_DICT['payment_method']}</option>
+ <option value="specialFacility">{isBn ? 'বিশেষ সুবিধা / উপবৃত্তি' : 'Special Facility / Stipend'}</option>
  </select>
 
- {batchField === 'class' ? (
+ {batchField === 'year' ? (
+ <select
+ value={batchValue}
+ onChange={(e) => setBatchValue(e.target.value)}
+ className="border border-slate-200 rounded px-1.5 py-0.5 text-xs outline-none bg-slate-50"
+ >
+ <option value="">{isBn ? 'ভর্তির বছর নির্বাচন' : 'Select Year'}</option>
+ {availableYears.map(y => <option key={y} value={y}>{y}</option>)}
+ </select>
+ ) : batchField === 'session' ? (
+ <select
+ value={batchValue}
+ onChange={(e) => setBatchValue(e.target.value)}
+ className="border border-slate-200 rounded px-1.5 py-0.5 text-xs outline-none bg-slate-50"
+ >
+ <option value="">{isBn ? 'সেশন নির্বাচন' : 'Select Session'}</option>
+ {availableSessions.map(s => <option key={s} value={s}>{s}</option>)}
+ </select>
+ ) : batchField === 'class' ? (
  <select
  value={batchValue}
  onChange={(e) => setBatchValue(e.target.value)}
@@ -745,6 +804,19 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  >
  <option value="">{isBn ? BN_DICT['select_method'] : EN_DICT['select_method']}</option>
  {PAYMENT_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
+ </select>
+ ) : batchField === 'specialFacility' ? (
+ <select
+ value={batchValue}
+ onChange={(e) => setBatchValue(e.target.value)}
+ className="border border-slate-200 rounded px-1.5 py-0.5 text-xs outline-none bg-slate-50"
+ >
+ <option value="">{isBn ? 'বিশেষ সুবিধা নির্বাচন' : 'Select Facility'}</option>
+ {facilitiesList.map(f => (
+ <option key={f.id} value={f.id}>
+ {isBn ? f.nameBn : f.name}
+ </option>
+ ))}
  </select>
  ) : (
  <input
@@ -1398,11 +1470,16 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  </td>
  <td className="p-1.5 border-r border-slate-200">
  <select 
- value={student.specialFacility || 'প্রযোজ্য নয়'} 
+ value={student.specialFacilityId || facilitiesList.find(f => f.name === student.specialFacility || f.nameBn === student.specialFacility)?.id || ''} 
  onChange={(e) => handleFieldChange(student.id, 'specialFacility', e.target.value)} 
- className="w-28 border border-slate-300 rounded px-1.5 py-1 focus:ring-2 focus:ring-indigo-500 outline-none text-xs bg-white"
+ className="w-36 border border-slate-300 rounded px-1.5 py-1 focus:ring-2 focus:ring-indigo-500 outline-none text-xs bg-white"
  >
- {SPECIAL_FACILITIES.map(f => <option key={f} value={f}>{f}</option>)}
+ <option value="">{isBn ? 'নির্বাচন করুন' : 'Select'}</option>
+ {facilitiesList.map(f => (
+ <option key={f.id} value={f.id}>
+ {isBn ? f.nameBn : f.name}
+ </option>
+ ))}
  </select>
  </td>
  <td className="p-1.5 border-r border-slate-200">

@@ -90,7 +90,8 @@ import { create } from 'zustand';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { assertPermission } from '../security/guard';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, ExamineeSelectionRecord, ExamDailyAttendanceRecord } from '../types';
+import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem } from '../types';
+import { DEFAULT_AUTHORITY_LOGO_SLOTS, mergeAuthorityLogoSlots } from '../constants/authorityLogos';
 import { DEFAULT_DESIGNATION_PERMISSIONS, inferRoleFromDesignation } from '../data/accessControlDefaults';
 import { defaultDivisions, defaultDistricts, defaultUpazilas, defaultUnions, LocationItem } from '../constants/bdLocations';
 import {
@@ -305,6 +306,10 @@ export interface AppState {
  scholarships: import('../types').ScholarshipRecord[];
   scholarshipSettings?: { pmeatLogo?: string; dsheLogo?: string };
   updateScholarshipSettings: (settings: Partial<{ pmeatLogo?: string; dsheLogo?: string }>) => void;
+  authorityLogos: AuthorityLogoItem[];
+  upsertAuthorityLogo: (item: AuthorityLogoItem) => void;
+  updateAuthorityLogoImage: (idOrCode: string, logoDataUrl: string) => void;
+  deleteAuthorityLogo: (id: string) => void;
  addScholarship: (record: import('../types').ScholarshipRecord) => void;
  updateScholarship: (id: string, record: Partial<import('../types').ScholarshipRecord>) => void;
  deleteScholarship: (id: string) => void;
@@ -2330,6 +2335,44 @@ export const useAppStore = create<AppState>()(
         DatabaseProvider.saveSettings('scholarshipSettings', next).catch(e => console.warn('Desktop scholarship settings sync error:', e));
         return { scholarshipSettings: next };
       }),
+      authorityLogos: DEFAULT_AUTHORITY_LOGO_SLOTS,
+      upsertAuthorityLogo: (item) => set((state) => {
+        const current = mergeAuthorityLogoSlots(state.authorityLogos);
+        const now = new Date().toISOString();
+        const existsIdx = current.findIndex((x) => x.id === item.id || x.code === item.code);
+        const normalized: AuthorityLogoItem = {
+          ...item,
+          id: item.id || `auth_${item.code || Date.now()}`,
+          code: (item.code || item.id).trim(),
+          logoDataUrl: item.logoDataUrl || '',
+          updatedAt: now,
+        };
+        const next =
+          existsIdx >= 0
+            ? current.map((x, idx) => (idx === existsIdx ? { ...x, ...normalized } : x))
+            : [...current, normalized];
+        DatabaseProvider.saveSettings('authorityLogos', next).catch(e => console.warn('Desktop authorityLogos sync error:', e));
+        return { authorityLogos: next };
+      }),
+      updateAuthorityLogoImage: (idOrCode, logoDataUrl) => set((state) => {
+        const current = mergeAuthorityLogoSlots(state.authorityLogos);
+        const now = new Date().toISOString();
+        const next = current.map((x) =>
+          x.id === idOrCode || x.code === idOrCode
+            ? { ...x, logoDataUrl: logoDataUrl || '', updatedAt: now }
+            : x
+        );
+        DatabaseProvider.saveSettings('authorityLogos', next).catch(e => console.warn('Desktop authorityLogos image sync error:', e));
+        return { authorityLogos: next };
+      }),
+      deleteAuthorityLogo: (id) => set((state) => {
+        const current = mergeAuthorityLogoSlots(state.authorityLogos);
+        const target = current.find((x) => x.id === id);
+        if (!target || target.isSystem) return { authorityLogos: current };
+        const next = current.filter((x) => x.id !== id);
+        DatabaseProvider.saveSettings('authorityLogos', next).catch(e => console.warn('Desktop authorityLogos delete sync error:', e));
+        return { authorityLogos: next };
+      }),
  addScholarship: (record) => set((state) => {
    const getAwardKey = (type: string) => {
      if (type === 'PEC' || type === 'Ebtedaee') return 'primary';
@@ -4248,6 +4291,7 @@ export const useAppStore = create<AppState>()(
  staff: state.staff || [],
  scholarships: state.scholarships || [],
   scholarshipSettings: state.scholarshipSettings || { pmeatLogo: '', dsheLogo: '' },
+  authorityLogos: mergeAuthorityLogoSlots(state.authorityLogos),
   hspStipends: state.hspStipends || [],
   otherScholarships: state.otherScholarships || [],
  academicSessions: state.academicSessions || defaultSessions,
@@ -4570,6 +4614,9 @@ export const useAppStore = create<AppState>()(
  scholarshipSettings: parsed.scholarshipSettings && typeof parsed.scholarshipSettings === 'object'
  ? { ...get().scholarshipSettings, ...parsed.scholarshipSettings }
  : get().scholarshipSettings,
+ authorityLogos: Array.isArray(parsed.authorityLogos)
+ ? mergeAuthorityLogoSlots(parsed.authorityLogos)
+ : mergeAuthorityLogoSlots(get().authorityLogos),
  financialTransactions: Array.isArray(parsed.financialTransactions) ? cleanFinancialTransactions : (get().financialTransactions || []),
  followupCampaigns: Array.isArray(parsed.followupCampaigns) ? cleanFollowupCampaigns : (get().followupCampaigns || []),
  followupTeams: Array.isArray(parsed.followupTeams) ? cleanFollowupTeams : (get().followupTeams || []),
@@ -4709,6 +4756,7 @@ export const useAppStore = create<AppState>()(
  staff: initialSampleStaff,
  scholarships: [],
   scholarshipSettings: { pmeatLogo: '', dsheLogo: '' },
+  authorityLogos: DEFAULT_AUTHORITY_LOGO_SLOTS,
   hspStipends: [],
   otherScholarships: [],
  academicSessions: defaultSessions,
@@ -4764,6 +4812,7 @@ export const useAppStore = create<AppState>()(
  
  scholarships: state.scholarships,
   scholarshipSettings: state.scholarshipSettings,
+  authorityLogos: state.authorityLogos,
   hspStipends: state.hspStipends,
   otherScholarships: state.otherScholarships,
  
@@ -4840,6 +4889,7 @@ export const useAppStore = create<AppState>()(
  if (!state.academicSections || state.academicSections.length === 0) {
  state.academicSections = defaultSections;
  }
+ state.authorityLogos = mergeAuthorityLogoSlots(state.authorityLogos);
 
  // Auto-heal relational IDs for any legacy students, subjects, routines, and exam results
  const classes = state.academicClasses || defaultClasses;

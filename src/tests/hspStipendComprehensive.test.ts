@@ -18,6 +18,8 @@ import {
   validateHspApplicationForFinalization,
 } from '../pages/scholarships/hsp/hspValidation';
 import { HspStipendFormDocument } from '../pages/scholarships/components/HspStipendFormDocument';
+import { buildHspFamilyContextPreset } from '../pages/scholarships/hsp/hspFormDefinition';
+import { DEFAULT_AUTHORITY_LOGO_SLOTS } from '../constants/authorityLogos';
 import { HspFamilyAnswers, HspStipendApplication } from '../pages/scholarships/hsp/hspTypes';
 import { HspStipendRecord, Institution, Student } from '../types';
 
@@ -693,4 +695,288 @@ describe('HSP PMEAT Stipend — Comprehensive Acceptance & Regression Suite', ()
     expect(v1Html).toContain('রাফি আহমেদ');
     expect(v1Html).not.toContain('জুলাইযোদ্ধা');
   });
+
+  it('7. supports bulk student registration & Bulk Edit specialFacility (fac_stipend) relational sync with zero duplicates', async () => {
+    const instId = resolveInstitutionId(TEST_INSTITUTION);
+    const st1 = createCompleteStudent({
+      id: 'std_bulk_1',
+      studentId: 'STD-B1',
+      name: 'Nusrat Jahan',
+      nameBn: 'নুসরাত জাহান',
+      roll: '005',
+      admissionYear: '2025',
+    });
+    const st2 = createCompleteStudent({
+      id: 'std_bulk_2',
+      studentId: 'STD-B2',
+      name: 'Karim Mia',
+      nameBn: 'করিম মিয়া',
+      roll: '006',
+      admissionYear: '2025',
+    });
+    const st3NonStipend = createCompleteStudent({
+      id: 'std_bulk_3',
+      studentId: 'STD-B3',
+      name: 'Rina Akter',
+      nameBn: 'রিনা আক্তার',
+      roll: '007',
+      admissionYear: '2025',
+      specialFacilityId: 'fac_merit',
+      specialFacility: 'Merit Scholarship',
+    });
+
+    const masterFacilities = [
+      { id: 'fac_stipend', name: 'Government Stipend (উপবৃত্তি)', nameBn: 'সরকারি উপবৃত্তি', isSystem: true },
+      { id: 'fac_merit', name: 'Merit Scholarship', nameBn: 'মেধাবৃত্তি', isSystem: true },
+    ];
+
+    useAppStore.setState({
+      students: [st1, st2, st3NonStipend],
+      masterFacilities: masterFacilities as any,
+    });
+
+    // A. Bulk register 2 selected students from Step 1
+    const bulkRes1 = await HspStipendService.bulkRegisterStudents({
+      students: [st1, st2],
+      institution: TEST_INSTITUTION,
+      masterFacilities: masterFacilities as any,
+    });
+    expect(bulkRes1.created).toHaveLength(2);
+    expect(bulkRes1.skippedExistingCount).toBe(0);
+
+    // Re-running bulk registration for same students creates ZERO duplicates
+    const bulkRes2 = await HspStipendService.bulkRegisterStudents({
+      students: [st1, st2],
+      institution: TEST_INSTITUTION,
+      masterFacilities: masterFacilities as any,
+    });
+    expect(bulkRes2.created).toHaveLength(0);
+    expect(bulkRes2.skippedExistingCount).toBe(2);
+
+    // Students got relationally tagged with fac_stipend & stipendEligible
+    const updatedStoreStudents = useAppStore.getState().students;
+    expect(updatedStoreStudents.find((s) => s.id === 'std_bulk_1')?.specialFacilityId).toBe('fac_stipend');
+    expect(updatedStoreStudents.find((s) => s.id === 'std_bulk_2')?.stipendEligible).toBe(true);
+
+    // B. Bulk Edit flow: setting specialFacilityId = 'fac_stipend' on a new student syncs them into Stipend Register
+    const st4BulkEdit = createCompleteStudent({
+      id: 'std_bulk_4',
+      studentId: 'STD-B4',
+      name: 'Tariq Hasan',
+      nameBn: 'তারিক হাসান',
+      roll: '008',
+      admissionYear: '2026',
+      specialFacilityId: 'fac_stipend',
+      specialFacility: 'সরকারি উপবৃত্তি',
+      stipendEligible: true,
+    });
+    const syncRes = await HspStipendService.syncStudentsWithStipendFacility(
+      [st1, st2, st3NonStipend, st4BulkEdit],
+      TEST_INSTITUTION,
+      masterFacilities as any
+    );
+    expect(syncRes.created).toHaveLength(1);
+    expect(syncRes.created[0].studentId).toBe('std_bulk_4');
+
+    const totalApps = await HspStipendService.listApplications(instId);
+    expect(totalApps).toHaveLength(3); // st1, st2, st4 only — st3NonStipend excluded!
+    expect(totalApps.some((a) => a.studentId === 'std_bulk_3')).toBe(false);
+  });
+
+  it('8. vector 5-page form renders inline circled pills for multi-select, clean Q17 out-of-range, and zero watermarks or broken external URLs', () => {
+    const student = createCompleteStudent();
+    const { draft } = resolveHspApplicationFromSources({
+      institution: TEST_INSTITUTION,
+      student,
+      deviceId: 'dev_vec',
+    });
+
+    const appVec: HspStipendApplication = {
+      ...draft,
+      guardianSelection: 'father',
+      selectedGuardian: { ...draft.father, mobile: '01711000111', occupation: 'কৃষি' },
+      familyAnswers: createAll30ValidFamilyAnswers({
+        q17_familyMembers: null,
+        q17_actualFamilyMembers: 8,
+        q23_electronics: ['tv', 'fridge'],
+        q28_socialCards: ['tcb', 'farmer'],
+      }),
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(HspStipendFormDocument, { application: appVec, student })
+    );
+
+    // Zero third-party watermark & zero broken external assets
+    expect(html).not.toContain('VibeDesk');
+    expect(html).not.toContain('/assets/aistudio/');
+
+    // Multi-select pills circled inline
+    expect(html).toContain('data-selected="true"');
+    expect(html).toContain('টিসিবি কার্ড');
+    expect(html).toContain('কৃষক কার্ড');
+
+    // Q17 out-of-range displays actual member count cleanly without coercing
+    expect(html).toContain('প্রকৃত সংখ্যা: ৮ জন');
+  });
+
+  it('9. permanently deletes stipend application across Dexie, legacy hspStipends, and student specialFacility so deleted students NEVER reappear', async () => {
+    const instId = resolveInstitutionId(TEST_INSTITUTION);
+    const st = createCompleteStudent({
+      id: 'std_del_1',
+      studentId: 'STD-DEL-1',
+      nameBn: 'ডিলিট টেস্ট শিক্ষার্থী',
+      admissionYear: '2026',
+    });
+
+    const masterFacilities = [
+      { id: 'fac_stipend', name: 'Government Stipend (উপবৃত্তি)', nameBn: 'সরকারি উপবৃত্তি', isSystem: true },
+    ];
+
+    useAppStore.setState({
+      students: [st],
+      masterFacilities: masterFacilities as any,
+      hspStipends: [
+        {
+          id: 'legacy_del_1',
+          studentId: st.id,
+          sessionYear: '2026',
+          classId: 'cls_9',
+          birthRegistrationNo: st.birthRegistrationNo!,
+          nameBn: st.nameBn!,
+          nameEn: st.name,
+          gender: 'Female',
+          dateOfBirth: '2011-05-14',
+          nationality: 'বাংলাদেশী',
+          religion: 'ইসলাম',
+          guardianType: 'Father',
+          guardianNameBn: 'কামরুল',
+          guardianNameEn: 'KAMRUL',
+          guardianNid: '0123456789',
+          guardianMobile: '01711000111',
+          beneficiaryAccountType: 'Father',
+          paymentChannel: 'MobileBanking',
+          isNidValidated: true,
+          committeeRecommendation: 'recommended',
+          hspMisStatus: 'Draft',
+        },
+      ],
+    });
+    await db.students.put(st);
+
+    // Register into HSP Stipend Register (tags specialFacilityId = 'fac_stipend')
+    const bulkRes = await HspStipendService.bulkRegisterStudents({
+      students: [st],
+      institution: TEST_INSTITUTION,
+      masterFacilities: masterFacilities as any,
+    });
+    expect(bulkRes.created).toHaveLength(1);
+    const createdId = bulkRes.created[0].id;
+    expect(useAppStore.getState().students[0].specialFacilityId).toBe('fac_stipend');
+
+    // Now DELETE the application
+    await HspStipendService.deleteApplication(createdId, instId);
+
+    // 1. Deleted from Dexie
+    expect(await HspStipendService.listApplications(instId)).toHaveLength(0);
+    // 2. Purged from legacy hspStipends
+    expect(useAppStore.getState().hspStipends).toHaveLength(0);
+    // 3. Student flags & specialFacilityId cleared in BOTH Zustand and Dexie!
+    const storeStudent = useAppStore.getState().students.find((x) => x.id === st.id);
+    expect(storeStudent?.stipendEligible).toBe(false);
+    expect(storeStudent?.specialFacilityId).toBe('');
+    expect(storeStudent?.specialFacility).toBe('');
+    const dexieStudent = await db.students.get(st.id);
+    expect(dexieStudent?.stipendEligible).toBe(false);
+    expect(dexieStudent?.specialFacilityId).toBe('');
+
+    // 4. Subsequent migration or facility sync MUST NOT resurrect the deleted record!
+    await runHspStipendMigration({
+      legacyRecords: useAppStore.getState().hspStipends,
+      institution: TEST_INSTITUTION,
+    });
+    const resync = await HspStipendService.syncStudentsWithStipendFacility(
+      useAppStore.getState().students,
+      TEST_INSTITUTION,
+      masterFacilities as any
+    );
+    expect(resync.created).toHaveLength(0);
+    expect(await HspStipendService.listApplications(instId)).toHaveLength(0);
+  });
+
+  it('10. builds accurate one-click Rural and Urban presets for Q01-Q30 respecting guardian relation, onlyEmpty mode, and V1/V2 schema', () => {
+    const rural = buildHspFamilyContextPreset('rural', {
+      guardianSelection: 'mother',
+      guardianOccupation: 'কৃষি কাজ',
+      templateVersion: 'HSP-PMEAT-2026-V2',
+    });
+    expect(rural.q1_costBearer).toBe('mother');
+    expect(rural.q12_guardianOccupation).toBe('agriculture');
+    expect(rural.q14_incomeSourceLocation).toBe('village');
+    expect(rural.q21_houseType).toBe('tin');
+    expect(rural.q24_drinkingWaterSource).toBe('tubewell');
+    expect(rural.q30_julyFighter).toBe('no');
+
+    const urbanV1 = buildHspFamilyContextPreset('urban', {
+      guardianSelection: 'father',
+      templateVersion: 'HSP-PMEAT-2026-V1',
+    });
+    expect(urbanV1.q14_incomeSourceLocation).toBe('city');
+    expect(urbanV1.q24_drinkingWaterSource).toBe('supply');
+    expect(urbanV1.q21_houseType).toBe('semi_pucca');
+    expect(urbanV1.q30_julyFighter).toBeUndefined();
+
+    // onlyEmpty preserves already answered questions
+    const partialMerged = buildHspFamilyContextPreset('rural', {
+      existing: { q15_annualIncome: '2_to_3_lac', q14_incomeSourceLocation: null },
+      onlyEmpty: true,
+    });
+    expect(partialMerged.q15_annualIncome).toBe('2_to_3_lac');
+    expect(partialMerged.q14_incomeSourceLocation).toBe('village');
+  });
+
+  it('11. centralized Authority Logo Management stores zero dummy images and renders uploaded logos across forms', () => {
+    // Zero hardcoded/dummy images in default authority slots
+    expect(DEFAULT_AUTHORITY_LOGO_SLOTS.every((slot) => slot.logoDataUrl === '')).toBe(true);
+
+    // Upload official logos via central store
+    useAppStore.getState().updateAuthorityLogoImage('govt', 'data:image/png;base64,TESTGOVTLOGO');
+    useAppStore.getState().updateAuthorityLogoImage('pm_trust', 'data:image/png;base64,TESTPMEATLOGO');
+
+    // Add & delete custom authority; system slot cannot be deleted
+    useAppStore.getState().upsertAuthorityLogo({
+      id: 'auth_custom_test',
+      code: 'dhaka_board',
+      name: 'Dhaka Board',
+      nameBn: 'ঢাকা শিক্ষা বোর্ড',
+      logoDataUrl: 'data:image/png;base64,TESTBOARD',
+      isSystem: false,
+    });
+    expect(useAppStore.getState().authorityLogos.some((a) => a.code === 'dhaka_board')).toBe(true);
+    useAppStore.getState().deleteAuthorityLogo('auth_govt'); // system slot protected!
+    expect(useAppStore.getState().authorityLogos.some((a) => a.id === 'auth_govt')).toBe(true);
+    useAppStore.getState().deleteAuthorityLogo('auth_custom_test');
+    expect(useAppStore.getState().authorityLogos.some((a) => a.code === 'dhaka_board')).toBe(false);
+
+    // Uploaded central authority logos automatically appear inside 5-page Stipend Form!
+    const student = createCompleteStudent();
+    const { draft } = resolveHspApplicationFromSources({
+      institution: TEST_INSTITUTION,
+      student,
+      deviceId: 'dev_logo',
+    });
+    const html = renderToStaticMarkup(
+      React.createElement(HspStipendFormDocument, { application: draft, student })
+    );
+    expect(html).toContain('data-authority-logo-code="govt"');
+    expect(html).toContain('data:image/png;base64,TESTGOVTLOGO');
+    expect(html).toContain('data-authority-logo-code="pm_trust"');
+    expect(html).toContain('data:image/png;base64,TESTPMEATLOGO');
+
+    // Cleanup store authorityLogos after test
+    useAppStore.getState().updateAuthorityLogoImage('govt', '');
+    useAppStore.getState().updateAuthorityLogoImage('pm_trust', '');
+  });
 });
+
+

@@ -7,13 +7,14 @@ import {
   Lock, Key, Copy, Check, Laptop, ExternalLink,
   ShieldAlert, BookOpen, MessageSquare, HeartHandshake,
   ArrowRight, Shield, Plus, Trash2, Edit3, FolderOpen,
-  HardDrive, FolderCheck, Type, GitMerge, Layers, Eye, EyeOff, FileCheck, AlertTriangle
+  HardDrive, FolderCheck, Type, GitMerge, Layers, Eye, EyeOff, FileCheck, AlertTriangle, Building2
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { JunkDataCleanup } from '../components/JunkDataCleanup';
 import { AccessControlManager } from '../components/AccessControlManager';
 import { SystemFontSettingsPanel } from '../components/common/SystemFontSettingsPanel';
+import { AuthorityLogoManager } from '../components/common/AuthorityLogoManager';
 import { 
   createFullInstitutionBackup, 
   validateBackupArchive, 
@@ -36,7 +37,7 @@ import {
   toast 
 } from '../utils/toast';
 
-type AdminTab = 'database' | 'fonts' | 'security' | 'users' | 'cleanup' | 'about';
+type AdminTab = 'database' | 'authority_logos' | 'fonts' | 'security' | 'users' | 'cleanup' | 'about';
 
 interface TabItem {
   id: AdminTab;
@@ -450,6 +451,12 @@ export const SystemAdmin: React.FC = () => {
       icon: Database 
     },
     { 
+      id: 'authority_logos', 
+      labelBn: 'কর্তৃপক্ষের লোগো', 
+      labelEn: 'Authority Logos', 
+      icon: Building2 
+    },
+    { 
       id: 'fonts', 
       labelBn: 'ফন্ট সেটিংস', 
       labelEn: 'Font Settings', 
@@ -796,6 +803,11 @@ export const SystemAdmin: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB: Authority Logos */}
+      {activeTab === 'authority_logos' && (
+        <AuthorityLogoManager />
       )}
 
       {/* TAB: Font Settings */}

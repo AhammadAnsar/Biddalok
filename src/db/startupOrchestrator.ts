@@ -102,6 +102,17 @@ class Orchestrator {
           await DatabaseProvider.saveSettings('institution', currentStore.institution).catch(() => {});
         }
 
+        // 0b. Centralized Authority Logos from settings (Desktop SQLite / persistent store)
+        try {
+          const persistedAuthorityLogos = await DatabaseProvider.getSettings('authorityLogos');
+          if (Array.isArray(persistedAuthorityLogos) && persistedAuthorityLogos.length > 0) {
+            const { mergeAuthorityLogoSlots } = await import('../constants/authorityLogos');
+            patch.authorityLogos = mergeAuthorityLogoSlots(persistedAuthorityLogos);
+          }
+        } catch (e) {
+          console.warn('[Startup] Could not read authorityLogos from DatabaseProvider:', e);
+        }
+
         // 1. Students: In Desktop mode, SQLite is primary source of truth
         let loadedStudents = null;
         if (isDesktop) {

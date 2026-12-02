@@ -700,3 +700,104 @@ export function getMfsProviderLabelBn(value?: string): string {
   if (!value) return '';
   return HSP_MFS_PROVIDERS.find((p) => p.value === value)?.labelBn || value;
 }
+
+export type HspFamilyPresetContext = 'rural' | 'urban';
+
+function inferOccupationOption(
+  guardianOccupation?: string,
+  fallback: 'agriculture' | 'other' = 'agriculture'
+): 'job' | 'agriculture' | 'business' | 'other' | 'unemployed' {
+  const raw = (guardianOccupation || '').trim().toLowerCase();
+  if (!raw) return fallback;
+  if (raw.includes('কৃষি') || raw.includes('কৃষক') || raw.includes('farm') || raw.includes('agri')) {
+    return 'agriculture';
+  }
+  if (raw.includes('ব্যবসা') || raw.includes('business') || raw.includes('shop') || raw.includes('দোকান')) {
+    return 'business';
+  }
+  if (raw.includes('চাকুরি') || raw.includes('চাকরি') || raw.includes('service') || raw.includes('job') || raw.includes('শিক্ষক') || raw.includes('teacher')) {
+    return 'job';
+  }
+  if (raw.includes('কর্মহীন') || raw.includes('বেকার') || raw.includes('unemploy')) {
+    return 'unemployed';
+  }
+  return fallback;
+}
+
+/**
+ * Builds one-click Rural or Urban preset answers for HSP Family Financial Questions (Q01–Q30),
+ * relationally preserving guardianSelection & DB guardian occupation when available.
+ */
+export function buildHspFamilyContextPreset(
+  context: HspFamilyPresetContext,
+  options?: {
+    guardianSelection?: 'father' | 'mother' | 'other' | '';
+    guardianOccupation?: string;
+    templateVersion?: HspTemplateVersion;
+    existing?: Record<string, any>;
+    onlyEmpty?: boolean;
+  }
+): Record<string, any> {
+  const gSel = options?.guardianSelection || '';
+  const costBearer = gSel === 'mother' ? 'mother' : gSel === 'other' ? 'other' : 'father';
+  const parentsAlive = gSel === 'other' ? 'neither_alive' : 'both_alive';
+  const isRural = context === 'rural';
+  const version = options?.templateVersion || CURRENT_HSP_TEMPLATE_VERSION;
+
+  const basePreset: Record<string, any> = {
+    q1_costBearer: costBearer,
+    q2_parentsAlive: parentsAlive,
+    q3_fatherEducation: isRural ? 'primary' : 'secondary',
+    q4_motherEducation: isRural ? 'primary' : 'secondary',
+    q5_studyingSiblings: '1',
+    q6_otherStipend: 'no',
+    q7_studentDisabilityCard: 'no',
+    q8_studentChronicIllness: 'no',
+    q9_guardianDisabilityCard: 'no',
+    q10_guardianChronicIllness: 'no',
+    q11_otherFamilyChronicIllness: 'no',
+    q12_guardianOccupation: inferOccupationOption(
+      options?.guardianOccupation,
+      isRural ? 'agriculture' : 'other'
+    ),
+    q13_guardianWorksAbroad: 'no',
+    q14_incomeSourceLocation: isRural ? 'village' : 'city',
+    q15_annualIncome: isRural ? 'below_1_lac' : '1_to_2_lac',
+    q16_earningMembers: '1',
+    q17_familyMembers: '4',
+    q17_actualFamilyMembers: 4,
+    q18_institutionAreaType: 'plains',
+    q19_ethnicMinority: 'no',
+    q19_ethnicGroupName: '',
+    q20_houseRooms: '2',
+    q21_houseType: isRural ? 'tin' : 'semi_pucca',
+    q22_toiletType: isRural ? 'semi_pucca' : 'pucca',
+    q23_electronics: isRural ? ['none'] : ['tv'],
+    q24_drinkingWaterSource: isRural ? 'tubewell' : 'supply',
+    q25_annualExpense: isRural ? 'below_1_lac' : '1_to_2_lac',
+    q26_landAmount: isRural ? '1_to_5_decimal' : 'landless',
+    q27_microLoan: 'no',
+    q28_socialCards: ['none'],
+    q29_freedomFighterChild: 'no',
+    ...(version === 'HSP-PMEAT-2026-V2' ? { q30_julyFighter: 'no' } : {}),
+  };
+
+  if (!options?.onlyEmpty || !options?.existing) {
+    return { ...(options?.existing || {}), ...basePreset };
+  }
+
+  const merged: Record<string, any> = { ...options.existing };
+  for (const [key, val] of Object.entries(basePreset)) {
+    const cur = merged[key];
+    const isEmpty =
+      cur === null ||
+      cur === undefined ||
+      cur === '' ||
+      (Array.isArray(cur) && cur.length === 0);
+    if (isEmpty) {
+      merged[key] = val;
+    }
+  }
+  return merged;
+}
+

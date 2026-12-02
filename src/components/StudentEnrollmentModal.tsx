@@ -867,6 +867,18 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  // silent
  }
  onSave(linked);
+ // Event-driven relational sync: only when explicitly saved with Stipend facility
+ import('../services/hspStipendService')
+ .then(({ HspStipendService, isStipendFacilityMatch }) => {
+ if (isStipendFacilityMatch(linked.specialFacilityId, linked.specialFacility, masterData.facilities)) {
+ HspStipendService.syncStudentsWithStipendFacility(
+ [linked],
+ useAppStore.getState().institution,
+ masterData.facilities
+ ).catch(() => {});
+ }
+ })
+ .catch(() => {});
  };
 
  const handleTabClick = (tabId: string) => {
@@ -2043,12 +2055,11 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <label className="block text-sm font-medium text-slate-700 mb-1">
  {isBn ? BN_DICT['apply_for_special_facility_quo'] : EN_DICT['apply_for_special_facility_quo']}
  </label>
- <select name="specialFacility" value={formData.specialFacility || (isBn ? BN_DICT['none'] : EN_DICT['none'])} onChange={handleChange} className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500">
- <option value={isBn ? BN_DICT['none'] : EN_DICT['none']}>{isBn ? BN_DICT['none'] : EN_DICT['none']}</option>
- <option value={isBn ? BN_DICT['stipend'] : EN_DICT['stipend']}>{isBn ? BN_DICT['stipend'] : EN_DICT['stipend']}</option>
- <option value={isBn ? BN_DICT['full_free_studentship'] : EN_DICT['full_free_studentship']}>{isBn ? BN_DICT['full_free_studentship'] : EN_DICT['full_free_studentship']}</option>
- <option value={isBn ? BN_DICT['half_free_studentship'] : EN_DICT['half_free_studentship']}>{isBn ? BN_DICT['half_free_studentship'] : EN_DICT['half_free_studentship']}</option>
- <option value={isBn ? BN_DICT['poor_fund_assistance'] : EN_DICT['poor_fund_assistance']}>{isBn ? BN_DICT['poor_fund_assistance'] : EN_DICT['poor_fund_assistance']}</option>
+ <select name="specialFacility" value={formData.specialFacilityId || (masterData.facilities || []).find(f => f.name === formData.specialFacility || f.nameBn === formData.specialFacility)?.id || ''} onChange={handleChange} className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500">
+ <option value="">{isBn ? 'নির্বাচন করুন' : 'Select'}</option>
+ {(masterData.facilities || []).map((f) => (
+ <option key={f.id} value={f.id}>{isBn ? f.nameBn : f.name}</option>
+ ))}
  </select>
  </div>
  </div>

@@ -27,7 +27,7 @@ import { HspStipendRegisterModal } from './HspStipendRegisterModal';
 import { toast } from 'react-hot-toast';
 
 export const HspStipendTab: React.FC = () => {
-  const { institution, academicClasses, hspStipends } = useAppStore();
+  const { institution, academicClasses } = useAppStore();
   const { currentUser, activeRole } = useAuthStore();
 
   const institutionId = useMemo(() => resolveInstitutionId(institution), [institution]);
@@ -56,11 +56,15 @@ export const HspStipendTab: React.FC = () => {
   const loadApplications = useCallback(async () => {
     try {
       setIsLoading(true);
-      // Ensure any legacy records are migrated idempotently into Dexie before listing
-      await runHspStipendMigration({
-        legacyRecords: hspStipends || [],
-        institution,
-      }).catch(() => {});
+      // Only migrate if genuine legacy flat hspStipends records still exist in store
+      const legacyRecords = useAppStore.getState().hspStipends || [];
+      if (legacyRecords.length > 0) {
+        await runHspStipendMigration({
+          legacyRecords,
+          institution,
+        }).catch(() => {});
+      }
+
       const list = await HspStipendService.listApplications(institutionId);
       setApplications(list);
     } catch (err) {
@@ -68,7 +72,7 @@ export const HspStipendTab: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [institutionId, institution, hspStipends]);
+  }, [institutionId, institution]);
 
   useEffect(() => {
     loadApplications();

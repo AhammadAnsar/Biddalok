@@ -6,6 +6,7 @@ import {
   maskSensitiveIdentifier,
   toBengaliDigitsPreserveLeadingZeros,
 } from '../hsp/hspValidation';
+import { ScholarshipLogoRenderer } from './ScholarshipLogoRenderer';
 
 interface HspStipendRegisterDocumentProps {
   applications: HspStipendApplication[];
@@ -41,18 +42,26 @@ export const HspStipendRegisterDocument: React.FC<HspStipendRegisterDocumentProp
         fontFamily: "'Noto Serif Bengali', 'Kalpurush', 'SolaimanLipi', 'Noto Sans Bengali', sans-serif",
       }}
     >
-      {/* Header */}
-      <div className="text-center border-b-2 border-black pb-2 mb-3">
-        <div className="text-sm font-bold">গণপ্রজাতন্ত্রী বাংলাদেশ সরকার</div>
-        <div className="text-sm font-bold">প্রধানমন্ত্রীর শিক্ষা সহায়তা ট্রাস্ট — সমন্বিত উপবৃত্তি কর্মসূচি (HSP)</div>
-        <div className="text-xs font-semibold">
-          উপবৃত্তির আবেদনকারীদের প্রাতিষ্ঠানিক তালিকা
-          {displaySession ? ` (ভর্তির সেশন: ${toBengaliDigitsPreserveLeadingZeros(displaySession)})` : ''}
+      {/* Header with Centralized Authority Logos */}
+      <div className="flex items-center justify-between gap-4 border-b-2 border-black pb-2 mb-3">
+        <div className="w-16 flex justify-start shrink-0">
+          <ScholarshipLogoRenderer type="govt" height={52} />
         </div>
-        <div className="text-[11px] font-bold mt-1">
-          প্রতিষ্ঠান: {institution.nameBn || institution.name} | EIIN:{' '}
-          {toBengaliDigitsPreserveLeadingZeros(institution.eiin || '—')} | মোট আবেদন:{' '}
-          {toBengaliDigitsPreserveLeadingZeros(applications.length)} জন
+        <div className="flex-1 text-center">
+          <div className="text-sm font-bold">গণপ্রজাতন্ত্রী বাংলাদেশ সরকার</div>
+          <div className="text-sm font-bold">প্রধানমন্ত্রীর শিক্ষা সহায়তা ট্রাস্ট — সমন্বিত উপবৃত্তি কর্মসূচি (HSP)</div>
+          <div className="text-xs font-semibold">
+            উপবৃত্তির আবেদনকারীদের প্রাতিষ্ঠানিক তালিকা
+            {displaySession ? ` (ভর্তির সেশন: ${toBengaliDigitsPreserveLeadingZeros(displaySession)})` : ''}
+          </div>
+          <div className="text-[11px] font-bold mt-1">
+            প্রতিষ্ঠান: {institution.nameBn || institution.name} | EIIN:{' '}
+            {toBengaliDigitsPreserveLeadingZeros(institution.eiin || '—')} | মোট আবেদন:{' '}
+            {toBengaliDigitsPreserveLeadingZeros(applications.length)} জন
+          </div>
+        </div>
+        <div className="w-16 flex justify-end shrink-0">
+          <ScholarshipLogoRenderer type="pm_trust" height={52} />
         </div>
       </div>
 

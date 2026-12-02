@@ -1,9 +1,11 @@
 import React from 'react';
 import { ScholarshipLogoType } from '../types/scholarshipSettings';
-import { Institution } from '../../../types';
+import { AuthorityLogoCode, Institution } from '../../../types';
+import { useAppStore } from '../../../store/useAppStore';
+import { resolveAuthorityLogoUrl } from '../../../constants/authorityLogos';
 
 interface ScholarshipLogoRendererProps {
-  type: ScholarshipLogoType;
+  type: ScholarshipLogoType | AuthorityLogoCode;
   customUrl?: string;
   institution?: Institution;
   height?: number; // e.g. 54
@@ -21,6 +23,12 @@ export const ScholarshipLogoRenderer: React.FC<ScholarshipLogoRendererProps> = (
   isEditable = false,
   tooltip,
 }) => {
+  const subscribedAuthorityLogos = useAppStore((s) => s.authorityLogos);
+  const subscribedScholarshipSettings = useAppStore((s) => s.scholarshipSettings);
+  const authorityLogos = useAppStore.getState().authorityLogos || subscribedAuthorityLogos;
+  const scholarshipSettings =
+    useAppStore.getState().scholarshipSettings || subscribedScholarshipSettings;
+
   if (type === 'none') {
     return null;
   }
@@ -30,6 +38,32 @@ export const ScholarshipLogoRenderer: React.FC<ScholarshipLogoRendererProps> = (
   }`;
 
   const renderLogoGraphic = () => {
+    // 1. Check centralized DB Authority Logo first for any non-institution/non-custom code
+    if (type !== 'institution' && type !== 'custom') {
+      const dbAuthorityUrl =
+        customUrl || resolveAuthorityLogoUrl(type, authorityLogos, scholarshipSettings);
+      if (dbAuthorityUrl) {
+        return (
+          <div
+            data-authority-logo-code={type}
+            className="flex flex-col items-center justify-center"
+            style={{ height: `${height}px` }}
+          >
+            <img
+              src={dbAuthorityUrl}
+              alt={`${type} authority logo`}
+              crossOrigin="anonymous"
+              style={{
+                maxHeight: `${height}px`,
+                maxWidth: `${height + 24}px`,
+                objectFit: 'contain',
+              }}
+            />
+          </div>
+        );
+      }
+    }
+
     switch (type) {
       case 'govt':
         return (

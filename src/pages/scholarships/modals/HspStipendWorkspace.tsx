@@ -19,16 +19,25 @@ import {
 import { useAppStore } from '../../../store/useAppStore';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useGuardianStore } from '../../../store/useGuardianStore';
+import { useMasterData } from '../../../hooks/useMasterData';
+import {
+  isClassMatch,
+  isSectionMatch,
+  isGroupMatch,
+  isSessionMatch,
+} from '../../../utils/academicRelations';
 import { hasRolePermission } from '../../../security/permissions';
 import { db } from '../../../db/database';
 import { defaultBanks } from '../../../data/defaultBanks';
 import { Student } from '../../../types';
 import { StudentEnrollmentRecord } from '../../../types/cca';
 import {
+  buildHspFamilyContextPreset,
   getHspFormDefinition,
   HSP_ALLOWED_OTHER_GUARDIAN_RELATIONS,
   HSP_MFS_PROVIDERS,
   HspEvidenceType,
+  HspFamilyPresetContext,
   HspMfsProviderValue,
 } from '../hsp/hspFormDefinition';
 import {
@@ -104,6 +113,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
 
   const { currentUser, activeRole } = useAuthStore();
   const { guardians, studentGuardians, loadGuardians } = useGuardianStore();
+  const masterData = useMasterData();
 
   const institutionId = useMemo(() => resolveInstitutionId(institution), [institution]);
   const canDecideCommittee = useMemo(
@@ -116,17 +126,44 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     [masterBanks]
   );
 
+  // Strictly DB-driven Admission Years / Sessions (ZERO hardcoded years!)
+  const availableAdmissionSessions = useMemo(() => {
+    const map = new Map<string, string>();
+    (admissionYears || []).forEach((y) => {
+      if (y?.year?.trim()) {
+        map.set(y.year.trim(), y.yearBn || y.year.trim());
+      }
+    });
+    (academicSessions || []).forEach((sess) => {
+      if (sess?.name?.trim() && !map.has(sess.name.trim())) {
+        map.set(sess.name.trim(), sess.nameBn || sess.name.trim());
+      }
+    });
+    (students || []).forEach((st) => {
+      const yr = (st.admissionYear || st.year || '').trim();
+      if (yr && !map.has(yr)) {
+        map.set(yr, toBengaliDigitsPreserveLeadingZeros(yr));
+      }
+    });
+    return Array.from(map.entries()).map(([value, labelBn]) => ({ value, labelBn }));
+  }, [admissionYears, academicSessions, students]);
+
   const [step, setStep] = useState<HspWorkspaceStep>(
     initialStep || (initialApplication ? 'review' : 'select')
   );
   const [fillTab, setFillTab] = useState<FillSubTab>('identity');
 
-  // Step 1: Student Selection state
+  // Step 1: Student Selection & Rich Relational Filter state
   const [studentSearch, setStudentSearch] = useState('');
   const [filterClassId, setFilterClassId] = useState('');
-  const [selectedAdmissionSession, setSelectedAdmissionSession] = useState(
-    admissionYears?.[0]?.year || new Date().getFullYear().toString()
-  );
+  const [filterSectionId, setFilterSectionId] = useState('');
+  const [filterGroupId, setFilterGroupId] = useState('');
+  const [filterSessionId, setFilterSessionId] = useState('');
+  const [filterGender, setFilterGender] = useState('');
+  const [selectedAdmissionSession, setSelectedAdmissionSession] = useState('');
+  const [selectedStudentIds, setSelectedStudentIds] = useState<Set<string>>(new Set());
+  const [registeredStudentIds, setRegisteredStudentIds] = useState<Set<string>>(new Set());
+  const [isBulkSaving, setIsBulkSaving] = useState(false);
 
   // Active application + evidences + provenance
   const [app, setApp] = useState<HspStipendApplication | null>(initialApplication);
@@ -142,6 +179,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [uploadingEvidenceType, setUploadingEvidenceType] = useState<string | null>(null);
+  const [presetOnlyEmpty, setPresetOnlyEmpty] = useState(false);
 
   // Committee decision form state
   const [committeeDecisionChoice, setCommitteeDecisionChoice] =
@@ -151,14 +189,29 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
   const [committeeSecretaryStaffId, setCommitteeSecretaryStaffId] = useState('');
   const [committeeSecretaryName, setCommitteeSecretaryName] = useState('');
 
-  // Load guardians & enrollments on open
+  // Load guardians, enrollments, and already-registered HSP student IDs on open
   const [enrollments, setEnrollments] = useState<StudentEnrollmentRecord[]>([]);
 
   useEffect(() => {
     if (!isOpen) return;
     loadGuardians().catch(() => {});
     db.enrollments.toArray().then(setEnrollments).catch(() => setEnrollments([]));
-  }, [isOpen, loadGuardians]);
+    HspStipendService.listApplications(institutionId)
+      .then((list) => setRegisteredStudentIds(new Set(list.map((a) => a.studentId))))
+      .catch(() => setRegisteredStudentIds(new Set()));
+  }, [isOpen, loadGuardians, institutionId]);
+
+  // Default selectedAdmissionSession strictly to DB default (never hardcoded!)
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!selectedAdmissionSession && availableAdmissionSessions.length > 0) {
+      const defYear =
+        (admissionYears || []).find((y) => y.isDefault)?.year ||
+        (academicSessions || []).find((s) => s.isDefault)?.name ||
+        availableAdmissionSessions[0].value;
+      setSelectedAdmissionSession(defYear);
+    }
+  }, [isOpen, selectedAdmissionSession, availableAdmissionSessions, admissionYears, academicSessions]);
 
   // Hydrate initialApplication when modal opens
   useEffect(() => {
@@ -166,6 +219,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     setSyncConflict(null);
     setValidationErrors([]);
     setValidationWarnings([]);
+    setSelectedStudentIds(new Set());
 
     if (initialApplication) {
       setApp(initialApplication);
@@ -201,21 +255,133 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
 
   const isReadOnlyFinalized = app?.workflowStatus === 'finalized';
 
+  // Sections cascaded by selected class if class-bound
+  const availableSections = useMemo(() => {
+    const all = academicSections || [];
+    if (!filterClassId) return all;
+    const bound = all.filter((s) => !s.classId || s.classId === filterClassId);
+    return bound.length > 0 ? bound : all;
+  }, [academicSections, filterClassId]);
+
+  // FULL filtered student list (NO arbitrary 25-student slice!)
   const filteredCandidates = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
-    return (students || [])
-      .filter((s) => {
-        const matchCls = !filterClassId || s.classId === filterClassId || s.class === filterClassId;
-        const matchQ =
-          !q ||
-          (s.nameBn || '').toLowerCase().includes(q) ||
-          (s.name || '').toLowerCase().includes(q) ||
-          (s.roll || '').includes(q) ||
-          (s.studentId || '').toLowerCase().includes(q);
-        return matchCls && matchQ;
-      })
-      .slice(0, 25);
-  }, [students, filterClassId, studentSearch]);
+    return (students || []).filter((s) => {
+      if (filterClassId && !isClassMatch(s, filterClassId, academicClasses || [])) return false;
+      if (filterSectionId && !isSectionMatch(s, filterSectionId, academicSections || [])) return false;
+      if (filterGroupId && !isGroupMatch(s, filterGroupId, academicGroups || [])) return false;
+      if (filterSessionId && !isSessionMatch(s, filterSessionId, academicSessions || [])) return false;
+      if (filterGender) {
+        const gTarget = filterGender.toLowerCase();
+        const matchedGender = (masterData.genders || []).find(
+          (g) => g.id === filterGender || g.name.toLowerCase() === gTarget || g.nameBn === filterGender
+        );
+        const sGender = (s.gender || '').toLowerCase();
+        const matchG =
+          s.genderId === filterGender ||
+          sGender === gTarget ||
+          (matchedGender && (s.genderId === matchedGender.id || sGender === matchedGender.name.toLowerCase()));
+        if (!matchG) return false;
+      }
+      if (q) {
+        const hay = [
+          s.nameBn,
+          s.name,
+          s.roll,
+          s.studentId,
+          s.birthRegistrationNo,
+          s.mobile,
+          s.fatherMobile,
+          s.motherMobile,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [
+    students,
+    filterClassId,
+    filterSectionId,
+    filterGroupId,
+    filterSessionId,
+    filterGender,
+    studentSearch,
+    academicClasses,
+    academicSections,
+    academicGroups,
+    academicSessions,
+    masterData.genders,
+  ]);
+
+  const allFilteredSelected =
+    filteredCandidates.length > 0 &&
+    filteredCandidates.every((s) => selectedStudentIds.has(s.id));
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedStudentIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        filteredCandidates.forEach((s) => next.delete(s.id));
+      } else {
+        filteredCandidates.forEach((s) => next.add(s.id));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectOneStudent = (studentId: string) => {
+    setSelectedStudentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(studentId)) next.delete(studentId);
+      else next.add(studentId);
+      return next;
+    });
+  };
+
+  // Bulk save selected students into HSP Stipend Register (editable from register table afterwards)
+  const handleBulkRegisterSelected = async () => {
+    const selectedList = (students || []).filter((s) => selectedStudentIds.has(s.id));
+    if (selectedList.length === 0) return;
+
+    try {
+      setIsBulkSaving(true);
+      const res = await HspStipendService.bulkRegisterStudents({
+        students: selectedList,
+        institution,
+        explicitAdmissionSession: selectedAdmissionSession || undefined,
+        enrollments,
+        guardians,
+        studentGuardians,
+        masterFacilities: masterData.facilities,
+      });
+
+      const createdCount = res.created.length;
+      const skippedCount = res.skippedExistingCount;
+
+      if (res.created[0]) {
+        onSaved?.(res.created[0]);
+      } else {
+        // Trigger parent reload even if all were already registered
+        const refreshed = await HspStipendService.listApplications(institutionId);
+        if (refreshed[0]) onSaved?.(refreshed[0]);
+      }
+
+      toast.success(
+        createdCount > 0
+          ? `${toBengaliDigitsPreserveLeadingZeros(createdCount)} জন শিক্ষার্থী উপবৃত্তি রেজিস্টারে যুক্ত হয়েছে${skippedCount > 0 ? ` (${toBengaliDigitsPreserveLeadingZeros(skippedCount)} জন পূর্ব থেকেই ছিল)` : ''}। তালিকা থেকে সম্পাদনা করতে পারবেন।`
+          : `নির্বাচিত সকল শিক্ষার্থী (${toBengaliDigitsPreserveLeadingZeros(skippedCount)} জন) পূর্ব থেকেই উপবৃত্তি রেজিস্টারে যুক্ত আছে।`
+      );
+      setSelectedStudentIds(new Set());
+      onClose();
+    } catch (err: any) {
+      toast.error(err?.message || 'বাল্ক উপবৃত্তি নিবন্ধন ব্যর্থ হয়েছে।');
+    } finally {
+      setIsBulkSaving(false);
+    }
+  };
 
   // Location cascades from learnedLocations
   const divisions = useMemo(
@@ -728,26 +894,42 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {/* ============ STEP 1: শিক্ষার্থী নির্বাচন ============ */}
           {step === 'select' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-3.5">
+              {/* Rich Relational Filter Bar (Zero Hardcoded Values) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 bg-slate-50 border border-slate-200 rounded-xl p-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    ভর্তির শিক্ষাবর্ষ/সেশন (যদি প্রোফাইলে না থাকে)
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    ভর্তির শিক্ষাবর্ষ/সেশন
                   </label>
-                  <input
-                    type="text"
+                  <select
                     value={selectedAdmissionSession}
                     onChange={(e) => setSelectedAdmissionSession(e.target.value)}
-                    placeholder="যেমন: ২০২৬ বা ২০২৫-২৬"
-                    className="w-full text-xs px-3 py-2 rounded-lg border border-slate-300"
-                  />
+                    className="w-full text-xs px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                  >
+                    {availableAdmissionSessions.length === 0 ? (
+                      <option value="">ডাটাবেজে কোনো শিক্ষাবর্ষ নেই</option>
+                    ) : (
+                      <>
+                        <option value="">শিক্ষার্থীর প্রোফাইল অনুযায়ী</option>
+                        {availableAdmissionSessions.map((item) => (
+                          <option key={item.value} value={item.value}>
+                            {item.labelBn}
+                          </option>
+                        ))}
+                      </>
+                    )}
+                  </select>
                 </div>
+
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">শ্রেণি ফিল্টার</label>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">শ্রেণি</label>
                   <select
                     value={filterClassId}
-                    onChange={(e) => setFilterClassId(e.target.value)}
-                    className="w-full text-xs px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                    onChange={(e) => {
+                      setFilterClassId(e.target.value);
+                      setFilterSectionId('');
+                    }}
+                    className="w-full text-xs px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
                   >
                     <option value="">সকল শ্রেণি</option>
                     {(academicClasses || []).map((c) => (
@@ -757,56 +939,259 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                     ))}
                   </select>
                 </div>
+
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    শিক্ষার্থী খুঁজুন (নাম, রোল বা আইডি)
-                  </label>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">শাখা</label>
+                  <select
+                    value={filterSectionId}
+                    onChange={(e) => setFilterSectionId(e.target.value)}
+                    className="w-full text-xs px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">সকল শাখা</option>
+                    {availableSections.map((sec) => (
+                      <option key={sec.id} value={sec.id}>
+                        {sec.nameBn || sec.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">বিভাগ</label>
+                  <select
+                    value={filterGroupId}
+                    onChange={(e) => setFilterGroupId(e.target.value)}
+                    className="w-full text-xs px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">সকল বিভাগ</option>
+                    {(academicGroups || []).map((grp) => (
+                      <option key={grp.id} value={grp.id}>
+                        {grp.nameBn || grp.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">সেশন</label>
+                  <select
+                    value={filterSessionId}
+                    onChange={(e) => setFilterSessionId(e.target.value)}
+                    className="w-full text-xs px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">সকল সেশন</option>
+                    {(academicSessions || []).map((sess) => (
+                      <option key={sess.id} value={sess.id}>
+                        {sess.nameBn || sess.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">লিঙ্গ</label>
+                  <select
+                    value={filterGender}
+                    onChange={(e) => setFilterGender(e.target.value)}
+                    className="w-full text-xs px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="">সকল লিঙ্গ</option>
+                    {(masterData.genders || []).map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.nameBn || g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-5">
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={studentSearch}
                       onChange={(e) => setStudentSearch(e.target.value)}
-                      placeholder="নাম বা রোল লিখুন..."
-                      className="w-full text-xs pl-8 pr-3 py-2 rounded-lg border border-slate-300"
+                      placeholder="নাম, রোল, আইডি, জন্মসনদ বা মোবাইল নম্বর দিয়ে খুঁজুন..."
+                      className="w-full text-xs pl-8 pr-3 py-2 rounded-lg border border-slate-300 bg-white"
                     />
                   </div>
                 </div>
+
+                <div className="flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterClassId('');
+                      setFilterSectionId('');
+                      setFilterGroupId('');
+                      setFilterSessionId('');
+                      setFilterGender('');
+                      setStudentSearch('');
+                    }}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    ফিল্টার মুছুন
+                  </button>
+                </div>
               </div>
 
-              <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-[55vh] overflow-y-auto">
-                {filteredCandidates.map((st) => (
-                  <div
-                    key={st.id}
-                    className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 truncate">
-                        {st.nameBn || st.name}
-                        {st.nameBn && st.name ? (
-                          <span className="font-normal text-slate-500 ml-1.5">({st.name})</span>
-                        ) : null}
-                      </div>
-                      <div className="text-[11px] text-slate-500">
-                        শ্রেণি: {st.class || '—'} • রোল: {toBengaliDigitsPreserveLeadingZeros(st.roll || '—')} •
-                        ভর্তির সন: {toBengaliDigitsPreserveLeadingZeros(st.admissionYear || st.year || 'অনির্ধারিত')}
-                      </div>
-                    </div>
+              {/* Bulk Selection Summary & Action Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                <div className="flex items-center gap-3 text-xs text-slate-700">
+                  <label className="inline-flex items-center gap-2 font-bold cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      className="w-4 h-4 rounded border-slate-400 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                    />
+                    <span>তালিকার সকল নির্বাচন</span>
+                  </label>
+                  <span className="text-slate-500">
+                    মোট শিক্ষার্থী: <strong className="text-slate-900">{toBengaliDigitsPreserveLeadingZeros(filteredCandidates.length)} জন</strong>
+                  </span>
+                  {selectedStudentIds.size > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-700 text-white font-bold text-[11px]">
+                      নির্বাচিত: {toBengaliDigitsPreserveLeadingZeros(selectedStudentIds.size)} জন
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {selectedStudentIds.size > 0 && (
                     <button
                       type="button"
-                      onClick={() => handleSelectStudent(st)}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                      onClick={() => setSelectedStudentIds(new Set())}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold cursor-pointer"
                     >
-                      <span>নির্বাচন</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
+                      নির্বাচন বাতিল
                     </button>
-                  </div>
-                ))}
-                {filteredCandidates.length === 0 && (
-                  <div className="p-8 text-center text-xs text-slate-500">
-                    কোনো শিক্ষার্থী পাওয়া যায়নি।
-                  </div>
-                )}
+                  )}
+                  <button
+                    type="button"
+                    disabled={selectedStudentIds.size === 0 || isBulkSaving}
+                    onClick={handleBulkRegisterSelected}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {isBulkSaving ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      নির্বাচিত {toBengaliDigitsPreserveLeadingZeros(selectedStudentIds.size)} জনকে উপবৃত্তি রেজিস্টারে যুক্ত করুন
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Full Scrollable Student List Table (Zero Artificial Slice!) */}
+              <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
+                <div className="max-h-[48vh] overflow-y-auto overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-slate-700 font-bold">
+                      <tr>
+                        <th className="py-2.5 px-3 w-10 text-center">
+                          <input
+                            type="checkbox"
+                            checked={allFilteredSelected}
+                            onChange={toggleSelectAllFiltered}
+                            aria-label="সকল শিক্ষার্থী নির্বাচন করুন"
+                            className="w-4 h-4 rounded border-slate-400 text-emerald-700 cursor-pointer"
+                          />
+                        </th>
+                        <th className="py-2.5 px-3">শিক্ষার্থী</th>
+                        <th className="py-2.5 px-3">শ্রেণি / শাখা / বিভাগ</th>
+                        <th className="py-2.5 px-3 text-center">রোল</th>
+                        <th className="py-2.5 px-3">লিঙ্গ</th>
+                        <th className="py-2.5 px-3">শিক্ষাবর্ষ/সেশন</th>
+                        <th className="py-2.5 px-3 text-right">কার্যক্রম</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredCandidates.map((st) => {
+                        const isChecked = selectedStudentIds.has(st.id);
+                        const isRegistered = registeredStudentIds.has(st.id);
+                        const clsObj = (academicClasses || []).find(
+                          (c) => c.id === st.classId || c.name === st.class || c.nameBn === st.class
+                        );
+                        const secObj = (academicSections || []).find(
+                          (s) => s.id === st.sectionId || s.name === st.section || s.nameBn === st.section
+                        );
+                        const grpObj = (academicGroups || []).find(
+                          (g) => g.id === st.groupId || g.name === st.group || g.nameBn === st.group
+                        );
+                        const genderObj = (masterData.genders || []).find(
+                          (g) => g.id === st.genderId || g.name.toLowerCase() === (st.gender || '').toLowerCase()
+                        );
+
+                        return (
+                          <tr
+                            key={st.id}
+                            className={`${isChecked ? 'bg-emerald-50/50' : 'hover:bg-slate-50'} transition-colors`}
+                          >
+                            <td className="py-2 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => toggleSelectOneStudent(st.id)}
+                                className="w-4 h-4 rounded border-slate-400 text-emerald-700 cursor-pointer"
+                              />
+                            </td>
+                            <td className="py-2 px-3 min-w-[180px]">
+                              <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                                <span>{st.nameBn || st.name}</span>
+                                {isRegistered && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                    রেজিস্টারে আছে
+                                  </span>
+                                )}
+                              </div>
+                              {st.nameBn && st.name && (
+                                <div className="text-[11px] text-slate-500 uppercase">{st.name}</div>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-slate-700">
+                              <span className="font-semibold">{clsObj?.nameBn || clsObj?.name || st.class || '—'}</span>
+                              {(secObj || st.section) && (
+                                <span className="text-slate-500"> • {secObj?.nameBn || secObj?.name || st.section}</span>
+                              )}
+                              {(grpObj || st.group) && (
+                                <span className="text-slate-500"> • {grpObj?.nameBn || grpObj?.name || st.group}</span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-800">
+                              {toBengaliDigitsPreserveLeadingZeros(st.roll || '—')}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600">
+                              {genderObj?.nameBn || st.gender || '—'}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-slate-700">
+                              {toBengaliDigitsPreserveLeadingZeros(st.admissionYear || st.year || st.session || '—')}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectStudent(st)}
+                                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-emerald-800 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <span>{isRegistered ? 'সম্পাদনা' : 'খুলুন'}</span>
+                                <ArrowRight className="w-3 h-3" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filteredCandidates.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="p-8 text-center text-xs text-slate-500">
+                            ফিল্টার অনুযায়ী কোনো শিক্ষার্থী পাওয়া যায়নি।
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
@@ -994,9 +1379,8 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                         <label htmlFor="field-admissionSession" className="block font-bold text-slate-700 mb-1">
                           ভর্তির শিক্ষাবর্ষ/সেশন *
                         </label>
-                        <input
+                        <select
                           id="field-admissionSession"
-                          type="text"
                           value={app.studentInfo.admissionSession}
                           onChange={(e) =>
                             setApp({
@@ -1005,8 +1389,21 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                               studentInfo: { ...app.studentInfo, admissionSession: e.target.value },
                             })
                           }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300"
-                        />
+                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                        >
+                          <option value="">নির্বাচন করুন</option>
+                          {app.studentInfo.admissionSession &&
+                            !availableAdmissionSessions.some((x) => x.value === app.studentInfo.admissionSession) && (
+                              <option value={app.studentInfo.admissionSession}>
+                                {toBengaliDigitsPreserveLeadingZeros(app.studentInfo.admissionSession)}
+                              </option>
+                            )}
+                          {availableAdmissionSessions.map((item) => (
+                            <option key={item.value} value={item.value}>
+                              {item.labelBn}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       <div>
                         <label htmlFor="field-boardRegistrationNo" className="block font-bold text-slate-700 mb-1">
@@ -2130,7 +2527,75 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
 
               {/* SUBTAB D: All 30 Family Financial Questions & Conditional Proofs */}
               {fillTab === 'family_evidence' && (
-                <div className="space-y-5 text-xs">
+                <div className="space-y-4 text-xs">
+                  {!isReadOnlyFinalized && (
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-800">এক ক্লিকে দ্রুত পূরণ:</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextAnswers = buildHspFamilyContextPreset('rural', {
+                              guardianSelection: app.guardianSelection,
+                              guardianOccupation: app.selectedGuardian.occupation,
+                              templateVersion: formDef.version,
+                              existing: app.familyAnswers,
+                              onlyEmpty: presetOnlyEmpty,
+                            });
+                            setApp({ ...app, familyAnswers: nextAnswers });
+                            toast.success('গ্রামীণ প্রেক্ষাপট অনুযায়ী প্রশ্নমালা পূরণ হয়েছে — প্রয়োজন অনুযায়ী সংশোধন করুন।');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                        >
+                          গ্রামীণ প্রেক্ষাপট
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextAnswers = buildHspFamilyContextPreset('urban', {
+                              guardianSelection: app.guardianSelection,
+                              guardianOccupation: app.selectedGuardian.occupation,
+                              templateVersion: formDef.version,
+                              existing: app.familyAnswers,
+                              onlyEmpty: presetOnlyEmpty,
+                            });
+                            setApp({ ...app, familyAnswers: nextAnswers });
+                            toast.success('শহর/পৌরসভা প্রেক্ষাপট অনুযায়ী প্রশ্নমালা পূরণ হয়েছে — প্রয়োজন অনুযায়ী সংশোধন করুন।');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold cursor-pointer"
+                        >
+                          শহর/পৌরসভা প্রেক্ষাপট
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cleared: Record<string, any> = {};
+                            formDef.questions.forEach((q) => {
+                              cleared[q.key] = q.answerType === 'multi_exclusive_none' ? [] : null;
+                            });
+                            cleared.q17_actualFamilyMembers = null;
+                            cleared.q19_ethnicGroupName = '';
+                            setApp({ ...app, familyAnswers: cleared });
+                            toast.success('সকল প্রশ্নের উত্তর পরিষ্কার করা হয়েছে।');
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                        >
+                          সব উত্তর মুছুন
+                        </button>
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={presetOnlyEmpty}
+                          onChange={(e) => setPresetOnlyEmpty(e.target.checked)}
+                          className="rounded border-slate-400 text-emerald-700 cursor-pointer"
+                        />
+                        <span>শুধু ফাঁকা প্রশ্ন পূরণ করুন</span>
+                      </label>
+                    </div>
+                  )}
+
                   <fieldset disabled={isReadOnlyFinalized} className="space-y-3">
                     {formDef.questions.map((q) => {
                       const val = app.familyAnswers[q.key];
