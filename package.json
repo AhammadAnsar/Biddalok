@@ -95,7 +95,7 @@
     "qrcode.react": "^4.2.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
-    "react-hot-toast": "^2.6.0",
+    "react-hot-toast": "^2.6.1",
     "react-qr-code": "^2.2.0",
     "react-router-dom": "^7.18.2",
     "tesseract.js": "^7.0.0",
