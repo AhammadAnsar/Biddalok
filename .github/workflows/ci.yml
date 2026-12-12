@@ -24,7 +24,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       - name: Install dependencies
@@ -50,7 +50,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
       - name: Install dependencies
@@ -84,11 +84,11 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
 
-      - name: Run npm audit (production dependencies, high+ severity)
-        # Continues with warning until existing upstream dependency advisories are resolved;
-        # maintainers should review output on every PR and enforce strict failure once baseline is clean.
-        continue-on-error: true
-        run: npm audit --omit=dev --audit-level=high
+      - name: Enforce npm audit (production dependencies, zero vulnerabilities)
+        run: npm audit --omit=dev
+
+      - name: Enforce npm audit (all dependencies, moderate+ severity)
+        run: npm audit --audit-level=moderate

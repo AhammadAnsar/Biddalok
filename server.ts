@@ -3,7 +3,7 @@ import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import multer from 'multer';
-import { createServer as createViteServer, ViteDevServer } from 'vite';
+import type { ViteDevServer } from 'vite';
 import {
   validateOriginAndCsrf,
   applyRateLimit,
@@ -686,6 +686,7 @@ app.get('/Media/:category/:entityId/:filename', requireApiPermission('media:read
 // 6. Vite / Static Frontend Handling
 export async function setupFrontendMiddleware() {
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     viteServer = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
