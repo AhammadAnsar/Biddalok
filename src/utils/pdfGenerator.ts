@@ -372,13 +372,23 @@ export async function downloadMultiPageDocumentPDF(
       clone.style.top = '0';
       clone.style.left = '0';
       clone.style.width = `${targetW}px`;
-      clone.style.height = `${targetH}px`;
+      clone.style.minHeight = `${targetH}px`;
+      clone.style.height = 'auto';
+      clone.style.overflow = 'visible';
       clone.style.boxSizing = 'border-box';
       clone.style.visibility = 'visible';
       clone.style.opacity = '1';
 
+      staging.style.height = 'auto';
+      staging.style.overflow = 'visible';
       staging.appendChild(clone);
       await new Promise((r) => setTimeout(r, 50));
+
+      const measuredH = Math.ceil(clone.scrollHeight);
+      const captureH = measuredH > targetH + 2 ? measuredH : targetH;
+      if (captureH === targetH) {
+        clone.style.height = `${targetH}px`;
+      }
 
       const imgData = await toJpeg(clone, {
         quality: 0.96,
@@ -388,10 +398,17 @@ export async function downloadMultiPageDocumentPDF(
         skipFonts: true,
         fontEmbedCSS: '',
         width: targetW,
-        height: targetH,
+        height: captureH,
       });
 
-      pdf.addImage(imgData, 'JPEG', 0, 0, pageW_mm, pageH_mm, undefined, 'FAST');
+      if (captureH > targetH) {
+        const scale = targetH / captureH;
+        const drawW_mm = pageW_mm * scale;
+        const offsetX_mm = (pageW_mm - drawW_mm) / 2;
+        pdf.addImage(imgData, 'JPEG', offsetX_mm, 0, drawW_mm, pageH_mm, undefined, 'FAST');
+      } else {
+        pdf.addImage(imgData, 'JPEG', 0, 0, pageW_mm, pageH_mm, undefined, 'FAST');
+      }
     }
 
     return await savePdfWithFilePicker(pdf, filename);
