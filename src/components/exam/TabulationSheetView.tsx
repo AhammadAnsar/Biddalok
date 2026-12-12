@@ -374,21 +374,21 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     const cellPadY = paperFormat === 'a3' ? 3.5 : paperFormat === 'legal' ? 2.5 : 2;
     const cellPadX = microColWidth < 19 ? 1 : 2;
 
-    // Exact vertical pagination so Page 1 fills COMPLETELY before breaking to Page 2
-    const rowHeightPx = Math.ceil(computedFont * 1.35 + cellPadY * 2 + 2);
-    const tableHeaderHeightPx = Math.ceil(headerFontPx * 2.5 + subHeaderFontPx * 1.6 + 16);
-    const page1HeaderHeightPx = paperFormat === 'a3' ? 168 : 158;
-    const nextPageHeaderHeightPx = 68;
-    const footerHeightPx = 88;
-    const outerPadY = 34;
+    // Exact vertical pagination so each page fills completely with minimal wasted footer gap
+    const rowHeightPx = Math.max(15, Math.ceil(computedFont * 1.25 + cellPadY * 2 + 1.2));
+    const tableHeaderHeightPx = Math.ceil(headerFontPx * 2.2 + subHeaderFontPx * 1.4 + 12);
+    const page1HeaderHeightPx = paperFormat === 'a3' ? 148 : 138;
+    const nextPageHeaderHeightPx = 56;
+    const footerHeightPx = 58;
+    const outerPadY = 24;
 
     const page1AvailablePx =
       dims.targetHeightPx - outerPadY - page1HeaderHeightPx - tableHeaderHeightPx - footerHeightPx;
     const nextPageAvailablePx =
       dims.targetHeightPx - outerPadY - nextPageHeaderHeightPx - tableHeaderHeightPx - footerHeightPx;
 
-    const firstPageRows = Math.max(10, Math.floor(page1AvailablePx / rowHeightPx));
-    const nextPageRows = Math.max(14, Math.floor(nextPageAvailablePx / rowHeightPx));
+    const firstPageRows = Math.max(12, Math.floor(page1AvailablePx / rowHeightPx));
+    const nextPageRows = Math.max(16, Math.floor(nextPageAvailablePx / rowHeightPx));
 
     return {
       ...dims,
@@ -640,11 +640,10 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
               <div
                 key={`tab_page_${pageIndex + 1}`}
                 data-exact-sheet="true"
-                className="pdf-page-sheet bg-white border border-slate-300 rounded-xl shadow-xs text-slate-900 flex flex-col justify-between"
+                className="pdf-page-sheet bg-white border border-slate-300 rounded-xl shadow-xs text-slate-900 flex flex-col"
                 style={{
                   width: `${layoutMetrics.targetWidthPx}px`,
-                  minHeight: `${layoutMetrics.targetHeightPx}px`,
-                  padding: `16px ${layoutMetrics.padX}px`
+                  padding: `12px ${layoutMetrics.padX}px`
                 }}
               >
                 <div>
@@ -1130,7 +1129,8 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                   pageNumber={pageIndex + 1}
                   totalPages={studentPages.length}
                   isBn={isBn}
-                  compact
+                  dense
+                  pinBottom={false}
                 />
               </div>
             );
