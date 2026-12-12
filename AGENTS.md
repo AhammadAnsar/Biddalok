@@ -58,4 +58,14 @@ This file is automatically loaded by the AI Studio Agent to ensure 100% architec
 ## 5. Development Guidelines for Future Turns & Remixed Apps
 - Always inspect `/src/types/index.ts` and `/src/store/useAppStore.ts` before modifying state.
 - Keep UI components responsive, clean, accessible, and free of unnecessary scrollbars.
-- Always run `compile_applet` and `lint_applet` to verify zero TypeScript errors before concluding a turn.
+- Always run `npm run typecheck`, `npm run lint`, and `npm test` to verify zero errors before concluding a turn.
+
+---
+
+## 6. Mandatory Automatic Sync & Push Rule (`Biddalok - GitHub Ready`)
+Owner standing instruction (approved 2026-12-12):
+- **Whenever any feature update, bugfix, security remediation, or documentation edit is completed and verified** (`npm run typecheck`, `npm run lint`, `npm test` pass):
+  1. Immediately synchronize all clean project updates into `g:\Vibe Projects\Biddalok\Biddalok - GitHub Ready` using `node scripts/sync-github-ready.cjs "<conventional-commit-message>"`.
+  2. **Never** delete or re-initialize `Biddalok - GitHub Ready/.git` and **never** rewrite pushed history on `origin/main` (`https://github.com/AhammadAnsar/Biddalok.git`). Always fast-forward (`git pull --ff-only origin main`) before committing so pushing updates the existing repository cleanly.
+  3. **Strictly exclude** `node_modules`, `dist`, `release`, `archive`, `scratch`, `biddalok_media`, `Website Demo with CMS`, `assets`, `metadata.json`, `docs/remediation`, `.env*` (except `.env.example`), and local `*.sqlite`/`*.db`/`*.bdlk`/`*.exe` files.
+  4. Attempt non-interactive push (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`) to `origin main`. If local Git Credential Manager has no stored token yet, clearly notify the owner to complete the one-time sign-in or click Push in GitHub Desktop.
