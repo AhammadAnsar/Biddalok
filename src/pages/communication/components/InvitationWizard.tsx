@@ -143,7 +143,7 @@ export const InvitationWizard: React.FC<InvitationWizardProps> = ({ onBack }) =>
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50/50 pb-20">
+    <div className="min-h-dvh bg-slate-50/50 pb-20">
       
       {/* Hidden container for print */}
       <div style={{ position: 'absolute', top: '-9999px', left: '-9999px', visibility: 'hidden', zIndex: -9999 }}>
@@ -152,40 +152,41 @@ export const InvitationWizard: React.FC<InvitationWizardProps> = ({ onBack }) =>
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6 animate-in fade-in duration-300">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5 sm:space-y-6 animate-in fade-in duration-300">
         
         {/* Header */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button 
               onClick={onBack}
-              className="w-10 h-10 rounded-full bg-white border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-800 flex items-center justify-center transition-all shadow-sm"
+              className="w-10 h-10 rounded-full bg-white border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-800 flex items-center justify-center transition-all shadow-sm shrink-0 cursor-pointer"
+              aria-label="Back"
             >
               <ArrowLeft className="w-5 h-5" />
             </button>
-            <div className="p-2.5 bg-pink-100 text-pink-700 rounded-xl">
-              <Wand2 className="w-6 h-6" />
+            <div className="p-2 sm:p-2.5 bg-pink-100 text-pink-700 rounded-xl shrink-0">
+              <Wand2 className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
-            <div>
-              <h2 className="text-2xl font-black text-slate-900 tracking-tight">
+            <div className="min-w-0">
+              <h2 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight truncate">
                 {isBn ? BN_DICT['invitation_wizard'] : EN_DICT['invitation_wizard']}
               </h2>
-              <p className="text-sm font-medium text-slate-500">
+              <p className="text-xs sm:text-sm font-medium text-slate-500 truncate">
                 {isBn ? BN_DICT['create_an_invitation_using_the'] : EN_DICT['create_an_invitation_using_the']}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             <button
               onClick={() => setShowDrafts(true)}
-              className="flex items-center gap-2 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold transition-all text-sm hidden sm:flex"
+              className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl font-bold transition-all text-xs sm:text-sm cursor-pointer"
             >
               <FolderOpen className="w-4 h-4" />
               <span>{isBn ? BN_DICT['open_draft'] : EN_DICT['open_draft']}</span>
             </button>
             <button
               onClick={handleSaveDraft}
-              className="flex items-center gap-2 px-4 py-2 bg-pink-50 hover:bg-pink-100 text-pink-700 border border-pink-200 rounded-xl font-bold transition-all text-sm hidden sm:flex"
+              className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 bg-pink-50 hover:bg-pink-100 text-pink-700 border border-pink-200 rounded-xl font-bold transition-all text-xs sm:text-sm cursor-pointer"
             >
               <Save className="w-4 h-4" />
               <span>{isBn ? BN_DICT['save_draft'] : EN_DICT['save_draft']}</span>
@@ -193,7 +194,7 @@ export const InvitationWizard: React.FC<InvitationWizardProps> = ({ onBack }) =>
             <button
               onClick={handlePrint}
               disabled={isGenerating}
-              className={`flex items-center gap-2 px-5 py-2.5 rounded-xl font-bold transition-all shadow-sm ${
+              className={`flex items-center gap-1.5 sm:gap-2 px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl font-bold text-xs sm:text-sm transition-all shadow-sm cursor-pointer ${
                 isGenerating
                   ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
                   : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-indigo-600/20 hover:shadow-lg'
@@ -215,7 +216,7 @@ export const InvitationWizard: React.FC<InvitationWizardProps> = ({ onBack }) =>
         </div>
 
         {/* Main Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-[calc(100vh-140px)] min-h-[600px]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 lg:h-[calc(100dvh-140px)] lg:min-h-[600px]">
           
           {/* Left Column: Form Wizard */}
           <div className="lg:col-span-5 bg-white rounded-3xl shadow-sm border border-slate-200 flex flex-col overflow-hidden">

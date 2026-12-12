@@ -5,7 +5,7 @@ import {
   UserPlus, Filter, Users, School, ArrowRight, UserCheck,
   ArrowRightLeft, GitFork, CheckSquare, Square, AlertTriangle,
   FileSpreadsheet, BarChart3, ListFilter, X, Check, Zap, FileCheck,
-  CreditCard
+  CreditCard, LayoutGrid, List, Phone
 } from 'lucide-react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAppStore } from '../store/useAppStore';
@@ -193,6 +193,155 @@ const StudentTableRow: React.FC<StudentTableRowProps> = React.memo(({
   );
 });
 
+const StudentMobileCard: React.FC<StudentTableRowProps> = React.memo(({
+  student,
+  isBn,
+  isSelected,
+  onToggleSelect,
+  onView,
+  onVerification,
+  onEdit,
+  onTransfer,
+  onDelete
+}) => {
+  const contactPhone = student.fatherMobile || student.guardianMobile || student.motherMobile || '';
+  const displayName = isBn && student.nameBn ? student.nameBn : student.name;
+  const secondaryName = isBn && student.nameBn ? student.name : student.nameBn;
+
+  return (
+    <div
+      className={`bg-white dark:bg-slate-900 rounded-xl border p-3.5 transition-colors ${
+        isSelected
+          ? 'border-indigo-400 bg-indigo-50/30 dark:bg-indigo-950/20'
+          : 'border-slate-200/90 dark:border-slate-800'
+      }`}
+    >
+      <div className="flex items-start gap-3">
+        <div className="pt-1 shrink-0">
+          <input
+            type="checkbox"
+            checked={isSelected}
+            onChange={() => onToggleSelect(student.id)}
+            aria-label={displayName}
+            className="w-4.5 h-4.5 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
+          />
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onView(student)}
+          className="flex items-start gap-2.5 flex-1 min-w-0 text-left cursor-pointer"
+        >
+          {student.photo ? (
+            <img
+              src={student.photo}
+              alt={displayName}
+              className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+            />
+          ) : (
+            <div className="w-10 h-10 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-sm font-bold text-slate-500 shrink-0">
+              {student.name ? student.name.charAt(0).toUpperCase() : 'S'}
+            </div>
+          )}
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="font-bold text-slate-900 dark:text-slate-100 text-sm leading-snug truncate max-w-full">
+                {displayName}
+              </span>
+              {!isActiveStudent(student) && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                  {getStudentStatusLabelBn(student.status)}
+                </span>
+              )}
+            </div>
+            {secondaryName && (
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{secondaryName}</div>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                {student.class || 'N/A'}
+              </span>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono">
+                {isBn ? `রোল: ${toBengaliNumber(student.roll || '-')}` : `Roll: ${student.roll || '-'}`}
+              </span>
+              {student.section && student.section !== 'প্রযোজ্য নয়' && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  {student.section}
+                </span>
+              )}
+              <span className="text-[10px] font-mono text-slate-500">ID: {student.studentId}</span>
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {/* Guardian & Tap-to-call Row */}
+      <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="min-w-0 text-slate-600 dark:text-slate-300 truncate">
+          <span className="font-medium">{student.fatherName || student.guardianName || '-'}</span>
+        </div>
+        {contactPhone && (
+          <a
+            href={`tel:${contactPhone.replace(/[^\d+]/g, '')}`}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] font-semibold border border-emerald-200/70 dark:border-emerald-800 shrink-0"
+          >
+            <Phone className="w-3 h-3" />
+            <span>{contactPhone}</span>
+          </a>
+        )}
+      </div>
+
+      {/* Comfortable Touch Action Strip */}
+      <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => onView(student)}
+          className="flex-1 min-w-[68px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition-colors cursor-pointer"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          <span>{isBn ? BN_DICT['view'] : EN_DICT['view']}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onEdit(student)}
+          className="flex-1 min-w-[68px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition-colors cursor-pointer"
+        >
+          <Edit3 className="w-3.5 h-3.5" />
+          <span>{isBn ? BN_DICT['edit'] : EN_DICT['edit']}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onVerification(student)}
+          className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 transition-colors cursor-pointer"
+          title={isBn ? BN_DICT['document_verification_report'] : EN_DICT['document_verification_report']}
+        >
+          <FileCheck className="w-3.5 h-3.5" />
+          <span className="hidden min-[380px]:inline">{isBn ? BN_DICT['report'] : EN_DICT['report']}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onTransfer(student)}
+          className="inline-flex items-center justify-center p-2 rounded-lg text-xs font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 transition-colors cursor-pointer"
+          title={isBn ? BN_DICT['transfer_migrate'] : EN_DICT['transfer_migrate']}
+          aria-label={isBn ? BN_DICT['transfer_migrate'] : EN_DICT['transfer_migrate']}
+        >
+          <ArrowRightLeft className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onDelete(student)}
+          className="inline-flex items-center justify-center p-2 rounded-lg text-xs font-medium text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+          title={isBn ? BN_DICT['delete'] : EN_DICT['delete']}
+          aria-label={isBn ? BN_DICT['delete'] : EN_DICT['delete']}
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+});
+
 const Students = () => {
   const language = useAppStore(state => state.language);
   const students = useAppStore(state => state.students);
@@ -221,6 +370,12 @@ const Students = () => {
     return 'list';
   });
 
+  // Responsive View Mode: default to touch-friendly cards on mobile (< 768px), table on desktop
+  const [viewMode, setViewMode] = useState<'table' | 'cards'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'table'
+  );
+  const [showMobileFilters, setShowMobileFilters] = useState(false);
+
   const [selectedStudentForEdit, setSelectedStudentForEdit] = useState<Student | null>(null);
   const [showEditModal, setShowEditModal] = useState(false);
   const [showBulkEdit, setShowBulkEdit] = useState(false);
@@ -237,8 +392,11 @@ const Students = () => {
   const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
   const [studentToDelete, setStudentToDelete] = useState<Student | null>(null);
 
-  // Filters
-  const [searchTerm, setSearchTerm] = useState('');
+  // Filters (initialize search from ?q= if jumped from Quick Command Palette)
+  const [searchTerm, setSearchTerm] = useState(() => {
+    const params = new URLSearchParams(location.search);
+    return params.get('q') || '';
+  });
   const [selectedClass, setSelectedClass] = useState<string>('all');
   const [selectedGroup, setSelectedGroup] = useState<string>('all');
   const [selectedSection, setSelectedSection] = useState<string>('all');
@@ -513,40 +671,40 @@ const Students = () => {
         </div>
 
         {/* Top Module Sub-Tabs */}
-        <div className="flex items-center gap-2 border-t border-slate-100 pt-4 overflow-x-auto">
+        <div className="flex items-center gap-2 border-t border-slate-100 pt-3 sm:pt-4 overflow-x-auto no-scrollbar scroll-touch">
           <button
             onClick={() => setActiveTab('list')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'list'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            <ListFilter className="w-4 h-4" />
+            <ListFilter className="w-4 h-4 shrink-0" />
             <span>{isBn ? BN_DICT['student_list_profiles'] : EN_DICT['student_list_profiles']}</span>
           </button>
 
           <button
             onClick={() => setActiveTab('register')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'register'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            <FileSpreadsheet className="w-4 h-4" />
+            <FileSpreadsheet className="w-4 h-4 shrink-0" />
             <span>{isBn ? BN_DICT['admission_register_1'] : EN_DICT['admission_register_1']}</span>
           </button>
 
           <button
             onClick={() => setActiveTab('overview')}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'overview'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
             }`}
           >
-            <BarChart3 className="w-4 h-4" />
+            <BarChart3 className="w-4 h-4 shrink-0" />
             <span>{isBn ? BN_DICT['class_overview_statistics'] : EN_DICT['class_overview_statistics']}</span>
           </button>
         </div>
@@ -554,23 +712,31 @@ const Students = () => {
 
       {/* Floating Selected Batch Action Bar (Bulk Delete & Transfer) */}
       {selectedStudentIds.size > 0 && (
-        <div className="sticky top-4 z-40 bg-slate-900 text-white p-3.5 px-5 rounded-2xl shadow-xl flex flex-wrap items-center justify-between gap-3 animate-fade-in border border-slate-700">
-          <div className="flex items-center gap-3">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="font-bold text-sm text-emerald-400">
-              {isBn 
-                ? `${toBengaliNumber(selectedStudentIds.size)} জন শিক্ষার্থী নির্বাচিত` 
-                : `${selectedStudentIds.size} students selected`}
-            </span>
+        <div className="sticky top-2 sm:top-4 z-30 bg-slate-900 text-white p-3 sm:p-3.5 sm:px-5 rounded-2xl shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 animate-fade-in border border-slate-700">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <span className="font-bold text-xs sm:text-sm text-emerald-400">
+                {isBn 
+                  ? `${toBengaliNumber(selectedStudentIds.size)} জন শিক্ষার্থী নির্বাচিত` 
+                  : `${selectedStudentIds.size} students selected`}
+              </span>
+            </div>
+            <button
+              onClick={() => setSelectedStudentIds(new Set())}
+              className="sm:hidden px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+            >
+              {isBn ? BN_DICT['clear'] : EN_DICT['clear']}
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               onClick={() => {
                 setTransferTargetStudent(null);
                 setShowTransferModal(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-500 hover:bg-sky-600 text-white rounded-xl text-xs font-bold transition-colors shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-sky-500 hover:bg-sky-600 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
             >
               <ArrowRightLeft className="w-3.5 h-3.5" />
               <span>{isBn ? BN_DICT['migrate'] : EN_DICT['migrate']}</span>
@@ -578,7 +744,7 @@ const Students = () => {
 
             <button
               onClick={() => setShowBulkEdit(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold transition-colors shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
             >
               <Edit3 className="w-3.5 h-3.5" />
               <span>{isBn ? BN_DICT['bulk_edit'] : EN_DICT['bulk_edit']}</span>
@@ -586,7 +752,7 @@ const Students = () => {
 
             <button
               onClick={() => setShowBatchVerification(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
             >
               <FileCheck className="w-3.5 h-3.5" />
               <span>{isBn ? BN_DICT['print_verification_reports'] : EN_DICT['print_verification_reports']}</span>
@@ -594,7 +760,7 @@ const Students = () => {
 
             <button
               onClick={() => setShowBulkDeleteModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{isBn ? BN_DICT['delete_selected'] : EN_DICT['delete_selected']}</span>
@@ -602,7 +768,7 @@ const Students = () => {
 
             <button
               onClick={() => setSelectedStudentIds(new Set())}
-              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-semibold transition-colors"
+              className="hidden sm:inline-flex px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer"
             >
               {isBn ? BN_DICT['clear'] : EN_DICT['clear']}
             </button>
@@ -622,136 +788,181 @@ const Students = () => {
       {activeTab === 'list' && (
         <>
           {/* Filter & Search Bar */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3">
-              {/* Search Box */}
-              <div className="sm:col-span-2 relative">
-                <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input 
-                  type="text" 
-                  placeholder={isBn ? BN_DICT['search_by_name_id_roll_mobile'] : EN_DICT['search_by_name_id_roll_mobile']} 
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="w-full pl-9 pr-4 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50"
-                />
-              </div>
+          {(() => {
+            const activeDropdownFilterCount = [
+              selectedClass !== 'all',
+              selectedYear !== 'all',
+              selectedSession !== 'all',
+              selectedGroup !== 'all',
+              selectedSection !== 'all',
+              selectedStatus !== 'active',
+            ].filter(Boolean).length;
 
-              {/* Class Filter */}
-              <div>
-                <select
-                  value={selectedClass}
-                  onChange={(e) => setSelectedClass(e.target.value)}
-                  className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
-                >
-                  <option value="all">{isBn ? BN_DICT['all_classes'] : EN_DICT['all_classes']}</option>
-                  {classesList.map(c => (
-                    <option key={c.id} value={c.name}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
+            return (
+              <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+                {/* Mobile Search + Collapsible Filter Toggle (< md) */}
+                <div className="flex items-center gap-2 md:hidden">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder={isBn ? BN_DICT['search_by_name_id_roll_mobile'] : EN_DICT['search_by_name_id_roll_mobile']}
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileFilters((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors shrink-0 cursor-pointer ${
+                      showMobileFilters || activeDropdownFilterCount > 0
+                        ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    <Filter className="w-3.5 h-3.5" />
+                    <span>{isBn ? 'ফিল্টার' : 'Filters'}</span>
+                    {activeDropdownFilterCount > 0 && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-indigo-600 text-white text-[10px] font-bold">
+                        {isBn ? toBengaliNumber(activeDropdownFilterCount) : activeDropdownFilterCount}
+                      </span>
+                    )}
+                  </button>
+                </div>
 
-              {/* Year Filter */}
-              <div>
-                <select
-                  value={selectedYear}
-                  onChange={(e) => setSelectedYear(e.target.value)}
-                  className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
-                >
-                  <option value="all">{isBn ? BN_DICT['all_years'] : EN_DICT['all_years']}</option>
-                  {availableYears.map(y => (
-                    <option key={y} value={y}>{isBn ? toBengaliNumber(y) : y}</option>
-                  ))}
-                </select>
-              </div>
+                {/* Desktop Full Grid & Mobile Collapsible Dropdowns */}
+                <div className={`${showMobileFilters ? 'grid' : 'hidden md:grid'} grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-2.5 sm:gap-3`}>
+                  {/* Search Box (Desktop md+) */}
+                  <div className="hidden md:block sm:col-span-2 relative">
+                    <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input 
+                      type="text" 
+                      placeholder={isBn ? BN_DICT['search_by_name_id_roll_mobile'] : EN_DICT['search_by_name_id_roll_mobile']} 
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      className="w-full pl-9 pr-4 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50"
+                    />
+                  </div>
 
-              {/* Session Filter */}
-              <div>
-                <select
-                  value={selectedSession}
-                  onChange={(e) => setSelectedSession(e.target.value)}
-                  className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
-                >
-                  <option value="all">{isBn ? BN_DICT['all_sessions'] : EN_DICT['all_sessions']}</option>
-                  {availableSessions.map(s => (
-                    <option key={s} value={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
+                  {/* Class Filter */}
+                  <div>
+                    <select
+                      value={selectedClass}
+                      onChange={(e) => setSelectedClass(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
+                    >
+                      <option value="all">{isBn ? BN_DICT['all_classes'] : EN_DICT['all_classes']}</option>
+                      {classesList.map(c => (
+                        <option key={c.id} value={c.name}>{c.name}</option>
+                      ))}
+                    </select>
+                  </div>
 
-              {/* Group Filter */}
-              <div>
-                <select
-                  value={selectedGroup}
-                  onChange={(e) => setSelectedGroup(e.target.value)}
-                  className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
-                >
-                  <option value="all">{isBn ? BN_DICT['all_groups'] : EN_DICT['all_groups']}</option>
-                  {groupsList.map(g => (
-                    <option key={g.id} value={g.name}>{g.name}</option>
-                  ))}
-                </select>
-              </div>
+                  {/* Year Filter */}
+                  <div>
+                    <select
+                      value={selectedYear}
+                      onChange={(e) => setSelectedYear(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
+                    >
+                      <option value="all">{isBn ? BN_DICT['all_years'] : EN_DICT['all_years']}</option>
+                      {availableYears.map(y => (
+                        <option key={y} value={y}>{isBn ? toBengaliNumber(y) : y}</option>
+                      ))}
+                    </select>
+                  </div>
 
-              {/* Section Filter */}
-              <div>
-                <select
-                  value={selectedSection}
-                  onChange={(e) => setSelectedSection(e.target.value)}
-                  className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
-                >
-                  <option value="all">{isBn ? BN_DICT['all_sections'] : EN_DICT['all_sections']}</option>
-                  {sectionsList.map(s => (
-                    <option key={s.id} value={s.name}>{s.name}</option>
-                  ))}
-                </select>
-              </div>
+                  {/* Session Filter */}
+                  <div>
+                    <select
+                      value={selectedSession}
+                      onChange={(e) => setSelectedSession(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
+                    >
+                      <option value="all">{isBn ? BN_DICT['all_sessions'] : EN_DICT['all_sessions']}</option>
+                      {availableSessions.map(s => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </div>
 
-              {/* Lifecycle Status Filter */}
-              <div>
-                <select
-                  value={selectedStatus}
-                  onChange={(e) => setSelectedStatus(e.target.value as 'active' | 'withdrawn' | 'all')}
-                  className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
-                >
-                  <option value="active">{isBn ? 'সক্রিয় শিক্ষার্থী' : 'Active Students'}</option>
-                  <option value="withdrawn">{isBn ? 'বদলি / প্রত্যাহারকৃত' : 'Withdrawn / Transferred'}</option>
-                  <option value="all">{isBn ? 'সকল (ইতিহাসসহ)' : 'All (Include History)'}</option>
-                </select>
-              </div>
-            </div>
+                  {/* Group Filter */}
+                  <div>
+                    <select
+                      value={selectedGroup}
+                      onChange={(e) => setSelectedGroup(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
+                    >
+                      <option value="all">{isBn ? BN_DICT['all_groups'] : EN_DICT['all_groups']}</option>
+                      {groupsList.map(g => (
+                        <option key={g.id} value={g.name}>{g.name}</option>
+                      ))}
+                    </select>
+                  </div>
 
-            {/* Active Filters Clear Button if active */}
-            {(searchTerm || selectedClass !== 'all' || selectedGroup !== 'all' || selectedSection !== 'all' || selectedYear !== 'all' || selectedGender !== 'all' || selectedSession !== 'all' || selectedStatus !== 'active') && (
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-500">
-                <span>
-                  {isBn ? `ফিল্টার ফলাফল: ${toBengaliNumber(filteredStudents.length)} জন শিক্ষার্থী প্রদর্শিত` : `Filtered Results: Showing ${filteredStudents.length} students`}
-                </span>
-                <button
-                  onClick={() => {
-                    setSearchTerm('');
-                    setSelectedClass('all');
-                    setSelectedGroup('all');
-                    setSelectedSection('all');
-                    setSelectedYear('all');
-                    setSelectedSession('all');
-                    setSelectedGender('all');
-                    setSelectedStatus('active');
-                  }}
-                  className="text-emerald-600 hover:text-emerald-800 font-bold cursor-pointer"
-                >
-                  {isBn ? BN_DICT['reset_filters'] : EN_DICT['reset_filters']}
-                </button>
+                  {/* Section Filter */}
+                  <div>
+                    <select
+                      value={selectedSection}
+                      onChange={(e) => setSelectedSection(e.target.value)}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
+                    >
+                      <option value="all">{isBn ? BN_DICT['all_sections'] : EN_DICT['all_sections']}</option>
+                      {sectionsList.map(s => (
+                        <option key={s.id} value={s.name}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Lifecycle Status Filter */}
+                  <div>
+                    <select
+                      value={selectedStatus}
+                      onChange={(e) => setSelectedStatus(e.target.value as 'active' | 'withdrawn' | 'all')}
+                      className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
+                    >
+                      <option value="active">{isBn ? 'সক্রিয় শিক্ষার্থী' : 'Active Students'}</option>
+                      <option value="withdrawn">{isBn ? 'বদলি / প্রত্যাহারকৃত' : 'Withdrawn / Transferred'}</option>
+                      <option value="all">{isBn ? 'সকল (ইতিহাসসহ)' : 'All (Include History)'}</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Active Filters Clear Button if active */}
+                {(searchTerm || selectedClass !== 'all' || selectedGroup !== 'all' || selectedSection !== 'all' || selectedYear !== 'all' || selectedGender !== 'all' || selectedSession !== 'all' || selectedStatus !== 'active') && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs text-slate-500">
+                    <span>
+                      {isBn ? `ফিল্টার ফলাফল: ${toBengaliNumber(filteredStudents.length)} জন শিক্ষার্থী প্রদর্শিত` : `Filtered Results: Showing ${filteredStudents.length} students`}
+                    </span>
+                    <button
+                      onClick={() => {
+                        setSearchTerm('');
+                        setSelectedClass('all');
+                        setSelectedGroup('all');
+                        setSelectedSection('all');
+                        setSelectedYear('all');
+                        setSelectedSession('all');
+                        setSelectedGender('all');
+                        setSelectedStatus('active');
+                      }}
+                      className="text-emerald-600 hover:text-emerald-800 font-bold cursor-pointer"
+                    >
+                      {isBn ? BN_DICT['reset_filters'] : EN_DICT['reset_filters']}
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
 
           {/* Table Toolbar: Performance, View Modes & Page Size */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-2.5 px-1">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-600">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 mb-2.5 px-0.5">
+            <div className="flex flex-wrap items-center gap-2 max-w-full">
+              <span className="text-xs font-semibold text-slate-600 hidden sm:inline">
                 {isBn ? BN_DICT['rows_per_page'] : EN_DICT['rows_per_page']}
               </span>
-              <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs font-medium">
+              <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs font-medium overflow-x-auto no-scrollbar max-w-full">
                 {[30, 50, 100, 250, -1].map((size) => (
                   <button
                     key={size}
@@ -759,7 +970,7 @@ const Students = () => {
                       setPageSize(size);
                       setCurrentPage(1);
                     }}
-                    className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                    className={`px-2 sm:px-2.5 py-1 rounded-lg transition-all whitespace-nowrap cursor-pointer ${
                       pageSize === size
                         ? 'bg-white text-indigo-700 font-bold shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -773,65 +984,53 @@ const Students = () => {
               </div>
             </div>
 
-            {/* Record Count Summary */}
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-slate-100 border border-slate-200/80 text-slate-700 rounded-xl text-xs font-semibold">
-              <span>
-                {isBn 
-                  ? `প্রদর্শিত হচ্ছে: ${toBengaliNumber(displayStudents.length)} / মোট ${toBengaliNumber(filteredStudents.length)} জন` 
-                  : `Showing ${displayStudents.length} of ${filteredStudents.length} students`}
-              </span>
+            <div className="flex items-center gap-2">
+              {/* Record Count Summary */}
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-100 border border-slate-200/80 text-slate-700 rounded-xl text-xs font-semibold">
+                <span>
+                  {isBn 
+                    ? `${toBengaliNumber(displayStudents.length)} / ${toBengaliNumber(filteredStudents.length)} জন` 
+                    : `${displayStudents.length} / ${filteredStudents.length}`}
+                </span>
+              </div>
+
+              {/* Cards / Table View Toggle */}
+              <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('cards')}
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                    viewMode === 'cards'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                  title={isBn ? 'কার্ড ভিউ' : 'Card View'}
+                  aria-label={isBn ? 'কার্ড ভিউ' : 'Card View'}
+                >
+                  <LayoutGrid className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                    viewMode === 'table'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                  title={isBn ? 'টেবিল ভিউ' : 'Table View'}
+                  aria-label={isBn ? 'টেবিল ভিউ' : 'Table View'}
+                >
+                  <List className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* Students Data Table */}
+          {/* Students Data Container (Card View for Mobile / Table View for Desktop) */}
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-            <VirtualizedTable<Student>
-              items={displayStudents}
-              colSpan={10}
-              estimatedRowHeight={54}
-              maxHeight={pageSize === -1 ? 'calc(100vh - 240px)' : 'none'}
-              virtualizationThreshold={20}
-              header={
-                <tr className="border-b border-slate-200 text-slate-700 uppercase font-semibold text-xs tracking-wider">
-                  <th className="px-4 py-3.5 w-10">
-                    <input
-                      type="checkbox"
-                      checked={
-                        displayStudents.length > 0 &&
-                        displayStudents.every(s => selectedStudentIds.has(s.id))
-                      }
-                      onChange={handleToggleSelectAllOnPage}
-                      className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
-                      title={isBn ? BN_DICT['select_all_displayed_students'] : EN_DICT['select_all_displayed_students']}
-                    />
-                  </th>
-                  <th className="px-4 py-3.5">{t('studentId')}</th>
-                  <th className="px-4 py-3.5">{isBn ? BN_DICT['photo'] : EN_DICT['photo']}</th>
-                  <th className="px-4 py-3.5">{t('studentName')}</th>
-                  <th className="px-4 py-3.5">{t('class')}</th>
-                  <th className="px-4 py-3.5 text-center">{t('roll')}</th>
-                  <th className="px-4 py-3.5">{isBn ? BN_DICT['year_session'] : EN_DICT['year_session']}</th>
-                  <th className="px-4 py-3.5">{isBn ? BN_DICT['guardian_mobile_2'] : EN_DICT['guardian_mobile_2']}</th>
-                  <th className="px-4 py-3.5">{isBn ? BN_DICT['address'] : EN_DICT['address']}</th>
-                  <th className="px-4 py-3.5 text-right">{isBn ? BN_DICT['action'] : EN_DICT['action']}</th>
-                </tr>
-              }
-              renderRow={(student) => (
-                <StudentTableRow
-                  key={student.id}
-                  student={student}
-                  isBn={isBn}
-                  isSelected={selectedStudentIds.has(student.id)}
-                  onToggleSelect={handleToggleSelectStudent}
-                  onView={handleView}
-                  onVerification={(st) => setVerificationStudent(st)}
-                  onEdit={handleEdit}
-                  onTransfer={handleTransferSingle}
-                  onDelete={handleOpenSingleDelete}
-                />
-              )}
-              emptyState={
-                <div className="py-12 text-center text-slate-500">
+            {viewMode === 'cards' ? (
+              displayStudents.length === 0 ? (
+                <div className="py-12 px-4 text-center text-slate-500">
                   <Users className="w-10 h-10 mx-auto text-slate-300 mb-3" />
                   <p className="font-semibold text-slate-700 text-base">{t('noData')}</p>
                   <p className="text-xs text-slate-400 mt-1 mb-4">
@@ -845,8 +1044,104 @@ const Students = () => {
                     <span>{isBn ? BN_DICT['new_admission'] : EN_DICT['new_admission']}</span>
                   </Link>
                 </div>
-              }
-            />
+              ) : (
+                <div className="p-3 sm:p-4 space-y-3 bg-slate-50/50 dark:bg-slate-950/30">
+                  <div className="flex items-center justify-between px-1">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={
+                          displayStudents.length > 0 &&
+                          displayStudents.every(s => selectedStudentIds.has(s.id))
+                        }
+                        onChange={handleToggleSelectAllOnPage}
+                        className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
+                      />
+                      <span>{isBn ? 'এই পৃষ্ঠার সবাইকে নির্বাচন করুন' : 'Select all on page'}</span>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                    {displayStudents.map((student) => (
+                      <StudentMobileCard
+                        key={student.id}
+                        student={student}
+                        isBn={isBn}
+                        isSelected={selectedStudentIds.has(student.id)}
+                        onToggleSelect={handleToggleSelectStudent}
+                        onView={handleView}
+                        onVerification={(st) => setVerificationStudent(st)}
+                        onEdit={handleEdit}
+                        onTransfer={handleTransferSingle}
+                        onDelete={handleOpenSingleDelete}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )
+            ) : (
+              <VirtualizedTable<Student>
+                items={displayStudents}
+                colSpan={10}
+                estimatedRowHeight={54}
+                maxHeight={pageSize === -1 ? 'calc(100dvh - 240px)' : 'none'}
+                virtualizationThreshold={20}
+                header={
+                  <tr className="border-b border-slate-200 text-slate-700 uppercase font-semibold text-xs tracking-wider">
+                    <th className="px-4 py-3.5 w-10">
+                      <input
+                        type="checkbox"
+                        checked={
+                          displayStudents.length > 0 &&
+                          displayStudents.every(s => selectedStudentIds.has(s.id))
+                        }
+                        onChange={handleToggleSelectAllOnPage}
+                        className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300 cursor-pointer"
+                        title={isBn ? BN_DICT['select_all_displayed_students'] : EN_DICT['select_all_displayed_students']}
+                      />
+                    </th>
+                    <th className="px-4 py-3.5">{t('studentId')}</th>
+                    <th className="px-4 py-3.5">{isBn ? BN_DICT['photo'] : EN_DICT['photo']}</th>
+                    <th className="px-4 py-3.5">{t('studentName')}</th>
+                    <th className="px-4 py-3.5">{t('class')}</th>
+                    <th className="px-4 py-3.5 text-center">{t('roll')}</th>
+                    <th className="px-4 py-3.5">{isBn ? BN_DICT['year_session'] : EN_DICT['year_session']}</th>
+                    <th className="px-4 py-3.5">{isBn ? BN_DICT['guardian_mobile_2'] : EN_DICT['guardian_mobile_2']}</th>
+                    <th className="px-4 py-3.5">{isBn ? BN_DICT['address'] : EN_DICT['address']}</th>
+                    <th className="px-4 py-3.5 text-right">{isBn ? BN_DICT['action'] : EN_DICT['action']}</th>
+                  </tr>
+                }
+                renderRow={(student) => (
+                  <StudentTableRow
+                    key={student.id}
+                    student={student}
+                    isBn={isBn}
+                    isSelected={selectedStudentIds.has(student.id)}
+                    onToggleSelect={handleToggleSelectStudent}
+                    onView={handleView}
+                    onVerification={(st) => setVerificationStudent(st)}
+                    onEdit={handleEdit}
+                    onTransfer={handleTransferSingle}
+                    onDelete={handleOpenSingleDelete}
+                  />
+                )}
+                emptyState={
+                  <div className="py-12 text-center text-slate-500">
+                    <Users className="w-10 h-10 mx-auto text-slate-300 mb-3" />
+                    <p className="font-semibold text-slate-700 text-base">{t('noData')}</p>
+                    <p className="text-xs text-slate-400 mt-1 mb-4">
+                      {isBn ? BN_DICT['no_records_found_1'] : EN_DICT['no_records_found_1']}
+                    </p>
+                    <Link
+                      to="/students/admission"
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-medium transition-colors"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>{isBn ? BN_DICT['new_admission'] : EN_DICT['new_admission']}</span>
+                    </Link>
+                  </div>
+                }
+              />
+            )}
 
             {/* Pagination Bar */}
             {pageSize !== -1 && filteredStudents.length > pageSize && (

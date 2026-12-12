@@ -106,13 +106,13 @@ const RequireRole: React.FC<{ children: React.ReactNode; allowedRoles: Role[] }>
 
       if (requiredModuleId && !activeModules.includes(requiredModuleId) && !(requiredModuleId === 'committee' && activeModules.includes('hr'))) {
         return (
-          <div className="flex h-[calc(100vh-64px)] items-center justify-center p-8">
-            <div className="bg-white rounded-xl shadow-sm border border-rose-200 p-8 max-w-md text-center space-y-4">
-              <div className="w-16 h-16 bg-rose-100 text-rose-600 rounded-full flex items-center justify-center mx-auto">
-                <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
+          <div className="flex min-h-[calc(100dvh-9rem)] items-center justify-center p-4 sm:p-8">
+            <div className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-rose-200 dark:border-rose-900/60 p-6 sm:p-8 max-w-md w-full text-center space-y-4">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 rounded-full flex items-center justify-center mx-auto">
+                <svg className="w-7 h-7 sm:w-8 sm:h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
               </div>
-              <h2 className="text-xl font-bold text-slate-900">Access Restricted</h2>
-              <p className="text-sm text-slate-500">You do not have permission to access this module based on your role/designation. Please contact your system administrator.</p>
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">Access Restricted</h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400">You do not have permission to access this module based on your role/designation. Please contact your system administrator.</p>
             </div>
           </div>
         );
@@ -253,8 +253,9 @@ export default function App() {
         position="top-right" 
         gutter={8}
         containerStyle={{
-          top: 24,
-          right: 24,
+          top: 'calc(16px + env(safe-area-inset-top, 0px))',
+          right: 12,
+          left: 12,
           zIndex: 999999,
         }}
         toastOptions={{
@@ -264,7 +265,8 @@ export default function App() {
             fontSize: '13.5px',
             fontWeight: 500,
             borderRadius: '12px',
-            padding: '12px 18px',
+            padding: '12px 16px',
+            maxWidth: 'min(420px, calc(100vw - 24px))',
             boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
             border: '1px solid #e2e8f0',
             color: '#1e293b',

@@ -37,7 +37,6 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { useUpdateStore } from '../store/useUpdateStore';
-import { translations, TranslationKey } from '../locales';
 import { SupportModal } from './SupportModal';
 import { FloatingSupportWidget } from './FloatingSupportWidget';
 import { UniversalUpdateModal } from './UniversalUpdateModal';
@@ -118,8 +117,6 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const appVersion = packageJson.version;
   const isBn = language === 'bn';
 
-  const t = (key: TranslationKey) => translations[language][key];
-
   const handleOpenSupport = (topic: string = 'general') => {
     setSupportTopic(topic);
     setSupportModalOpen(true);
@@ -149,6 +146,16 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   useEffect(() => {
     if (isMobile) setMobileMenuOpen(false);
   }, [location.pathname, isMobile]);
+
+  // Close mobile drawer on Escape key & lock background scroll when open
+  useEffect(() => {
+    if (!isMobile || !mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMobile, mobileMenuOpen]);
 
   // Global Ctrl+K / Cmd+K shortcut for Command Palette
   useEffect(() => {
@@ -431,30 +438,71 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
   const isSidebarExpanded = isMobile ? mobileMenuOpen : !sidebarCollapsed;
 
+  // RBAC-aware top 4 mobile bottom navigation slots (+ 5th Menu button)
+  const mobileBottomNavItems = useMemo(() => {
+    const priorityIds = [
+      'dashboard',
+      'students',
+      'examination',
+      'academic',
+      'finance',
+      'hr',
+      'reports',
+      'testimonial'
+    ];
+    const picked: NavMenuItem[] = [];
+    for (const id of priorityIds) {
+      const found = allowedMenuItems.find((m) => m.id === id);
+      if (found) {
+        picked.push(found);
+        if (picked.length === 4) break;
+      }
+    }
+    if (picked.length < 4) {
+      for (const item of allowedMenuItems) {
+        if (!picked.some((p) => p.id === item.id)) {
+          picked.push(item);
+          if (picked.length === 4) break;
+        }
+      }
+    }
+    return picked;
+  }, [allowedMenuItems]);
+
+  const mobileCurrentTitle = useMemo(() => {
+    if (subRouteBreadcrumb) return subRouteBreadcrumb;
+    if (activeMenuItem && activeMenuItem.path !== '/') {
+      return isBn ? activeMenuItem.titleBn : activeMenuItem.titleEn;
+    }
+    return language === 'bn' && institution.nameBn ? institution.nameBn : institution.name;
+  }, [subRouteBreadcrumb, activeMenuItem, isBn, language, institution.nameBn, institution.name]);
+
   const ThemeIcon =
     currentTheme === 'dark' ? Moon : currentTheme === 'system' ? Monitor : Sun;
 
   return (
-    <div className="flex h-screen bg-[var(--surface-canvas)] font-sans text-slate-800 dark:text-slate-100 overflow-hidden relative">
+    <div className="flex h-dvh bg-[var(--surface-canvas)] font-sans text-slate-800 dark:text-slate-100 overflow-hidden relative">
       {/* Mobile Backdrop */}
       {isMobile && mobileMenuOpen && (
         <div
-          className="fixed inset-0 bg-slate-950/55 backdrop-blur-[1px] z-40 lg:hidden transition-opacity"
+          className="fixed inset-0 bg-slate-950/60 backdrop-blur-[1px] z-40 lg:hidden transition-opacity"
           onClick={() => setMobileMenuOpen(false)}
+          aria-hidden="true"
         />
       )}
 
-      {/* Kestrel-Inspired Precision Sidebar */}
+      {/* Kestrel-Inspired Precision Sidebar / Mobile Navigation Drawer */}
       <aside
+        aria-label={isBn ? 'নেভিগেশন সাইডবার' : 'Navigation Sidebar'}
         className={`
           fixed lg:static inset-y-0 left-0 z-50
           bg-[#0c1220] text-slate-100 flex flex-col border-r border-slate-800/90
-          transition-[width,transform] duration-200 ease-out print:hidden select-none
+          transition-[width,transform] duration-200 ease-out print:hidden select-none pt-safe pb-safe
           ${
             isMobile
               ? mobileMenuOpen
-                ? 'translate-x-0 w-68'
-                : '-translate-x-full w-68'
+                ? 'translate-x-0 w-[min(18rem,85vw)] shadow-2xl'
+                : '-translate-x-full w-[min(18rem,85vw)] pointer-events-none'
               : sidebarCollapsed
               ? 'translate-x-0 w-[68px]'
               : 'translate-x-0 w-[244px]'
@@ -488,10 +536,10 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-              aria-label="Close sidebar"
+              className="w-9 h-9 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+              aria-label={isBn ? 'মেনু বন্ধ করুন' : 'Close sidebar'}
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
           )}
         </div>
@@ -499,7 +547,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         {/* Grouped Navigation Rail */}
         <nav
           aria-label={isBn ? 'মূল মেনু' : 'Primary Navigation'}
-          className="flex-1 overflow-y-auto no-scrollbar py-3 px-2.5 space-y-4"
+          className="flex-1 overflow-y-auto no-scrollbar overscroll-y-contain py-3 px-2.5 space-y-4"
         >
           {groupedNav.map((section, sIdx) => (
             <div key={section.id} className="space-y-1">
@@ -529,7 +577,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                         aria-current={isActive ? 'page' : undefined}
                         className={`relative flex items-center ${
                           isSidebarExpanded ? 'px-2.5 gap-2.5' : 'justify-center px-0'
-                        } py-2 rounded-lg text-[13px] font-medium transition-colors duration-150 ${
+                        } py-2.5 lg:py-2 min-h-[42px] lg:min-h-0 rounded-lg text-[13px] font-medium transition-colors duration-150 ${
                           isActive
                             ? 'text-white font-semibold'
                             : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
@@ -564,8 +612,41 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
           ))}
         </nav>
 
-        {/* Compact Sidebar Footer */}
-        <div className="p-2.5 border-t border-slate-800/80 bg-slate-950/40 shrink-0">
+        {/* Compact Sidebar Footer (Includes User Profile + Density Control on Mobile) */}
+        <div className="p-2.5 border-t border-slate-800/80 bg-slate-950/40 shrink-0 space-y-2">
+          {isMobile && currentUser && (
+            <div className="flex items-center justify-between gap-2 px-2 py-2 rounded-lg bg-slate-900/90 border border-slate-800">
+              <div className="flex items-center gap-2 min-w-0">
+                <UserCircle className="w-6 h-6 text-teal-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-white truncate">{currentUser.name}</p>
+                  {activeRole && (
+                    <p className="text-[10px] uppercase tracking-wider font-bold text-slate-400 truncate">
+                      {activeRole.replace('_', ' ')}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  updateUiPreferences({
+                    density: currentDensity === 'compact' ? 'comfortable' : 'compact'
+                  })
+                }
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                title={isBn ? 'ডেনসিটি পরিবর্তন' : 'Toggle density'}
+                aria-label="Toggle interface density"
+              >
+                {currentDensity === 'compact' ? (
+                  <Rows4 className="w-4 h-4 text-teal-400" />
+                ) : (
+                  <Rows3 className="w-4 h-4" />
+                )}
+              </button>
+            </div>
+          )}
+
           {isSidebarExpanded ? (
             <div className="flex items-center justify-between gap-2 px-1">
               <div className="min-w-0">
@@ -600,244 +681,275 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
       {/* Main Application Frame */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Minimal, Contextual Desktop Top Bar */}
-        <header className="h-14 bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 flex items-center justify-between gap-3 px-3 sm:px-5 z-20 shrink-0 print:hidden">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() =>
-                isMobile
-                  ? setMobileMenuOpen((v) => !v)
-                  : updateUiPreferences({ sidebarCollapsed: !sidebarCollapsed })
-              }
-              className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors shrink-0 cursor-pointer"
-              aria-label="Toggle navigation"
-              title={isBn ? 'সাইডবার টগল' : 'Toggle sidebar'}
-            >
-              {isMobile ? (
-                <Menu className="w-5 h-5" />
-              ) : sidebarCollapsed ? (
-                <PanelLeftOpen className="w-4 h-4" />
-              ) : (
-                <PanelLeftClose className="w-4 h-4" />
-              )}
-            </button>
-
-            {/* Contextual Breadcrumb Trail */}
-            <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 min-w-0 text-xs">
-              <Link
-                to="/"
-                className="font-bold text-slate-900 dark:text-slate-100 truncate max-w-[140px] sm:max-w-[230px] hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
-                title={
-                  language === 'bn' && institution.nameBn ? institution.nameBn : institution.name
+        {/* Minimal, Contextual Top Bar (Mobile-Aware + Safe Area) */}
+        <header className="pt-safe bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 z-20 shrink-0 print:hidden">
+          <div className="h-14 flex items-center justify-between gap-1.5 sm:gap-3 px-2.5 sm:px-5">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() =>
+                  isMobile
+                    ? setMobileMenuOpen((v) => !v)
+                    : updateUiPreferences({ sidebarCollapsed: !sidebarCollapsed })
                 }
+                className="w-9 h-9 sm:w-8 sm:h-8 flex items-center justify-center rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors shrink-0 cursor-pointer"
+                aria-label="Toggle navigation"
+                title={isBn ? 'সাইডবার টগল' : 'Toggle sidebar'}
               >
-                {language === 'bn' && institution.nameBn ? institution.nameBn : institution.name}
-              </Link>
-
-              {activeMenuItem && activeMenuItem.path !== '/' && (
-                <>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0 hidden sm:block" />
-                  <Link
-                    to={activeMenuItem.path}
-                    className={`hidden sm:inline-flex items-center gap-1 font-semibold truncate max-w-[150px] ${
-                      subRouteBreadcrumb
-                        ? 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                        : 'text-indigo-700 dark:text-indigo-400'
-                    }`}
-                  >
-                    <span>{isBn ? activeMenuItem.titleBn : activeMenuItem.titleEn}</span>
-                  </Link>
-                </>
-              )}
-
-              {subRouteBreadcrumb && (
-                <>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0 hidden md:block" />
-                  <span className="hidden md:inline font-semibold text-indigo-700 dark:text-indigo-400 truncate max-w-[150px]">
-                    {subRouteBreadcrumb}
-                  </span>
-                </>
-              )}
-            </nav>
-          </div>
-
-          {/* Right Functional Controls Strip */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Quick Search / Command Palette Trigger */}
-            <button
-              type="button"
-              onClick={() => setCommandOpen(true)}
-              className="hidden md:inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-500 dark:text-slate-400 transition-colors cursor-pointer"
-              title={isBn ? 'দ্রুত মডিউল বা শিক্ষার্থী খুঁজুন (Ctrl+K)' : 'Quick Search (Ctrl+K)'}
-            >
-              <Search className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden xl:inline">{isBn ? 'দ্রুত খুঁজুন...' : 'Quick jump...'}</span>
-              <kbd className="text-[10px] font-mono px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500">
-                Ctrl+K
-              </kbd>
-            </button>
-
-            <SyncIndicator />
-
-            {/* Update Pill */}
-            {hasUpdate && latestRelease && (
-              <button
-                type="button"
-                onClick={openUpdateModal}
-                className="bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold py-1 px-2.5 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
-                title={
-                  isBn
-                    ? `নতুন আপডেট v${latestRelease.version} পাওয়া গেছে`
-                    : `New update v${latestRelease.version} available`
-                }
-              >
-                <Sparkles className="w-3 h-3" />
-                <span className="hidden sm:inline">v{latestRelease.version}</span>
-              </button>
-            )}
-
-            {/* Density Toggle (Comfortable / Compact) */}
-            <button
-              type="button"
-              onClick={() =>
-                updateUiPreferences({
-                  density: currentDensity === 'compact' ? 'comfortable' : 'compact'
-                })
-              }
-              className={`hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
-                currentDensity === 'compact'
-                  ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
-                  : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:text-slate-900'
-              }`}
-              title={
-                currentDensity === 'compact'
-                  ? isBn
-                    ? 'কম্প্যাক্ট ডেনসিটি সক্রিয় (কম্ফোর্টেবল করতে ক্লিক করুন)'
-                    : 'Compact density active (click for Comfortable)'
-                  : isBn
-                  ? 'কম্ফোর্টেবল ডেনসিটি (কম্প্যাক্ট করতে ক্লিক করুন)'
-                  : 'Comfortable density (click for Compact)'
-              }
-              aria-label="Toggle interface density"
-            >
-              {currentDensity === 'compact' ? (
-                <Rows4 className="w-4 h-4" />
-              ) : (
-                <Rows3 className="w-4 h-4" />
-              )}
-            </button>
-
-            {/* Theme Switcher Popover (Light / Dark / System) */}
-            <div className="relative" ref={themeMenuRef}>
-              <button
-                type="button"
-                onClick={() => setThemeMenuOpen((o) => !o)}
-                className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
-                title={isBn ? 'থিম পরিবর্তন (লাইট / ডার্ক / সিস্টেম)' : 'Switch Theme (Light / Dark / System)'}
-                aria-label="Switch theme"
-                aria-expanded={themeMenuOpen}
-              >
-                <ThemeIcon className="w-4 h-4" />
+                {isMobile ? (
+                  <Menu className="w-5 h-5" />
+                ) : sidebarCollapsed ? (
+                  <PanelLeftOpen className="w-4 h-4" />
+                ) : (
+                  <PanelLeftClose className="w-4 h-4" />
+                )}
               </button>
 
-              {themeMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-38 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 shadow-lg p-1 z-50">
-                  {(
-                    [
-                      { id: 'light', bn: 'লাইট থিম', en: 'Light', icon: Sun },
-                      { id: 'dark', bn: 'ডার্ক থিম', en: 'Dark', icon: Moon },
-                      { id: 'system', bn: 'সিস্টেম', en: 'System', icon: Monitor }
-                    ] as const
-                  ).map((opt) => {
-                    const Icon = opt.icon;
-                    const active = currentTheme === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          updateUiPreferences({ theme: opt.id });
-                          setThemeMenuOpen(false);
-                        }}
-                        className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
-                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5 shrink-0" />
-                        <span>{isBn ? opt.bn : opt.en}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Language Segmented Control */}
-            <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200/80 dark:border-slate-700">
-              <button
-                type="button"
-                onClick={() => setLanguage('bn')}
-                className={`px-2 py-1 text-[11px] rounded-md font-semibold transition-all cursor-pointer ${
-                  language === 'bn'
-                    ? 'bg-white dark:bg-slate-900 shadow-2xs text-slate-900 dark:text-slate-100'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                বাংলা
-              </button>
-              <button
-                type="button"
-                onClick={() => setLanguage('en')}
-                className={`px-2 py-1 text-[11px] rounded-md font-semibold transition-all cursor-pointer ${
-                  language === 'en'
-                    ? 'bg-white dark:bg-slate-900 shadow-2xs text-slate-900 dark:text-slate-100'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                EN
-              </button>
-            </div>
-
-            {/* Compact User Pill */}
-            {currentUser && (
-              <div className="hidden lg:flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200">
-                <UserCircle className="w-4 h-4 text-slate-400 shrink-0" />
-                <span className="font-semibold truncate max-w-[100px]">{currentUser.name}</span>
-                {activeRole && (
-                  <span className="text-[9px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
-                    {activeRole.replace('_', ' ')}
-                  </span>
+              {/* Mobile Current Screen Context (< sm) */}
+              <div className="sm:hidden min-w-0 flex-1">
+                <Link
+                  to={activeMenuItem?.path || '/'}
+                  className="block font-bold text-[13px] text-slate-900 dark:text-slate-100 truncate leading-tight"
+                  title={mobileCurrentTitle}
+                >
+                  {mobileCurrentTitle}
+                </Link>
+                {activeMenuItem && activeMenuItem.path !== '/' && (
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate leading-tight">
+                    {language === 'bn' && institution.nameBn ? institution.nameBn : institution.name}
+                  </p>
                 )}
               </div>
-            )}
 
-            {/* Logout */}
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await logout();
-                } catch (e: unknown) {
-                  const errMsg = e instanceof Error ? e.message : '';
-                  toast.error(errMsg || (isBn ? 'লগআউট করতে সমস্যা হয়েছে' : 'Logout failed'));
+              {/* Tablet & Desktop Contextual Breadcrumb Trail (sm+) */}
+              <nav aria-label="Breadcrumb" className="hidden sm:flex items-center gap-1.5 min-w-0 text-xs">
+                <Link
+                  to="/"
+                  className="font-bold text-slate-900 dark:text-slate-100 truncate max-w-[160px] md:max-w-[230px] hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+                  title={
+                    language === 'bn' && institution.nameBn ? institution.nameBn : institution.name
+                  }
+                >
+                  {language === 'bn' && institution.nameBn ? institution.nameBn : institution.name}
+                </Link>
+
+                {activeMenuItem && activeMenuItem.path !== '/' && (
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0" />
+                    <Link
+                      to={activeMenuItem.path}
+                      className={`inline-flex items-center gap-1 font-semibold truncate max-w-[150px] ${
+                        subRouteBreadcrumb
+                          ? 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                          : 'text-indigo-700 dark:text-indigo-400'
+                      }`}
+                    >
+                      <span>{isBn ? activeMenuItem.titleBn : activeMenuItem.titleEn}</span>
+                    </Link>
+                  </>
+                )}
+
+                {subRouteBreadcrumb && (
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 shrink-0 hidden md:block" />
+                    <span className="hidden md:inline font-semibold text-indigo-700 dark:text-indigo-400 truncate max-w-[160px]">
+                      {subRouteBreadcrumb}
+                    </span>
+                  </>
+                )}
+              </nav>
+            </div>
+
+            {/* Right Functional Controls Strip */}
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+              {/* Mobile Quick Search / Command Palette Trigger */}
+              <button
+                type="button"
+                onClick={() => setCommandOpen(true)}
+                className="md:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                title={isBn ? 'দ্রুত মডিউল বা শিক্ষার্থী খুঁজুন' : 'Quick Search'}
+                aria-label={isBn ? 'দ্রুত খুঁজুন' : 'Quick Search'}
+              >
+                <Search className="w-4 h-4" />
+              </button>
+
+              {/* Desktop Quick Search / Command Palette Trigger */}
+              <button
+                type="button"
+                onClick={() => setCommandOpen(true)}
+                className="hidden md:inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs text-slate-500 dark:text-slate-400 transition-colors cursor-pointer"
+                title={isBn ? 'দ্রুত মডিউল বা শিক্ষার্থী খুঁজুন (Ctrl+K)' : 'Quick Search (Ctrl+K)'}
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">{isBn ? 'দ্রুত খুঁজুন...' : 'Quick jump...'}</span>
+                <kbd className="text-[10px] font-mono px-1 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500">
+                  Ctrl+K
+                </kbd>
+              </button>
+
+              <div className="hidden min-[380px]:block">
+                <SyncIndicator />
+              </div>
+
+              {/* Update Pill */}
+              {hasUpdate && latestRelease && (
+                <button
+                  type="button"
+                  onClick={openUpdateModal}
+                  className="bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold h-9 sm:h-8 px-2 sm:px-2.5 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
+                  title={
+                    isBn
+                      ? `নতুন আপডেট v${latestRelease.version} পাওয়া গেছে`
+                      : `New update v${latestRelease.version} available`
+                  }
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">v{latestRelease.version}</span>
+                </button>
+              )}
+
+              {/* Density Toggle (Comfortable / Compact) */}
+              <button
+                type="button"
+                onClick={() =>
+                  updateUiPreferences({
+                    density: currentDensity === 'compact' ? 'comfortable' : 'compact'
+                  })
                 }
-              }}
-              className="flex items-center justify-center w-8 h-8 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors border border-slate-200/80 dark:border-slate-700 cursor-pointer"
-              title={isBn ? 'লগআউট' : 'Logout'}
-              aria-label={isBn ? 'লগআউট' : 'Logout'}
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+                className={`hidden sm:inline-flex items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer ${
+                  currentDensity === 'compact'
+                    ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300 hover:text-slate-900'
+                }`}
+                title={
+                  currentDensity === 'compact'
+                    ? isBn
+                      ? 'কম্প্যাক্ট ডেনসিটি সক্রিয় (কম্ফোর্টেবল করতে ক্লিক করুন)'
+                      : 'Compact density active (click for Comfortable)'
+                    : isBn
+                    ? 'কম্ফোর্টেবল ডেনসিটি (কম্প্যাক্ট করতে ক্লিক করুন)'
+                    : 'Comfortable density (click for Compact)'
+                }
+                aria-label="Toggle interface density"
+              >
+                {currentDensity === 'compact' ? (
+                  <Rows4 className="w-4 h-4" />
+                ) : (
+                  <Rows3 className="w-4 h-4" />
+                )}
+              </button>
+
+              {/* Theme Switcher Popover (Light / Dark / System) */}
+              <div className="relative" ref={themeMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setThemeMenuOpen((o) => !o)}
+                  className="inline-flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  title={isBn ? 'থিম পরিবর্তন (লাইট / ডার্ক / সিস্টেম)' : 'Switch Theme (Light / Dark / System)'}
+                  aria-label="Switch theme"
+                  aria-expanded={themeMenuOpen}
+                >
+                  <ThemeIcon className="w-4 h-4" />
+                </button>
+
+                {themeMenuOpen && (
+                  <div className="absolute right-0 mt-1.5 w-38 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 shadow-lg p-1 z-50">
+                    {(
+                      [
+                        { id: 'light', bn: 'লাইট থিম', en: 'Light', icon: Sun },
+                        { id: 'dark', bn: 'ডার্ক থিম', en: 'Dark', icon: Moon },
+                        { id: 'system', bn: 'সিস্টেম', en: 'System', icon: Monitor }
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      const active = currentTheme === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            updateUiPreferences({ theme: opt.id });
+                            setThemeMenuOpen(false);
+                          }}
+                          className={`w-full px-2.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300'
+                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{isBn ? opt.bn : opt.en}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Language Segmented Control */}
+              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200/80 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setLanguage('bn')}
+                  className={`px-1.5 sm:px-2 py-1.5 sm:py-1 text-[11px] rounded-md font-semibold transition-all cursor-pointer ${
+                    language === 'bn'
+                      ? 'bg-white dark:bg-slate-900 shadow-2xs text-slate-900 dark:text-slate-100'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  বাংলা
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLanguage('en')}
+                  className={`px-1.5 sm:px-2 py-1.5 sm:py-1 text-[11px] rounded-md font-semibold transition-all cursor-pointer ${
+                    language === 'en'
+                      ? 'bg-white dark:bg-slate-900 shadow-2xs text-slate-900 dark:text-slate-100'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  EN
+                </button>
+              </div>
+
+              {/* Compact User Pill */}
+              {currentUser && (
+                <div className="hidden lg:flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200">
+                  <UserCircle className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span className="font-semibold truncate max-w-[100px]">{currentUser.name}</span>
+                  {activeRole && (
+                    <span className="text-[9px] uppercase tracking-wider font-bold px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                      {activeRole.replace('_', ' ')}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Logout */}
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await logout();
+                  } catch (e: unknown) {
+                    const errMsg = e instanceof Error ? e.message : '';
+                    toast.error(errMsg || (isBn ? 'লগআউট করতে সমস্যা হয়েছে' : 'Logout failed'));
+                  }
+                }}
+                className="flex items-center justify-center w-9 h-9 sm:w-8 sm:h-8 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-rose-50 dark:hover:bg-rose-950/60 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 transition-colors border border-slate-200/80 dark:border-slate-700 cursor-pointer"
+                title={isBn ? 'লগআউট' : 'Logout'}
+                aria-label={isBn ? 'লগআউট' : 'Logout'}
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </header>
 
         {/* Non-Intrusive Update Notification Strip */}
         {hasUpdate && latestRelease && !bannerDismissed && (
-          <div className="bg-slate-900 text-white px-4 py-1.5 flex items-center justify-between gap-3 text-xs shrink-0 border-b border-slate-800 print:hidden">
-            <div className="flex items-center gap-2 overflow-hidden">
+          <div className="bg-slate-900 text-white px-3 sm:px-4 py-1.5 flex items-center justify-between gap-2 sm:gap-3 text-xs shrink-0 border-b border-slate-800 print:hidden">
+            <div className="flex items-center gap-2 overflow-hidden min-w-0">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
               <BellRing className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <p className="truncate text-slate-200">
@@ -848,7 +960,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
               </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <button
                 type="button"
                 onClick={openUpdateModal}
@@ -862,6 +974,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                 onClick={dismissBanner}
                 className="text-slate-400 hover:text-white p-1 transition-colors cursor-pointer"
                 title={isBn ? BN_DICT['dismiss'] : EN_DICT['dismiss']}
+                aria-label={isBn ? BN_DICT['dismiss'] : EN_DICT['dismiss']}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -870,8 +983,8 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         )}
 
         {/* Maximum-Workspace Page Canvas */}
-        <main className="flex-1 overflow-x-hidden overflow-y-auto no-scrollbar scroll-smooth px-4 py-4 sm:px-6 sm:py-5 lg:px-7 lg:py-5 pb-24 lg:pb-6">
-          <div className="max-w-[1440px] mx-auto w-full">
+        <main className="flex-1 overflow-x-hidden overflow-y-auto no-scrollbar overscroll-y-contain scroll-smooth px-3 py-3 sm:px-5 sm:py-5 lg:px-7 lg:py-5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] lg:pb-6">
+          <div className="max-w-[1440px] mx-auto w-full min-w-0">
             <PageTransition routeKey={topRouteKey}>{children}</PageTransition>
           </div>
         </main>
@@ -893,62 +1006,55 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         />
         <FloatingSupportWidget onOpenSupportModal={handleOpenSupport} />
 
-        {/* Responsive Mobile Bottom Bar */}
+        {/* RBAC-Aware Responsive Mobile Bottom Navigation Bar */}
         {isMobile && (
-          <nav className="fixed bottom-0 left-0 right-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-t border-slate-200/90 dark:border-slate-800 flex justify-around items-center h-15 pb-safe z-40 lg:hidden print:hidden">
-            <Link
-              to="/"
-              className={`flex flex-col items-center justify-center w-full h-full space-y-0.5 ${
-                location.pathname === '/'
-                  ? 'text-indigo-600 dark:text-indigo-400'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <LayoutDashboard className="w-5 h-5" />
-              <span className="text-[10px] font-semibold">{t('dashboard')}</span>
-            </Link>
-            <Link
-              to="/students"
-              className={`flex flex-col items-center justify-center w-full h-full space-y-0.5 ${
-                location.pathname.startsWith('/students')
-                  ? 'text-indigo-600 dark:text-indigo-400'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <Users className="w-5 h-5" />
-              <span className="text-[10px] font-semibold">{t('students')}</span>
-            </Link>
-            <Link
-              to="/exam"
-              className={`flex flex-col items-center justify-center w-full h-full space-y-0.5 ${
-                location.pathname.startsWith('/exam')
-                  ? 'text-indigo-600 dark:text-indigo-400'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <FileCheck className="w-5 h-5" />
-              <span className="text-[10px] font-semibold">
-                {isBn ? 'পরীক্ষা' : 'Exam'}
-              </span>
-            </Link>
-            <Link
-              to="/academic"
-              className={`flex flex-col items-center justify-center w-full h-full space-y-0.5 ${
-                location.pathname.startsWith('/academic')
-                  ? 'text-indigo-600 dark:text-indigo-400'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <BookOpen className="w-5 h-5" />
-              <span className="text-[10px] font-semibold">{t('academic')}</span>
-            </Link>
+          <nav
+            aria-label={isBn ? 'দ্রুত মোবাইল মেনু' : 'Mobile Bottom Navigation'}
+            className="fixed bottom-0 left-0 right-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-sm border-t border-slate-200/90 dark:border-slate-800 flex justify-around items-stretch pb-safe z-40 lg:hidden print:hidden shadow-[0_-4px_16px_rgba(15,23,42,0.06)]"
+          >
+            {mobileBottomNavItems.map((item) => {
+              const Icon = item.icon;
+              const isActive =
+                item.path === '/'
+                  ? location.pathname === '/'
+                  : location.pathname === item.path ||
+                    location.pathname.startsWith(`${item.path}/`);
+              return (
+                <Link
+                  key={item.id}
+                  to={item.path}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative flex flex-col items-center justify-center flex-1 min-w-0 h-14 px-1 gap-0.5 transition-colors active:scale-95 ${
+                    isActive
+                      ? 'text-indigo-600 dark:text-indigo-400'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {isActive && (
+                    <span
+                      className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-[2.5px] rounded-b-full bg-indigo-600 dark:bg-indigo-400"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <Icon className="w-5 h-5 shrink-0" />
+                  <span className="text-[10px] font-semibold truncate max-w-full leading-tight">
+                    {isBn ? item.titleBn : item.titleEn}
+                  </span>
+                </Link>
+              );
+            })}
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="flex flex-col items-center justify-center w-full h-full space-y-0.5 text-slate-500 dark:text-slate-400 cursor-pointer"
+              aria-expanded={mobileMenuOpen}
+              className={`relative flex flex-col items-center justify-center flex-1 min-w-0 h-14 px-1 gap-0.5 transition-colors active:scale-95 cursor-pointer ${
+                mobileMenuOpen
+                  ? 'text-indigo-600 dark:text-indigo-400'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
             >
-              <Menu className="w-5 h-5" />
-              <span className="text-[10px] font-semibold">
+              <Menu className="w-5 h-5 shrink-0" />
+              <span className="text-[10px] font-semibold truncate max-w-full leading-tight">
                 {isBn ? BN_DICT['menu'] : EN_DICT['menu']}
               </span>
             </button>

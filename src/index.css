@@ -185,8 +185,10 @@ samp {
 
 html, body {
   -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
   overflow-x: hidden;
   min-height: 100%;
+  min-height: 100dvh;
   background-color: var(--surface-canvas);
   color: hsl(var(--foreground));
 }
@@ -197,7 +199,45 @@ input, select, textarea, button {
 
 #root {
   min-height: 100%;
+  min-height: 100dvh;
   overflow-x: hidden;
+}
+
+/* Safe-area utilities for notched phones & gesture indicator bars */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/* Smooth momentum horizontal scroll for tabs & data tables without triggering page back-swipe */
+.scroll-touch {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+/* Prevent long native <select> option labels from blowing out narrow mobile containers */
+select:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *) {
+  max-width: 100%;
+}
+
+/* Prevent iOS Safari involuntary viewport zoom when focusing inputs on coarse-pointer mobile screens
+   while preserving exact paper/PDF sheets and dense numeric table cells */
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *):not(table input),
+    select:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *):not(table select),
+    textarea:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *) {
+      font-size: 16px;
+    }
+  }
 }
 
 /* Accessible keyboard focus indicators */

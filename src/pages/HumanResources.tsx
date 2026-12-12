@@ -65,7 +65,9 @@ const HumanResources: React.FC = () => {
       setActiveTab(t);
     }
   }, [location.search]);
-  const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
+  const [viewMode, setViewMode] = useState<'table' | 'cards'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'table'
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'teaching' | 'non_teaching' | 'mpo' | 'non_mpo' | 'incomplete'>('all');
   const [selectedDepartment, setSelectedDepartment] = useState<string>('all');

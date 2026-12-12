@@ -357,7 +357,7 @@ export const ClubScoutsWorkspace: React.FC<ClubScoutsWorkspaceProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <select
                 aria-label="শ্রেণি নির্বাচন"
                 value={selectedClassId}
@@ -398,7 +398,7 @@ export const ClubScoutsWorkspace: React.FC<ClubScoutsWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 items-center pt-1 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center pt-1 text-xs">
               <select
                 aria-label="পদবি নির্বাচন"
                 value={selectedDesignation}

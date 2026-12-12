@@ -373,54 +373,54 @@ export const StandaloneJerseyWorkspace: React.FC<StandaloneJerseyWorkspaceProps>
       </div>
 
       {/* 4 Summary Metric Cards */}
-      <div className="px-4 py-2 bg-slate-100/70 border-b border-slate-200 grid grid-cols-4 gap-3 shrink-0">
-        <div className="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between">
-          <div>
-            <div className="text-[11px] font-semibold text-slate-500">মোট জার্সি রেকর্ড</div>
+      <div className="px-3 sm:px-4 py-2 bg-slate-100/70 border-b border-slate-200 grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3 shrink-0">
+        <div className="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-slate-500 truncate">মোট জার্সি রেকর্ড</div>
             <div className="text-base font-bold text-slate-900 mt-0.5">{toBengaliNumber(metrics.total)} টি</div>
           </div>
-          <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center">
+          <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
             <Shirt className="w-4 h-4" />
           </div>
         </div>
 
-        <div className="bg-white rounded-xl p-2.5 border border-amber-200 shadow-2xs flex items-center justify-between">
-          <div>
-            <div className="text-[11px] font-semibold text-amber-700">মাঠে রয়েছে (বিতরণকৃত)</div>
+        <div className="bg-white rounded-xl p-2.5 border border-amber-200 shadow-2xs flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-amber-700 truncate">মাঠে রয়েছে (বিতরণকৃত)</div>
             <div className="text-base font-bold text-amber-900 mt-0.5">{toBengaliNumber(metrics.distributed)} টি</div>
           </div>
-          <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
+          <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
             <Users className="w-4 h-4" />
           </div>
         </div>
 
-        <div className="bg-white rounded-xl p-2.5 border border-emerald-200 shadow-2xs flex items-center justify-between">
-          <div>
-            <div className="text-[11px] font-semibold text-emerald-700">ফেরত এসেছে (মজুত)</div>
+        <div className="bg-white rounded-xl p-2.5 border border-emerald-200 shadow-2xs flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-emerald-700 truncate">ফেরত এসেছে (মজুত)</div>
             <div className="text-base font-bold text-emerald-900 mt-0.5">{toBengaliNumber(metrics.returned)} টি</div>
           </div>
-          <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
+          <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
             <RotateCcw className="w-4 h-4" />
           </div>
         </div>
 
-        <div className="bg-white rounded-xl p-2.5 border border-blue-200 shadow-2xs flex items-center justify-between">
-          <div>
-            <div className="text-[11px] font-semibold text-blue-700">প্রস্তুতিধীন / অপেক্ষমাণ</div>
+        <div className="bg-white rounded-xl p-2.5 border border-blue-200 shadow-2xs flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-blue-700 truncate">প্রস্তুতিধীন / অপেক্ষমাণ</div>
             <div className="text-base font-bold text-blue-900 mt-0.5">{toBengaliNumber(metrics.pending)} টি</div>
           </div>
-          <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center">
+          <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
             <Package className="w-4 h-4" />
           </div>
         </div>
       </div>
 
       {/* Main Workspace Body: Left Issue Form + Right Active Table */}
-      <div className="flex-1 grid grid-cols-12 gap-3 min-h-0 overflow-hidden p-3">
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-0 lg:overflow-hidden p-2.5 sm:p-3">
         {/* LEFT PANEL: Quick Issue Form (খেলোয়াড়কে জার্সি বরাদ্দ) */}
         <form
           onSubmit={handleIssueJersey}
-          className="col-span-4 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs"
+          className="lg:col-span-4 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs"
         >
           <div className="p-3 border-b border-slate-100 shrink-0">
             <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
@@ -583,7 +583,7 @@ export const StandaloneJerseyWorkspace: React.FC<StandaloneJerseyWorkspaceProps>
         </form>
 
         {/* RIGHT PANEL: Jersey Tracking Table & Return Action */}
-        <div className="col-span-8 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs overflow-hidden">
+        <div className="lg:col-span-8 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs overflow-hidden">
           {/* Filters & Bulk Action Header */}
           <div className="p-2.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0 bg-slate-50/50">
             <div className="flex items-center gap-2">

@@ -470,7 +470,7 @@ export const BiddalokSignInCard: React.FC<BiddalokSignInCardProps> = ({
   const formattedVersion = isBn ? toBengaliNumber(appVersion) : appVersion;
 
   return (
-    <div className="min-h-screen w-full flex items-center justify-center bg-gradient-to-br from-slate-50 via-indigo-50/70 to-teal-50/50 p-4 sm:p-6 font-sans">
+    <div className="min-h-dvh w-full flex items-center justify-center bg-gradient-to-br from-slate-50 via-indigo-50/70 to-teal-50/50 p-3 sm:p-6 pt-safe pb-safe font-sans">
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}

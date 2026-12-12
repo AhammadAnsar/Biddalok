@@ -1225,7 +1225,7 @@ export const TestimonialWorkspace: React.FC<TestimonialWorkspaceProps> = ({ onBa
                   {/* Live Certificate Preview Canvas (Shrink-to-Fit, Auto Scaling, No Overflow) */}
                   <div 
                     ref={previewContainerRef}
-                    className="w-full flex justify-center items-start overflow-hidden bg-slate-200/50 p-4 rounded-2xl border border-slate-200 min-h-[500px]"
+                    className="w-full flex justify-center items-start overflow-hidden bg-slate-200/50 p-2 sm:p-4 rounded-2xl border border-slate-200 min-h-[260px] sm:min-h-[500px]"
                   >
                     <div 
                       className="transform origin-top transition-transform duration-150"

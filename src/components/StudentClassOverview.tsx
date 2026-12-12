@@ -25,9 +25,11 @@ export const StudentClassOverview: React.FC<StudentClassOverviewProps> = ({ isDa
   const isBn = language === 'bn';
   const t = translations[language];
 
-  // Default to expanded
+  // Default to expanded; auto-select cards view on narrow mobile screens for readability
   const [isExpanded, setIsExpanded] = useState(true);
-  const [viewMode, setViewMode] = useState<'table' | 'cards'>('table');
+  const [viewMode, setViewMode] = useState<'table' | 'cards'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'table'
+  );
 
   // Extract available years from students and configuration
   const availableYears = useMemo(() => {

@@ -1420,10 +1420,10 @@ export const CompetitionResultWorkspace: React.FC<CompetitionResultWorkspaceProp
 
       {/* 2. Registration View */}
       {subView === 'REGISTRATION' && (
-        <div className="flex-1 grid grid-cols-12 gap-3 p-3 min-h-0 overflow-hidden">
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 p-2.5 sm:p-3 min-h-0 lg:overflow-hidden">
           {/* Left Panel: Student/Team Selection & Registration */}
-          <div className="col-span-5 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs">
-            <div className="p-3 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
+          <div className="lg:col-span-5 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs">
+            <div className="p-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div>
                 <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                   <UserPlus className="w-4 h-4 text-emerald-600" />
@@ -1465,7 +1465,7 @@ export const CompetitionResultWorkspace: React.FC<CompetitionResultWorkspaceProp
             {/* Team Details Inputs when in TEAM mode */}
             {regMode === 'TEAM' && (
               <div className="p-3 bg-emerald-50/50 border-b border-emerald-100 space-y-2 shrink-0">
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
                       দলের নাম (বাংলায়) *
@@ -1516,7 +1516,7 @@ export const CompetitionResultWorkspace: React.FC<CompetitionResultWorkspaceProp
             )}
 
             {/* Class, Section & Search Filters */}
-            <div className="p-2.5 border-b border-slate-100 grid grid-cols-3 gap-2 shrink-0 bg-slate-50/50">
+            <div className="p-2.5 border-b border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-2 shrink-0 bg-slate-50/50">
               <select
                 value={filterClassId}
                 onChange={(e) => {
@@ -1647,7 +1647,7 @@ export const CompetitionResultWorkspace: React.FC<CompetitionResultWorkspaceProp
           </div>
 
           {/* Right Panel: Registered Participants & Generated Chest Numbers */}
-          <div className="col-span-7 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs">
+          <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs">
             <div className="p-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div>
                 <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">

@@ -143,6 +143,10 @@ export const PieDonutChart: React.FC<PieDonutChartProps> = ({
               fill={computedArcs[0].color}
               onMouseEnter={() => interactive && setHoveredId(computedArcs[0].id)}
               onMouseLeave={() => interactive && setHoveredId(null)}
+              onClick={() =>
+                interactive &&
+                setHoveredId((prev) => (prev === computedArcs[0].id ? null : computedArcs[0].id))
+              }
             >
               <title>
                 {`${computedArcs[0].label}: ${
@@ -174,6 +178,9 @@ export const PieDonutChart: React.FC<PieDonutChartProps> = ({
                 opacity={hoveredId && !isHovered ? 0.65 : 1}
                 onMouseEnter={() => interactive && setHoveredId(arc.id)}
                 onMouseLeave={() => interactive && setHoveredId(null)}
+                onClick={() =>
+                  interactive && setHoveredId((prev) => (prev === arc.id ? null : arc.id))
+                }
               >
                 <title>
                   {`${arc.label}: ${
@@ -279,11 +286,12 @@ export const VerticalBarChart: React.FC<VerticalBarChartProps> = ({
   }
 
   const hoveredItem = hoveredId ? data.find((d) => d.id === hoveredId) : null;
+  const minChartWidth = data.length > 6 ? data.length * 46 : undefined;
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between gap-2 text-[11px] min-h-[18px]">
-        <div className="flex items-center gap-3 text-slate-500 dark:text-slate-400 font-medium">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] min-h-[18px]">
+        <div className="flex flex-wrap items-center gap-3 text-slate-500 dark:text-slate-400 font-medium">
           {primaryLabel && (
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-xs bg-indigo-600 dark:bg-indigo-400 inline-block" />
@@ -306,80 +314,85 @@ export const VerticalBarChart: React.FC<VerticalBarChartProps> = ({
         )}
       </div>
 
-      <div
-        className="relative flex items-end gap-1.5 sm:gap-2.5 pt-5 pb-1 border-b border-slate-200 dark:border-slate-700/80"
-        style={{ height }}
-      >
-        {/* Subtle horizontal reference gridlines */}
-        <div className="pointer-events-none absolute inset-x-0 top-5 bottom-1 flex flex-col justify-between">
-          <div className="border-t border-dashed border-slate-100 dark:border-slate-800/80" />
-          <div className="border-t border-dashed border-slate-100 dark:border-slate-800/80" />
-          <div className="border-t border-dashed border-slate-100 dark:border-slate-800/80" />
-        </div>
-
-        {data.map((item) => {
-          const primaryPct = Math.max(item.value > 0 ? 4 : 0, (item.value / maxVal) * 100);
-          const secondaryPct =
-            typeof item.secondaryValue === 'number'
-              ? Math.max(item.secondaryValue > 0 ? 4 : 0, (item.secondaryValue / maxVal) * 100)
-              : 0;
-          const isActive = hoveredId === item.id;
-
-          return (
-            <div
-              key={item.id}
-              onMouseEnter={() => setHoveredId(item.id)}
-              onMouseLeave={() => setHoveredId(null)}
-              className="relative flex-1 min-w-0 h-full flex flex-col justify-end items-center group"
-            >
-              <div className="w-full flex-1 flex items-end justify-center gap-1 px-0.5">
-                <div className="relative flex-1 max-w-[26px] h-full flex items-end">
-                  <div
-                    className="w-full rounded-t-md transition-all duration-200"
-                    style={{
-                      height: `${primaryPct}%`,
-                      backgroundColor: item.color || '#4f46e5',
-                      opacity: hoveredId && !isActive ? 0.5 : 1
-                    }}
-                    title={`${item.label}: ${item.value}`}
-                  />
-                  {item.value > 0 && (
-                    <span className="absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                      {isBn ? toBengaliNumber(item.value) : item.value}
-                    </span>
-                  )}
-                </div>
-
-                {hasSecondary && typeof item.secondaryValue === 'number' && (
-                  <div className="relative flex-1 max-w-[20px] h-full flex items-end">
-                    <div
-                      className="w-full rounded-t-md transition-all duration-200"
-                      style={{
-                        height: `${secondaryPct}%`,
-                        backgroundColor: item.secondaryColor || '#14b8a6',
-                        opacity: hoveredId && !isActive ? 0.5 : 0.9
-                      }}
-                      title={`${item.label} (${secondaryLabel || ''}): ${item.secondaryValue}`}
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* X-Axis Labels */}
-      <div className="flex items-center gap-1.5 sm:gap-2.5">
-        {data.map((item) => (
+      <div className="overflow-x-auto no-scrollbar scroll-touch -mx-1 px-1">
+        <div style={minChartWidth ? { minWidth: `${minChartWidth}px` } : undefined}>
           <div
-            key={`${item.id}_lbl`}
-            className="flex-1 min-w-0 text-center text-[10px] font-semibold text-slate-600 dark:text-slate-400 truncate"
-            title={item.hint || item.label}
+            className="relative flex items-end gap-1.5 sm:gap-2.5 pt-5 pb-1 border-b border-slate-200 dark:border-slate-700/80"
+            style={{ height }}
           >
-            {item.label}
+            {/* Subtle horizontal reference gridlines */}
+            <div className="pointer-events-none absolute inset-x-0 top-5 bottom-1 flex flex-col justify-between">
+              <div className="border-t border-dashed border-slate-100 dark:border-slate-800/80" />
+              <div className="border-t border-dashed border-slate-100 dark:border-slate-800/80" />
+              <div className="border-t border-dashed border-slate-100 dark:border-slate-800/80" />
+            </div>
+
+            {data.map((item) => {
+              const primaryPct = Math.max(item.value > 0 ? 4 : 0, (item.value / maxVal) * 100);
+              const secondaryPct =
+                typeof item.secondaryValue === 'number'
+                  ? Math.max(item.secondaryValue > 0 ? 4 : 0, (item.secondaryValue / maxVal) * 100)
+                  : 0;
+              const isActive = hoveredId === item.id;
+
+              return (
+                <div
+                  key={item.id}
+                  onMouseEnter={() => setHoveredId(item.id)}
+                  onMouseLeave={() => setHoveredId(null)}
+                  onClick={() => setHoveredId((prev) => (prev === item.id ? null : item.id))}
+                  className="relative flex-1 min-w-0 h-full flex flex-col justify-end items-center group cursor-pointer"
+                >
+                  <div className="w-full flex-1 flex items-end justify-center gap-1 px-0.5">
+                    <div className="relative flex-1 max-w-[26px] h-full flex items-end">
+                      <div
+                        className="w-full rounded-t-md transition-all duration-200"
+                        style={{
+                          height: `${primaryPct}%`,
+                          backgroundColor: item.color || '#4f46e5',
+                          opacity: hoveredId && !isActive ? 0.5 : 1
+                        }}
+                        title={`${item.label}: ${item.value}`}
+                      />
+                      {item.value > 0 && (
+                        <span className="absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] font-mono font-bold text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap">
+                          {isBn ? toBengaliNumber(item.value) : item.value}
+                        </span>
+                      )}
+                    </div>
+
+                    {hasSecondary && typeof item.secondaryValue === 'number' && (
+                      <div className="relative flex-1 max-w-[20px] h-full flex items-end">
+                        <div
+                          className="w-full rounded-t-md transition-all duration-200"
+                          style={{
+                            height: `${secondaryPct}%`,
+                            backgroundColor: item.secondaryColor || '#14b8a6',
+                            opacity: hoveredId && !isActive ? 0.5 : 0.9
+                          }}
+                          title={`${item.label} (${secondaryLabel || ''}): ${item.secondaryValue}`}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
-        ))}
+
+          {/* X-Axis Labels */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 mt-1.5">
+            {data.map((item) => (
+              <div
+                key={`${item.id}_lbl`}
+                className="flex-1 min-w-0 text-center text-[10px] font-semibold text-slate-600 dark:text-slate-400 truncate"
+                title={item.hint || item.label}
+              >
+                {item.label}
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );

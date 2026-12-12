@@ -75,17 +75,17 @@ const Curriculum = () => {
       )}
 
       {/* Minimal Navigation Tabs */}
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+      <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto no-scrollbar scroll-touch">
         <button
           id="tab-class-subjects"
           onClick={() => setActiveTab('class-subjects')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors ${
+          className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             activeTab === 'class-subjects' 
               ? 'bg-teal-600 text-white' 
               : 'text-slate-600 hover:bg-slate-100 bg-white border border-slate-200'
           }`}
         >
-          <BookOpen className="w-4 h-4" />
+          <BookOpen className="w-4 h-4 shrink-0" />
           <span>{isBn ? BN_DICT['class_wise_subjects_marks'] : EN_DICT['class_wise_subjects_marks']}</span>
           <span className={`text-[11px] px-1.5 py-0.2 rounded-full font-mono ${
             activeTab === 'class-subjects' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
@@ -97,13 +97,13 @@ const Curriculum = () => {
         <button
           id="tab-master-subjects"
           onClick={() => setActiveTab('master-subjects')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors ${
+          className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             activeTab === 'master-subjects' 
               ? 'bg-teal-600 text-white' 
               : 'text-slate-600 hover:bg-slate-100 bg-white border border-slate-200'
           }`}
         >
-          <Tag className="w-4 h-4" />
+          <Tag className="w-4 h-4 shrink-0" />
           <span>{isBn ? BN_DICT['master_subjects_directory'] : EN_DICT['master_subjects_directory']}</span>
           <span className={`text-[11px] px-1.5 py-0.2 rounded-full font-mono ${
             activeTab === 'master-subjects' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
@@ -115,13 +115,13 @@ const Curriculum = () => {
         <button
           id="tab-frameworks"
           onClick={() => setActiveTab('frameworks')}
-          className={`flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors ${
+          className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             activeTab === 'frameworks' 
               ? 'bg-teal-600 text-white' 
               : 'text-slate-600 hover:bg-slate-100 bg-white border border-slate-200'
           }`}
         >
-          <Settings2 className="w-4 h-4" />
+          <Settings2 className="w-4 h-4 shrink-0" />
           <span>{isBn ? BN_DICT['curriculum_frameworks'] : EN_DICT['curriculum_frameworks']}</span>
           <span className={`text-[11px] px-1.5 py-0.2 rounded-full font-mono ${
             activeTab === 'frameworks' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'

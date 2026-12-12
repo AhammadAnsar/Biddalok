@@ -114,24 +114,24 @@ const Activities: React.FC = () => {
   }, [refreshWorkspaceData]);
 
   return (
-    <div className="h-[calc(100vh-56px)] flex flex-col bg-slate-100 overflow-hidden select-none">
+    <div className="min-h-0 lg:h-[calc(100dvh-5.5rem)] flex flex-col bg-slate-100 rounded-xl border border-slate-200/80 lg:overflow-hidden select-none">
       {/* Top Workspace Header & Category Navigation Bar */}
-      <header className="bg-white border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-3 shrink-0 shadow-2xs">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs">
-            <Trophy className="w-5 h-5" />
+      <header className="bg-white border-b border-slate-200 px-3 sm:px-4 py-2.5 sm:py-2 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 shrink-0 shadow-2xs rounded-t-xl">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs shrink-0">
+            <Trophy className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-bold text-slate-900">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <h1 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
                 সহ-পাঠক্রমিক ও ক্রীড়া ব্যবস্থাপনা (CCAM)
               </h1>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
                 <Sparkles className="w-3 h-3" />
                 <span>ক্যাটাগরি-ভিত্তিক সরলীকরণ</span>
               </span>
             </div>
-            <p className="text-[11px] text-slate-500">
+            <p className="text-[11px] text-slate-500 truncate">
               ক্রীড়া • সাংস্কৃতিক কার্যক্রম • ক্লাব ও স্কাউট • সমাবেশ • স্বতন্ত্র জার্সি ব্যবস্থাপনা
             </p>
           </div>
@@ -140,7 +140,7 @@ const Activities: React.FC = () => {
         {/* Workspace Switcher Tabs (5 Focused Categories) */}
         <nav
           aria-label="CCAM Primary Categories"
-          className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200"
+          className="w-full lg:w-auto max-w-full flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200 overflow-x-auto no-scrollbar scroll-touch"
         >
           {WORKSPACE_TABS.map((tab) => {
             const Icon = tab.icon;
@@ -150,7 +150,7 @@ const Activities: React.FC = () => {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveWorkspace(tab.id)}
-                className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                className={`flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'bg-slate-900 text-white shadow-xs'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
@@ -158,7 +158,7 @@ const Activities: React.FC = () => {
                 title={tab.subtitleBn}
               >
                 <Icon
-                  className={`w-3.5 h-3.5 ${
+                  className={`w-3.5 h-3.5 shrink-0 ${
                     isActive ? 'text-emerald-400' : 'text-slate-500'
                   }`}
                 />
@@ -169,9 +169,9 @@ const Activities: React.FC = () => {
         </nav>
 
         {/* Active Academic Session Selector */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
-            <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+            <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
             <span className="text-[11px] font-semibold text-slate-600">শিক্ষাবর্ষ:</span>
             <select
               value={selectedSessionId}
@@ -192,8 +192,8 @@ const Activities: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Fixed-Viewport Workspace Body */}
-      <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
+      {/* Main Workspace Body */}
+      <div className="flex-1 flex flex-col min-h-0 lg:overflow-hidden">
         {!initialized ? (
           <div className="flex-1 flex items-center justify-center text-xs font-medium text-slate-500">
             সহ-পাঠক্রমিক কার্যক্রম মডিউল প্রস্তুত হচ্ছে...
@@ -287,7 +287,7 @@ const Activities: React.FC = () => {
             </div>
           </>
         )}
-      </main>
+      </div>
     </div>
   );
 };

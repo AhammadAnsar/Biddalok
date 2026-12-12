@@ -120,15 +120,19 @@ export const MyAssignmentsTab: React.FC = () => {
           </div>
         </div>
         
-        <div className="grid grid-cols-7 gap-2 sm:gap-4 mb-2">
-          {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => (
-            <div key={d} className="text-center text-xs font-bold text-slate-500 uppercase tracking-wider py-2">
-              {isBn ? ['রবি', 'সোম', 'মঙ্গল', 'বুধ', 'বৃহঃ', 'শুক্র', 'শনি'][i] : d}
+        <div className="overflow-x-auto no-scrollbar scroll-touch -mx-2 px-2">
+          <div className="min-w-[300px]">
+            <div className="grid grid-cols-7 gap-1 sm:gap-4 mb-2">
+              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d, i) => (
+                <div key={d} className="text-center text-[11px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider py-1.5 sm:py-2">
+                  {isBn ? ['রবি', 'সোম', 'মঙ্গল', 'বুধ', 'বৃহঃ', 'শুক্র', 'শনি'][i] : d}
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-        <div className="grid grid-cols-7 gap-2 sm:gap-4">
-          {days}
+            <div className="grid grid-cols-7 gap-1 sm:gap-4">
+              {days}
+            </div>
+          </div>
         </div>
       </div>
     );

@@ -76,7 +76,7 @@ export const MigrationHub: React.FC = () => {
 
         {dryRunData && !executionResult && (
           <div className="space-y-4">
-            <div className="grid grid-cols-3 gap-4 mb-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 mb-4">
               <div className="p-4 bg-blue-50 border border-blue-100 rounded">
                 <p className="text-sm text-blue-600 font-semibold">{isBn ? BN_DICT['total_legacy_records'] : EN_DICT['total_legacy_records']}</p>
                 <p className="text-2xl font-bold">{dryRunData.total}</p>

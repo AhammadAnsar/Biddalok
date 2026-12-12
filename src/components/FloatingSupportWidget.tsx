@@ -31,11 +31,11 @@ export const FloatingSupportWidget: React.FC<FloatingSupportWidgetProps> = ({
   return (
     <aside 
       aria-label={isBn ? BN_DICT['support_contact'] : EN_DICT['support_contact']}
-      className="fixed bottom-20 sm:bottom-6 right-3 sm:right-6 z-40 flex flex-col items-end print:hidden select-none"
+      className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 right-3 sm:right-5 z-40 flex flex-col items-end print:hidden select-none"
     >
       {/* Expanded Quick Actionable Support Popover */}
       {isExpanded && (
-        <div className="mb-2 bg-white rounded-2xl shadow-xl border border-slate-200 w-64 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="mb-2 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700 w-[min(16.5rem,calc(100vw-1.5rem))] max-h-[calc(100dvh-9.5rem)] overflow-y-auto no-scrollbar animate-in fade-in zoom-in-95 duration-150">
           {/* Header */}
           <div className="bg-slate-900 text-white px-3.5 py-2.5 flex items-center justify-between">
             <div className="flex items-center gap-2">

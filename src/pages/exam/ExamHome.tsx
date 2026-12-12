@@ -148,7 +148,7 @@ export const ExamHome: React.FC = () => {
   const [selectedExamId, setSelectedExamId] = useState<string>(defaultExamId);
 
   return (
-    <div className="h-[calc(100dvh-9rem)] lg:h-[calc(100dvh-7rem)] flex flex-col gap-2 overflow-hidden print:h-auto print:overflow-visible print:block">
+    <div className="min-h-0 lg:h-[calc(100dvh-7rem)] flex flex-col gap-2 lg:overflow-hidden print:h-auto print:overflow-visible print:block">
       {/* Compact Command Header */}
       <div className="shrink-0 bg-white px-3 py-2 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2 print:hidden">
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
@@ -164,7 +164,7 @@ export const ExamHome: React.FC = () => {
           <div className="h-4 w-px bg-slate-200 hidden sm:block" />
 
           {/* Session & Active Exam Context */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 max-w-full">
             <div className="flex items-center bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 gap-1.5">
               <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <select
@@ -185,13 +185,13 @@ export const ExamHome: React.FC = () => {
             </div>
 
             {activeSubModule === 'internal' && (
-              <div className="flex items-center bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 gap-1.5">
+              <div className="flex items-center bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 gap-1.5 min-w-0 max-w-full">
                 <BookOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                 <select
                   value={selectedExamId}
                   onChange={(e) => setSelectedExamId(e.target.value)}
                   aria-label={isBn ? 'পরীক্ষা' : 'Examination'}
-                  className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none cursor-pointer max-w-[170px] sm:max-w-[230px] truncate"
+                  className="bg-transparent text-xs font-semibold text-slate-900 focus:outline-none cursor-pointer max-w-[155px] sm:max-w-[230px] truncate"
                 >
                   {(examTerms || []).map((term) => (
                     <option key={term.id} value={term.id}>
@@ -205,7 +205,7 @@ export const ExamHome: React.FC = () => {
         </div>
 
         {/* 3 Top Sub-Modules Switcher */}
-        <div className="bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg flex items-center gap-0.5 border border-slate-200 dark:border-slate-700 overflow-x-auto max-w-full">
+        <div className="bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg flex items-center gap-0.5 border border-slate-200 dark:border-slate-700 overflow-x-auto no-scrollbar scroll-touch max-w-full">
           {SUB_MODULES.map((sub) => {
             const Icon = sub.icon;
             const isActive = activeSubModule === sub.id;
@@ -214,7 +214,7 @@ export const ExamHome: React.FC = () => {
                 key={sub.id}
                 type="button"
                 onClick={() => handleSubModuleChange(sub.id)}
-                className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`relative flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isActive
                     ? 'text-slate-900 dark:text-slate-100'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -235,12 +235,12 @@ export const ExamHome: React.FC = () => {
       </div>
 
       {/* Main Workspace Area + Right-Side Compact Navigation Panel (for Internal Exam) */}
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 overflow-hidden print:h-auto print:overflow-visible print:block">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-2 lg:overflow-hidden print:h-auto print:overflow-visible print:block">
         {/* Mobile/Tablet Compact Navigation Strip (Hidden on lg+) */}
         {activeSubModule === 'internal' && (
           <nav
             aria-label={isBn ? 'অভ্যন্তরীণ পরীক্ষা নেভিগেশন' : 'Internal Exam Navigation'}
-            className="lg:hidden shrink-0 grid grid-cols-5 gap-1 bg-white p-1 rounded-xl border border-slate-200 print:hidden"
+            className="lg:hidden shrink-0 flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 overflow-x-auto no-scrollbar scroll-touch print:hidden"
           >
             {INTERNAL_TABS.map((tab) => {
               const Icon = tab.icon;
@@ -250,14 +250,14 @@ export const ExamHome: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => handleInternalTabChange(tab.id)}
-                  className={`flex flex-col sm:flex-row items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 flex-1 min-w-fit cursor-pointer ${
                     isActive
-                      ? 'bg-indigo-600 text-white'
+                      ? 'bg-indigo-600 text-white shadow-2xs'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate max-w-full">{isBn ? tab.labelBn : tab.labelEn}</span>
+                  <span>{isBn ? tab.labelBn : tab.labelEn}</span>
                 </button>
               );
             })}
@@ -265,12 +265,12 @@ export const ExamHome: React.FC = () => {
         )}
 
         {/* Active Workspace Content Panel */}
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden print:h-auto print:overflow-visible print:block">
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col lg:overflow-hidden print:h-auto print:overflow-visible print:block">
           {/* Internal Examination Submodule Panels */}
           <div
             className={
               activeSubModule === 'internal'
-                ? 'flex-1 min-h-0 flex flex-col overflow-hidden print:h-auto print:overflow-visible print:block'
+                ? 'flex-1 min-h-0 flex flex-col lg:overflow-hidden print:h-auto print:overflow-visible print:block'
                 : 'hidden'
             }
           >
@@ -278,7 +278,7 @@ export const ExamHome: React.FC = () => {
               <div
                 className={
                   activeInternalTab === 'overview'
-                    ? 'flex-1 min-h-0 flex flex-col overflow-hidden print:h-auto print:overflow-visible print:block'
+                    ? 'flex-1 min-h-0 flex flex-col lg:overflow-hidden print:h-auto print:overflow-visible print:block'
                     : 'hidden'
                 }
               >
@@ -295,7 +295,7 @@ export const ExamHome: React.FC = () => {
               <div
                 className={
                   activeInternalTab === 'settings'
-                    ? 'flex-1 min-h-0 flex flex-col overflow-hidden print:h-auto print:overflow-visible print:block'
+                    ? 'flex-1 min-h-0 flex flex-col lg:overflow-hidden print:h-auto print:overflow-visible print:block'
                     : 'hidden'
                 }
               >
@@ -307,7 +307,7 @@ export const ExamHome: React.FC = () => {
               <div
                 className={
                   activeInternalTab === 'activities'
-                    ? 'flex-1 min-h-0 flex flex-col overflow-hidden print:h-auto print:overflow-visible print:block'
+                    ? 'flex-1 min-h-0 flex flex-col lg:overflow-hidden print:h-auto print:overflow-visible print:block'
                     : 'hidden'
                 }
               >
@@ -322,7 +322,7 @@ export const ExamHome: React.FC = () => {
               <div
                 className={
                   activeInternalTab === 'processing'
-                    ? 'flex-1 min-h-0 flex flex-col overflow-hidden print:h-auto print:overflow-visible print:block'
+                    ? 'flex-1 min-h-0 flex flex-col lg:overflow-hidden print:h-auto print:overflow-visible print:block'
                     : 'hidden'
                 }
               >
@@ -337,7 +337,7 @@ export const ExamHome: React.FC = () => {
               <div
                 className={
                   activeInternalTab === 'reports'
-                    ? 'flex-1 min-h-0 flex flex-col overflow-hidden print:h-auto print:overflow-visible print:block'
+                    ? 'flex-1 min-h-0 flex flex-col lg:overflow-hidden print:h-auto print:overflow-visible print:block'
                     : 'hidden'
                 }
               >
@@ -354,7 +354,7 @@ export const ExamHome: React.FC = () => {
             <div
               className={
                 activeSubModule === 'public'
-                  ? 'flex-1 min-h-0 flex flex-col overflow-hidden print:h-auto print:overflow-visible print:block'
+                  ? 'flex-1 min-h-0 flex flex-col lg:overflow-hidden print:h-auto print:overflow-visible print:block'
                   : 'hidden'
               }
             >
@@ -367,7 +367,7 @@ export const ExamHome: React.FC = () => {
             <div
               className={
                 activeSubModule === 'other'
-                  ? 'flex-1 min-h-0 flex flex-col overflow-hidden print:h-auto print:overflow-visible print:block'
+                  ? 'flex-1 min-h-0 flex flex-col lg:overflow-hidden print:h-auto print:overflow-visible print:block'
                   : 'hidden'
               }
             >

@@ -23,30 +23,30 @@ const Finance: React.FC = () => {
             : 'Fee collection, daily income-expense ledger, vouchers and financial reports.'
         }
         actions={
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/70">
+          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/70 overflow-x-auto no-scrollbar scroll-touch max-w-full">
             <button
               type="button"
               onClick={() => setActiveTab('ledger')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'ledger'
                   ? 'bg-white text-indigo-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <FileText className="w-3.5 h-3.5" />
+              <FileText className="w-3.5 h-3.5 shrink-0" />
               <span>{isBn ? 'লেনদেন ও ভাউচার লেজার' : 'Transactions Ledger'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('modules')}
-              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'modules'
                   ? 'bg-white text-indigo-700 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <LayoutGrid className="w-3.5 h-3.5" />
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
               <span>{isBn ? `সাব-মডিউল (${financeModules.length})` : `Sub-Modules (${financeModules.length})`}</span>
             </button>
           </div>

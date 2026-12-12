@@ -373,12 +373,12 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  {/* Top Controls: Version Selector & Curriculum Bar */}
  <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
  {/* Left: Version Switcher & Curriculum Select */}
- <div className="flex flex-wrap items-center gap-3">
+ <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0 max-w-full">
  {/* Version Switcher */}
- <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/70">
+ <div className="inline-flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/70 max-w-full">
  <button
  onClick={() => setAcademicVersion('bangla')}
- className={`px-3 py-1 text-xs font-bold rounded-lg transition-all ${
+ className={`px-2.5 sm:px-3 py-1 text-xs font-bold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
  academicVersion === 'bangla'
  ? 'bg-teal-700 text-white shadow-xs'
  : 'text-slate-600 hover:text-slate-900'
@@ -388,7 +388,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  </button>
  <button
  onClick={() => setAcademicVersion('english')}
- className={`px-3 py-1 text-xs font-bold rounded-lg transition-all ${
+ className={`px-2.5 sm:px-3 py-1 text-xs font-bold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
  academicVersion === 'english'
  ? 'bg-teal-700 text-white shadow-xs'
  : 'text-slate-600 hover:text-slate-900'
@@ -401,14 +401,14 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <div className="h-5 w-px bg-slate-200 hidden sm:block" />
 
  {/* Curriculum dropdown */}
- <div className="flex items-center gap-2">
- <span className="text-xs font-semibold text-slate-500 whitespace-nowrap">
+ <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial max-w-full">
+ <span className="text-xs font-semibold text-slate-500 whitespace-nowrap shrink-0">
  {isBanglaView ? 'কারিকুলাম:' : 'Curriculum:'}
  </span>
  <select
  value={activeCurriculumId}
  onChange={(e) => setActiveCurriculumId(e.target.value)}
- className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
+ className="min-w-0 w-full sm:w-auto max-w-full px-2.5 sm:px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 truncate"
  >
  {(curriculums || []).map(c => (
  <option key={c.id} value={c.id}>
@@ -420,10 +420,10 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  </div>
 
  {/* Right: Quick actions */}
- <div className="flex items-center gap-2">
+ <div className="flex flex-wrap items-center gap-2 shrink-0">
  <button
  onClick={() => setIsCloneModalOpen(true)}
- className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl transition-colors"
+ className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl transition-colors cursor-pointer"
  >
  <Copy className="w-3.5 h-3.5 text-slate-500" />
  <span>{isBanglaView ? 'শ্রেণি থেকে কপি' : 'Clone Class'}</span>
@@ -432,7 +432,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <button
  id="btn-sync-to-exam"
  onClick={handleSyncToExam}
- className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl transition-colors"
+ className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
  >
  <RefreshCw className="w-3.5 h-3.5" />
  <span>{isBanglaView ? 'পরীক্ষায় সিঙ্ক' : 'Sync Exam'}</span>
@@ -821,7 +821,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  {isBanglaView ? 'নম্বর বণ্টন ও পাস মার্ক' : 'Marks Breakdown & Pass Marks'}
  </span>
 
- <div className="grid grid-cols-4 gap-2 text-xs">
+ <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
  <div>
  <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'পূর্ণমান' : 'Full Marks'}</label>
  <input

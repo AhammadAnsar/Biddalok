@@ -327,7 +327,7 @@ export const MasterDataSettings: React.FC = () => {
  <div className="space-y-6">
  {/* Top Hero Banner */}
  <div className="bg-gradient-to-r from-indigo-900 via-indigo-800 to-slate-900 rounded-2xl p-6 text-white shadow-xl relative overflow-hidden">
- <div className="absolute right-0 top-0 translate-x-10 -translate-y-10 w-96 h-96 bg-white/5 rounded-full blur-3xl pointer-events-none" />
+ <div className="absolute right-0 top-0 w-44 h-44 sm:w-96 sm:h-96 sm:translate-x-10 sm:-translate-y-10 bg-white/5 rounded-full blur-2xl sm:blur-3xl pointer-events-none" />
  <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
  <div className="space-y-1.5">
  <div className="inline-flex items-center gap-2 bg-indigo-500/30 px-3 py-1 rounded-full text-xs font-semibold text-indigo-200 border border-indigo-400/30">

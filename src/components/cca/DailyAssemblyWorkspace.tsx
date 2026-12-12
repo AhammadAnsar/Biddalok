@@ -229,11 +229,11 @@ export const DailyAssemblyWorkspace: React.FC<DailyAssemblyWorkspaceProps> = ({
         </div>
       )}
 
-      <div className="flex-1 grid grid-cols-12 gap-3 min-h-0 overflow-hidden">
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-0 lg:overflow-hidden">
         {/* Left Panel: Rapid Daily Assembly Entry & Correction Form */}
         <form
           onSubmit={handleSaveAssemblyLog}
-          className="col-span-5 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs"
+          className="lg:col-span-5 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs"
         >
           <div className="p-3 border-b border-slate-100 flex items-center justify-between shrink-0">
             <div>
@@ -415,7 +415,7 @@ export const DailyAssemblyWorkspace: React.FC<DailyAssemblyWorkspaceProps> = ({
         </form>
 
         {/* Right Panel: Daily Assembly Register Table & Headmaster Verification */}
-        <div className="col-span-7 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs">
+        <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 flex flex-col min-h-0 shadow-2xs">
           <div className="p-3 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
             <div>
               <h3 className="text-xs font-bold text-slate-800 flex items-center gap-1.5">

@@ -388,11 +388,11 @@ const InstitutionSettings = () => {
                   </label>
                   <div className="flex flex-col sm:flex-row sm:items-center gap-6">
                     {formData.headmasterSignature ? (
-                      <div className="relative p-2 bg-white border border-slate-200 rounded-lg shadow-sm w-fit">
+                      <div className="relative p-2 bg-white border border-slate-200 rounded-lg shadow-sm w-full max-w-[300px] sm:w-fit">
                         <img 
                           src={formData.headmasterSignature} 
                           alt="Signature" 
-                          className="h-20 w-[300px] object-contain border border-dashed border-slate-300 rounded"
+                          className="h-20 w-full sm:w-[300px] max-w-full object-contain border border-dashed border-slate-300 rounded"
                         />
                         <button
                           type="button"

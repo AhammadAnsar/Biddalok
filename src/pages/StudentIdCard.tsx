@@ -323,13 +323,13 @@ export const StudentIdCard: React.FC = () => {
       {/* ======================================================== */}
       {/* 2. MAIN WORKSPACE                                        */}
       {/* ======================================================== */}
-      <main className="flex-1 overflow-y-auto no-scrollbar flex flex-col">
+      <div className="flex-1 overflow-y-auto no-scrollbar flex flex-col">
         {/* VIEW 1: LIVE CARD PREVIEW & STUDIO */}
         {activeTab === 'preview' && (
-          <div className="flex-1 max-w-7xl w-full mx-auto p-4 flex flex-col md:flex-row gap-4 items-stretch">
+          <div className="flex-1 max-w-7xl w-full mx-auto p-2.5 sm:p-4 flex flex-col md:flex-row gap-4 items-stretch">
             
             {/* LEFT COLUMN: EITHER SETTINGS PANEL OR STUDENT DIRECTORY */}
-            <div className="w-full md:w-96 shrink-0 flex flex-col min-h-[580px]">
+            <div className="w-full md:w-96 shrink-0 flex flex-col md:min-h-[580px]">
               {isSettingsOpen ? (
                 <StudentIdCardSettingsPanel 
                   isBn={isBn} 
@@ -370,11 +370,11 @@ export const StudentIdCard: React.FC = () => {
                     </div>
 
                     {/* Inline Filter Selects */}
-                    <div className="grid grid-cols-3 gap-1.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
                       <select
                         value={selectedClass}
                         onChange={(e) => setSelectedClass(e.target.value)}
-                        className="px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-medium text-slate-700 focus:ring-1 focus:ring-emerald-500"
+                        className="px-2 py-1.5 sm:py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-medium text-slate-700 focus:ring-1 focus:ring-emerald-500"
                       >
                         <option value="all">{isBn ? BN_DICT['all_classes'] : EN_DICT['all_classes']}</option>
                         {academicClasses.map((c) => (
@@ -385,7 +385,7 @@ export const StudentIdCard: React.FC = () => {
                       <select
                         value={selectedSection}
                         onChange={(e) => setSelectedSection(e.target.value)}
-                        className="px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-medium text-slate-700 focus:ring-1 focus:ring-emerald-500"
+                        className="px-2 py-1.5 sm:py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-medium text-slate-700 focus:ring-1 focus:ring-emerald-500"
                       >
                         <option value="all">{isBn ? BN_DICT['all_sections'] : EN_DICT['all_sections']}</option>
                         {academicSections.map((s) => (
@@ -396,7 +396,7 @@ export const StudentIdCard: React.FC = () => {
                       <select
                         value={selectedSession}
                         onChange={(e) => setSelectedSession(e.target.value)}
-                        className="px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-medium text-slate-700 focus:ring-1 focus:ring-emerald-500"
+                        className="px-2 py-1.5 sm:py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-medium text-slate-700 focus:ring-1 focus:ring-emerald-500"
                       >
                         <option value="all">{isBn ? BN_DICT['all_sessions'] : EN_DICT['all_sessions']}</option>
                         {academicSessions.map((y) => (
@@ -864,7 +864,7 @@ export const StudentIdCard: React.FC = () => {
             </div>
           ))}
         </div>
-      </main>
+      </div>
 
       {/* ======================================================== */}
       {/* 4. PDF GENERATION PROGRESS MODAL                         */}

@@ -579,8 +579,8 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  if (!isOpen) return null;
 
  return (
- <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-900/60 overflow-hidden">
- <div className="bg-white rounded-2xl shadow-2xl w-full max-w-[98vw] h-[95vh] flex flex-col border border-slate-200 overflow-hidden">
+ <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/60 overflow-hidden">
+ <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl w-full sm:max-w-[98vw] h-[96dvh] sm:h-[94dvh] flex flex-col border border-b-0 sm:border-b border-slate-200 overflow-hidden">
  {/* Header */}
  <div className="flex items-center justify-between px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 bg-white shrink-0">
  <div className="flex items-center gap-3">

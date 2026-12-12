@@ -970,7 +970,7 @@ export const AttestationManager: React.FC<AttestationManagerProps> = () => {
  <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
  
  {/* Left Column: Student Filter & List */}
- <div className="bg-white rounded-2xl shadow-xs border border-slate-200 flex flex-col h-[calc(100vh-230px)] min-h-[600px] overflow-hidden">
+ <div className="bg-white rounded-2xl shadow-xs border border-slate-200 flex flex-col max-h-[440px] lg:max-h-none lg:h-[calc(100dvh-230px)] lg:min-h-[600px] overflow-hidden">
  
  {/* List Header */}
  <div className="p-4 border-b border-slate-100 bg-slate-50/80 space-y-3">

@@ -150,22 +150,22 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  const publicExams = (student as any).publicExams || [];
 
  return (
- <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/50 overflow-hidden">
- <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl xl:max-w-6xl h-[90vh] max-h-[860px] flex flex-col border border-slate-200 overflow-hidden">
- <div className="flex items-center justify-between p-4 sm:p-6 border-b border-slate-100 shrink-0 bg-slate-50/80">
- <div className="flex items-center gap-3 sm:gap-4">
- <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-full bg-slate-100 flex items-center justify-center border border-slate-200 overflow-hidden shrink-0">
+ <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-5 bg-slate-900/55 overflow-hidden">
+ <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-5xl xl:max-w-6xl h-[94dvh] sm:h-[90dvh] sm:max-h-[860px] flex flex-col border border-b-0 sm:border-b border-slate-200 overflow-hidden">
+ <div className="flex items-start sm:items-center justify-between gap-2 p-3.5 sm:p-6 border-b border-slate-100 shrink-0 bg-slate-50/80">
+ <div className="flex items-center gap-2.5 sm:gap-4 min-w-0 flex-1">
+ <div className="w-11 h-11 sm:w-16 sm:h-16 rounded-full bg-slate-100 flex items-center justify-center border border-slate-200 overflow-hidden shrink-0">
  {student.photo ? (
  <img src={student.photo} alt={student.name} className="w-full h-full object-cover" />
  ) : (
- <User className="w-6 h-6 sm:w-8 sm:h-8 text-slate-400" />
+ <User className="w-5 h-5 sm:w-8 sm:h-8 text-slate-400" />
  )}
  </div>
- <div>
- <h2 className="text-lg sm:text-2xl font-bold text-slate-800">
+ <div className="min-w-0 flex-1">
+ <h2 className="text-base sm:text-2xl font-bold text-slate-800 truncate">
  {isBn && student.nameBn ? student.nameBn : student.name}
  </h2>
- <p className="text-xs sm:text-sm text-slate-500">
+ <p className="text-[11px] sm:text-sm text-slate-500 truncate">
  {isBn ? BN_DICT['id'] : EN_DICT['id']} {student.studentId} | {isBn ? BN_DICT['roll_1'] : EN_DICT['roll_1']} {student.roll || '-'} | {isBn ? BN_DICT['class_1'] : EN_DICT['class_1']} {student.class || '-'}
  </p>
  <div className="flex items-center gap-1.5 mt-1 flex-wrap">
@@ -196,7 +196,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  </div>
  </div>
  </div>
- <div className="flex items-center gap-2">
+ <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
  <button
  type="button"
  onClick={handleDownloadFullReport}

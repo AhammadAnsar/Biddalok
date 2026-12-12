@@ -74,9 +74,9 @@ export function VirtualizedTable<T>({
  maxHeight: maxHeight === 'none' ? undefined : maxHeight,
  overflowY: maxHeight === 'none' ? 'visible' : 'auto'
  }}
- className={`w-full overflow-x-auto relative scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-transparent ${containerClassName}`}
+ className={`w-full overflow-x-auto scroll-touch custom-scrollbar relative ${containerClassName}`}
  >
- <table className={`w-full text-left border-collapse min-w-[850px] ${tableClassName}`}>
+ <table className={`w-full text-left border-collapse min-w-[820px] ${tableClassName}`}>
  <thead className="sticky top-0 z-20 shadow-xs bg-slate-50/95 backdrop-blur-xs">
  {header}
  </thead>

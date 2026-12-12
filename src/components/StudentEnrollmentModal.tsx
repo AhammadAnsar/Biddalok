@@ -1546,10 +1546,10 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-4 md:p-6 overflow-hidden">
-      <div className="bg-white rounded-2xl shadow-2xl w-[96vw] max-w-5xl h-[90vh] max-h-[860px] flex flex-col overflow-hidden border border-slate-200">
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-end sm:items-center justify-center z-50 p-0 sm:p-4 md:p-6 overflow-hidden">
+      <div className="bg-white rounded-t-2xl sm:rounded-2xl shadow-2xl w-full sm:w-[96vw] max-w-5xl h-[96dvh] sm:h-[90dvh] sm:max-h-[860px] flex flex-col overflow-hidden border border-b-0 sm:border-b border-slate-200">
         {/* Header */}
-        <div className="px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50/90 shrink-0 gap-2">
+        <div className="px-3.5 py-3 sm:px-6 sm:py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50/90 shrink-0 gap-2">
           <div className="flex flex-col sm:flex-row sm:items-center sm:gap-4 min-w-0">
             <div className="min-w-0">
               <h2 className="text-lg sm:text-xl font-bold text-slate-800 leading-tight truncate">

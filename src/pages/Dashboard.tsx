@@ -353,10 +353,10 @@ const Dashboard: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center justify-around gap-4 py-1">
+            <div className="flex flex-col min-[380px]:flex-row items-center justify-around gap-4 py-1">
               <PieDonutChart
                 variant="donut"
-                size={132}
+                size={128}
                 isBn={isBn}
                 centerLabel={
                   isBn ? `${toBengaliNumber(analytics.femalePct)}%` : `${analytics.femalePct}%`
@@ -388,7 +388,7 @@ const Dashboard: React.FC = () => {
                 ]}
               />
 
-              <div className="flex-1 min-w-0 space-y-2 text-xs">
+              <div className="w-full min-[380px]:w-auto flex-1 min-w-0 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 font-medium">
                     <span className="w-2.5 h-2.5 rounded-xs bg-indigo-600 shrink-0" />

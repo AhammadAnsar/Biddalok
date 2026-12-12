@@ -217,21 +217,21 @@ export const EstablishmentDatePicker: React.FC<EstablishmentDatePickerProps> = (
 
       {/* Popover / Modal Card */}
       {isOpen && (
-        <div className="absolute top-full left-0 mt-2 z-50 w-full sm:w-[420px] bg-white rounded-2xl shadow-2xl border border-indigo-100 p-4 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+        <div className="absolute top-full left-0 mt-2 z-50 w-[min(calc(100vw-2rem),420px)] max-w-full sm:w-[420px] bg-white rounded-2xl shadow-2xl border border-indigo-100 p-3.5 sm:p-4 space-y-3.5 sm:space-y-4 animate-in fade-in zoom-in-95 duration-150">
           {/* Popover Header */}
           <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <div className="flex items-center gap-2 text-slate-800">
-              <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center">
+            <div className="flex items-center gap-2 text-slate-800 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
                 <Calendar className="w-4 h-4" />
               </div>
-              <h4 className="text-xs sm:text-sm font-bold">
+              <h4 className="text-xs sm:text-sm font-bold truncate">
                 {isBn ? 'প্রতিষ্ঠিত সন / তারিখ নির্বাচন' : 'Select Establishment Date / Year'}
               </h4>
             </div>
             <button
               type="button"
               onClick={() => setIsOpen(false)}
-              className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100"
+              className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -287,7 +287,7 @@ export const EstablishmentDatePicker: React.FC<EstablishmentDatePickerProps> = (
           </div>
 
           {/* Selection Selects: Year, Month, Day */}
-          <div className={`grid gap-2.5 ${mode === 'full' ? 'grid-cols-3' : 'grid-cols-1'}`}>
+          <div className={`grid gap-2.5 ${mode === 'full' ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1'}`}>
             {/* Year Selector */}
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-slate-700 block">
