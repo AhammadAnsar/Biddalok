@@ -60,29 +60,29 @@ export const SubModuleGrid: React.FC<SubModuleGridProps> = ({
   const activeCount = modules.filter(m => (m.status || (m.path ? 'implemented' : 'planned')) === 'implemented').length;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {!hideHeader && (
-        <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200/90 dark:border-slate-800 px-4 py-3.5 sm:px-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+            <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-50 tracking-tight">
               {isBn ? titleBn : titleEn}
             </h1>
-            <p className="text-slate-500 mt-1 text-sm">
+            <p className="text-slate-500 dark:text-slate-400 mt-0.5 text-xs sm:text-sm">
               {isBn ? descriptionBn : descriptionEn}
             </p>
           </div>
-          <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 px-3 py-1.5 rounded-xl font-medium w-fit shrink-0">
-            <Layers className="w-4 h-4 text-indigo-600" />
+          <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 px-2.5 py-1 rounded-lg font-semibold w-fit shrink-0">
+            <Layers className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
             <span>
               {isBn
-                ? `${activeCount}টি সক্রিয় / মোট ${modules.length}টি মডিউল`
-                : `${activeCount} Active of ${modules.length} Modules`}
+                ? `${activeCount}টি সক্রিয় / মোট ${modules.length}টি`
+                : `${activeCount} Active / ${modules.length} Total`}
             </span>
           </div>
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
         {modules.map((mod) => {
           const Icon = mod.icon;
           const status = mod.status || (mod.path ? 'implemented' : 'planned');
@@ -93,37 +93,37 @@ export const SubModuleGrid: React.FC<SubModuleGridProps> = ({
           return (
             <button
               key={mod.id}
-              className="bg-white rounded-2xl shadow-xs border border-slate-200/90 p-5 flex flex-col justify-between gap-4 hover:shadow-md hover:border-indigo-300 transition-all group w-full text-left cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+              type="button"
+              className="bg-white dark:bg-slate-900 rounded-xl shadow-2xs border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col justify-between gap-3 hover:border-indigo-300 dark:hover:border-indigo-600 hover:bg-slate-50/40 dark:hover:bg-slate-800/40 transition-colors group w-full text-left cursor-pointer"
               onClick={() => handleModuleClick(mod)}
             >
-              <div className="w-full space-y-3.5">
-                {/* Top Row: Icon + Status Pill */}
+              <div className="w-full space-y-2.5">
                 <div className="w-full flex justify-between items-start gap-2">
-                  <div className={`p-3 rounded-xl transition-colors ${mod.color || 'bg-indigo-50 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white'}`}>
-                    <Icon className="w-6 h-6" />
+                  <div className={`p-2.5 rounded-lg transition-colors ${mod.color || 'bg-indigo-50 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white'}`}>
+                    <Icon className="w-5 h-5" />
                   </div>
                   {isImplemented ? (
-                    <span className="bg-emerald-50 text-emerald-700 border border-emerald-200/80 px-2.5 py-0.5 rounded-full flex items-center gap-1 text-[11px] font-semibold">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                    <span className="bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800/60 px-2 py-0.5 rounded-md flex items-center gap-1 text-[10px] font-semibold">
+                      <CheckCircle2 className="w-3 h-3" />
                       <span>{isBn ? BN_DICT['active'] : EN_DICT['active']}</span>
                     </span>
                   ) : isBeta ? (
-                    <span className="bg-sky-50 text-sky-700 border border-sky-200/80 px-2.5 py-0.5 rounded-full flex items-center gap-1 text-[11px] font-semibold">
+                    <span className="bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border border-sky-200/80 dark:border-sky-800/60 px-2 py-0.5 rounded-md text-[10px] font-semibold">
                       <span>{isBn ? BN_DICT['beta'] : EN_DICT['beta']}</span>
                     </span>
                   ) : (
-                    <span className="bg-slate-100 text-slate-600 border border-slate-200 px-2.5 py-0.5 rounded-full flex items-center gap-1 text-[11px] font-medium">
-                      <Clock className="w-3 h-3 text-slate-500" />
+                    <span className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 px-2 py-0.5 rounded-md flex items-center gap-1 text-[10px] font-medium">
+                      <Clock className="w-3 h-3" />
                       <span>{isBn ? BN_DICT['roadmap'] : EN_DICT['roadmap']}</span>
                     </span>
                   )}
                 </div>
 
                 <div>
-                  <h3 className="font-bold text-slate-900 group-hover:text-indigo-700 transition-colors text-sm sm:text-base">
+                  <h3 className="font-bold text-slate-900 dark:text-slate-100 group-hover:text-indigo-700 dark:group-hover:text-indigo-400 transition-colors text-sm">
                     {isBn ? mod.titleBn : mod.titleEn}
                   </h3>
-                  <p className="text-xs text-slate-500 mt-1 line-clamp-2">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
                     {desc || (mod.path
                       ? (isBn ? BN_DICT['click_to_open'] : EN_DICT['click_to_open'])
                       : (isBn ? BN_DICT['view_planned_roadmap'] : EN_DICT['view_planned_roadmap']))}
@@ -131,13 +131,13 @@ export const SubModuleGrid: React.FC<SubModuleGridProps> = ({
                 </div>
               </div>
 
-              <div className="w-full pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-slate-500 group-hover:text-indigo-600 transition-colors">
+              <div className="w-full pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
                 <span>
                   {mod.path
                     ? (isBn ? BN_DICT['click_to_open'] : EN_DICT['click_to_open'])
                     : (isBn ? BN_DICT['view_planned_roadmap'] : EN_DICT['view_planned_roadmap'])}
                 </span>
-                <ChevronRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
               </div>
             </button>
           );
@@ -146,27 +146,28 @@ export const SubModuleGrid: React.FC<SubModuleGridProps> = ({
 
       {/* Feature Preview & Roadmap Modal */}
       {selectedModule && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden animate-scale-in">
-            <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-indigo-50/80 to-slate-50">
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-xl shadow-2xl border border-slate-200 dark:border-slate-800 max-w-md w-full overflow-hidden">
+            <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/60">
               <div className="flex items-center gap-3">
-                <div className={`p-2.5 rounded-xl ${selectedModule.color || 'bg-indigo-600 text-white'}`}>
-                  {React.createElement(selectedModule.icon, { className: 'w-6 h-6' })}
+                <div className={`p-2 rounded-lg ${selectedModule.color || 'bg-indigo-600 text-white'}`}>
+                  {React.createElement(selectedModule.icon, { className: 'w-5 h-5' })}
                 </div>
                 <div>
-                  <h3 className="font-bold text-slate-900 text-base sm:text-lg">
+                  <h3 className="font-bold text-slate-900 dark:text-slate-100 text-base">
                     {isBn ? selectedModule.titleBn : selectedModule.titleEn}
                   </h3>
-                  <span className="text-xs font-semibold text-indigo-700 bg-indigo-100/70 px-2 py-0.5 rounded-full">
+                  <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-100/70 dark:bg-indigo-950/70 px-2 py-0.5 rounded-md">
                     {selectedModule.releaseMilestone || (isBn ? BN_DICT['scheduled_roadmap'] : EN_DICT['scheduled_roadmap'])}
                   </span>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setSelectedModule(null)}
-                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-xl hover:bg-white transition-colors cursor-pointer"
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 

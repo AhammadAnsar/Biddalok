@@ -90,7 +90,7 @@ import { create } from 'zustand';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { assertPermission } from '../security/guard';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MarksheetStudioSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem, WebsiteConfig, PublicWebsiteBundle, WebsitePublicationSnapshot } from '../types';
+import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MarksheetStudioSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, UiPreferences, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem, WebsiteConfig, PublicWebsiteBundle, WebsitePublicationSnapshot } from '../types';
 import { DEFAULT_AUTHORITY_LOGO_SLOTS, mergeAuthorityLogoSlots } from '../constants/authorityLogos';
 import { createDefaultWebsiteConfig } from '../services/websitePublicProjector';
 import { DEFAULT_DESIGNATION_PERMISSIONS, inferRoleFromDesignation } from '../data/accessControlDefaults';
@@ -478,6 +478,9 @@ export interface AppState {
 
  systemFontSettings: SystemFontSettings;
  updateSystemFontSettings: (settings: Partial<SystemFontSettings>) => void;
+
+ uiPreferences: UiPreferences;
+ updateUiPreferences: (prefs: Partial<UiPreferences>) => void;
 
  examTerms: ExamTerm[];
  addExamTerm: (term: ExamTerm) => void;
@@ -1050,6 +1053,12 @@ export const defaultSystemFontSettings: SystemFontSettings = {
  defaultBengaliFont: 'Hind Siliguri',
  defaultEnglishFont: 'Inter',
  enableFontSmooth: true,
+};
+
+export const defaultUiPreferences: UiPreferences = {
+ theme: 'light',
+ density: 'comfortable',
+ sidebarCollapsed: false,
 };
 
 function mapCurriculumMappingsToSubjects(
@@ -3948,6 +3957,14 @@ export const useAppStore = create<AppState>()(
  systemFontSettings: { ...(state.systemFontSettings || defaultSystemFontSettings), ...settings }
  })),
 
+ uiPreferences: defaultUiPreferences,
+ updateUiPreferences: (prefs) =>
+ set((state) => {
+ const next = { ...(state.uiPreferences || defaultUiPreferences), ...prefs };
+ safePersist('general', 'saveSettings', DatabaseProvider.saveSettings('uiPreferences', next));
+ return { uiPreferences: next };
+ }),
+
  examTerms: defaultExamTerms,
  addExamTerm: (term) =>
  set((state) => {
@@ -4849,6 +4866,7 @@ export const useAppStore = create<AppState>()(
  staffIdCardSettings: state.staffIdCardSettings || defaultStaffIdCardSettings,
  studentIdCardSettings: state.studentIdCardSettings || defaultStudentIdCardSettings,
  systemFontSettings: state.systemFontSettings,
+ uiPreferences: state.uiPreferences || defaultUiPreferences,
  examineeSelections: state.examineeSelections || [],
  examDailyAttendances: state.examDailyAttendances || [],
  issuedTestimonials: state.issuedTestimonials || [],
@@ -5396,6 +5414,7 @@ export const useAppStore = create<AppState>()(
  staffIdCardSettings: state.staffIdCardSettings,
  studentIdCardSettings: state.studentIdCardSettings,
  systemFontSettings: state.systemFontSettings,
+ uiPreferences: state.uiPreferences || defaultUiPreferences,
  examineeSelections: state.examineeSelections,
  examDailyAttendances: state.examDailyAttendances,
  
@@ -5593,6 +5612,10 @@ export const useAppStore = create<AppState>()(
  state.marksheetSettings = state.marksheetSettings && typeof state.marksheetSettings === 'object'
  ? { ...defaultMarksheetSettings, ...state.marksheetSettings }
  : defaultMarksheetSettings;
+
+ state.uiPreferences = state.uiPreferences && typeof state.uiPreferences === 'object'
+ ? { ...defaultUiPreferences, ...state.uiPreferences }
+ : defaultUiPreferences;
 
  if (state.examRoutines && state.examRoutines.length > 0) {
  state.examRoutines = state.examRoutines.map((rt) => linkExamRoutineIds(rt, { classes, subjects: state.subjects }));

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildMarksheetQrPayload,
+  decodeMarksheetQrToken,
   sortSubjectsByDisplayOrder,
   generateDynamicResultPolicyNote,
   resolveExamCommitteeSignatories,
@@ -449,5 +450,54 @@ describe('Examination Module Refinement — Unit & Integration Tests', () => {
     expect(metrics.overallMarksCompletionPercent).toBe(100);
     expect(metrics.resultReadinessStatus).toBe('ready');
     expect(metrics.gradeDistribution.find((g) => g.grade === 'A+')?.count).toBe(1);
+  });
+
+  it('round-trips Bengali & English QR verification snapshots and persists custom marksheet titles & UI preferences', () => {
+    const qrUrl = buildMarksheetQrPayload({
+      mode: 'verify_link',
+      origin: 'https://biddalok.example.edu.bd',
+      institution: { name: 'Aziara High School', nameBn: 'আজিয়ারা উচ্চ বিদ্যালয়', eiin: '105823' } as any,
+      exam: { id: 'ex_2026', name: 'Annual Exam', nameBn: 'বার্ষিক পরীক্ষা', year: '2026', status: 'ongoing' },
+      className: '৮ম শ্রেণি',
+      sessionName: '2026',
+      student: { id: 'st_42', studentId: '2026042', name: 'Tarek', nameBn: 'তারেক হাসান', roll: '3' } as Student,
+      studentSummary: {
+        studentId: 'st_42',
+        totalObtained: 712,
+        totalMaxMarks: 800,
+        percentage: 89,
+        gpa: 5.0,
+        grade: 'A+',
+        isPassed: true,
+        failedSubjectCount: 0,
+        subjectReports: [],
+        rank: 2
+      }
+    });
+
+    expect(qrUrl).toContain('/#/verify/progress?id=st_42&term=ex_2026&roll=3&year=2026&v=');
+    const token = qrUrl.split('&v=')[1];
+    const decoded = decodeMarksheetQrToken(token);
+    expect(decoded).not.toBeNull();
+    expect(decoded?.i).toBe('আজিয়ারা উচ্চ বিদ্যালয়');
+    expect(decoded?.n).toBe('তারেক হাসান');
+    expect(decoded?.g).toBe('5.00');
+    expect(decoded?.gr).toBe('A+');
+    expect(decoded?.rk).toBe(2);
+
+    const store = useAppStore.getState();
+    store.updateMarksheetSettings({ customTitleBn: 'প্রগতিপত্র', customTitleEn: 'Progress Report' });
+    expect(useAppStore.getState().marksheetSettings.customTitleBn).toBe('প্রগতিপত্র');
+    expect(useAppStore.getState().marksheetSettings.customTitleEn).toBe('Progress Report');
+    store.resetMarksheetSettings();
+    expect(useAppStore.getState().marksheetSettings.customTitleBn).toBe('');
+
+    store.updateUiPreferences({ theme: 'dark', density: 'compact', sidebarCollapsed: true });
+    expect(useAppStore.getState().uiPreferences).toEqual({
+      theme: 'dark',
+      density: 'compact',
+      sidebarCollapsed: true
+    });
+    store.updateUiPreferences({ theme: 'light', density: 'comfortable', sidebarCollapsed: false });
   });
 });

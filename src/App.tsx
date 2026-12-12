@@ -18,6 +18,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { migrateZustandToDexie } from './db/database';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { useSystemFontSync } from './hooks/useSystemFontSync';
+import { useUiPreferencesSync } from './hooks/useUiPreferencesSync';
+import { MotionConfig } from 'motion/react';
 
 // Route-Level Lazy Loading for Secondary Pages (F-27)
 const Institution = lazyWithRetry(() => import('./pages/Institution'));
@@ -59,6 +61,7 @@ const Reports = lazyWithRetry(() => import('./pages/Reports'));
 
 const TestimonialVerificationPage = lazyWithRetry(() => import('./pages/TestimonialVerificationPage'));
 const TransferCertificateVerificationPage = lazyWithRetry(() => import('./pages/TransferCertificateVerificationPage'));
+const ProgressReportVerificationPage = lazyWithRetry(() => import('./pages/ProgressReportVerificationPage'));
 const PublicTransferApplicationPage = lazyWithRetry(() => import('./pages/PublicTransferApplicationPage'));
 const PublicWebsitePage = lazyWithRetry(() => import('./pages/PublicWebsitePage'));
 const PlannedModuleView = lazyWithRetry(() => import('./components/common/PlannedModuleView').then(m => ({ default: m.PlannedModuleView })));
@@ -138,8 +141,9 @@ export default function App() {
   const institution = useAppStore(state => state.institution);
   const systemFontSettings = useAppStore(state => state.systemFontSettings);
 
-  // Universal System Font Orchestrator (F-19)
+  // Universal System Font Orchestrator (F-19) & Theme/Density Sync
   useSystemFontSync();
+  useUiPreferencesSync();
 
   React.useEffect(() => {
     // Run migration sequence if needed once on boot
@@ -164,7 +168,7 @@ export default function App() {
 
   if (!_hasHydrated) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
         <div className="animate-pulse flex flex-col items-center">
           <div className="w-10 h-10 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin mb-4"></div>
           <div className="text-slate-400 font-medium text-sm">অপেক্ষা করুন...</div>
@@ -176,64 +180,75 @@ export default function App() {
   // Allow public Institutional Website (#/site) without requiring ERP authentication (Mode B)
   if (typeof window !== 'undefined' && (window.location.hash === '#/site' || window.location.hash.startsWith('#/site/'))) {
     return (
-      <ErrorBoundary>
-        <Router>
-          <Suspense fallback={<RouteLoadingFallback />}>
-            <Routes>
-              <Route path="/site" element={<PublicWebsitePage />} />
-              <Route path="/site/*" element={<PublicWebsitePage />} />
-              <Route path="/login" element={<Login />} />
-              <Route path="*" element={<Navigate to="/site" replace />} />
-            </Routes>
-          </Suspense>
-        </Router>
-      </ErrorBoundary>
+      <MotionConfig reducedMotion="user">
+        <ErrorBoundary>
+          <Router>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <Routes>
+                <Route path="/site" element={<PublicWebsitePage />} />
+                <Route path="/site/*" element={<PublicWebsitePage />} />
+                <Route path="/login" element={<Login />} />
+                <Route path="*" element={<Navigate to="/site" replace />} />
+              </Routes>
+            </Suspense>
+          </Router>
+        </ErrorBoundary>
+      </MotionConfig>
     );
   }
 
-  // Allow public QR Testimonial, TC Verification & Channel A TC Application without requiring authentication
+  // Allow public QR Testimonial, TC, Progress Report Verification & Channel A TC Application without requiring authentication
   if (
     typeof window !== 'undefined' &&
     (window.location.hash.startsWith('#/verify/testimonial') ||
       window.location.hash.startsWith('#/verify/tc') ||
+      window.location.hash.startsWith('#/verify/progress') ||
       window.location.hash.startsWith('#/public/tc-apply'))
   ) {
     return (
-      <ErrorBoundary>
-        <Router>
-          <Suspense fallback={<RouteLoadingFallback />}>
-            <Routes>
-              <Route path="/verify/testimonial" element={<TestimonialVerificationPage />} />
-              <Route path="/verify/testimonial/:token" element={<TestimonialVerificationPage />} />
-              <Route path="/verify/tc" element={<TransferCertificateVerificationPage />} />
-              <Route path="/verify/tc/:token" element={<TransferCertificateVerificationPage />} />
-              <Route path="/public/tc-apply" element={<PublicTransferApplicationPage />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </Suspense>
-        </Router>
-      </ErrorBoundary>
+      <MotionConfig reducedMotion="user">
+        <ErrorBoundary>
+          <Router>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <Routes>
+                <Route path="/verify/testimonial" element={<TestimonialVerificationPage />} />
+                <Route path="/verify/testimonial/:token" element={<TestimonialVerificationPage />} />
+                <Route path="/verify/tc" element={<TransferCertificateVerificationPage />} />
+                <Route path="/verify/tc/:token" element={<TransferCertificateVerificationPage />} />
+                <Route path="/verify/progress" element={<ProgressReportVerificationPage />} />
+                <Route path="/public/tc-apply" element={<PublicTransferApplicationPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </Suspense>
+          </Router>
+        </ErrorBoundary>
+      </MotionConfig>
     );
   }
 
   if (!isOnboarded) {
     return (
-      <ErrorBoundary>
-        <OnboardingWizard />
-      </ErrorBoundary>
+      <MotionConfig reducedMotion="user">
+        <ErrorBoundary>
+          <OnboardingWizard />
+        </ErrorBoundary>
+      </MotionConfig>
     );
   }
 
   if (!isAuthenticated) {
     return (
-      <ErrorBoundary>
-        <Login />
-      </ErrorBoundary>
+      <MotionConfig reducedMotion="user">
+        <ErrorBoundary>
+          <Login />
+        </ErrorBoundary>
+      </MotionConfig>
     );
   }
 
   return (
-    <ErrorBoundary>
+    <MotionConfig reducedMotion="user">
+      <ErrorBoundary>
       <Toaster 
         position="top-right" 
         gutter={8}
@@ -352,6 +367,7 @@ export default function App() {
               <Route path="/verify/testimonial/:token" element={<TestimonialVerificationPage />} />
               <Route path="/verify/tc" element={<TransferCertificateVerificationPage />} />
               <Route path="/verify/tc/:token" element={<TransferCertificateVerificationPage />} />
+              <Route path="/verify/progress" element={<ProgressReportVerificationPage />} />
               <Route path="/public/tc-apply" element={<PublicTransferApplicationPage />} />
 
               {/* Truthful Planned Module Roadmap Views */}
@@ -362,5 +378,6 @@ export default function App() {
         </Layout>
       </Router>
     </ErrorBoundary>
+    </MotionConfig>
   );
 }

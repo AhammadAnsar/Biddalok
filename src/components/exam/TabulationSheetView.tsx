@@ -42,6 +42,7 @@ import {
 } from '../../utils/pdfGenerator';
 import { ExamLetterhead } from './reports/ExamLetterhead';
 import { ExamCommitteeSignatureFooter } from './reports/ExamCommitteeSignatureFooter';
+import { PieDonutChart } from '../ui/DataCharts';
 
 interface TabulationSheetViewProps {
   institution?: Institution;
@@ -377,7 +378,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     // Exact vertical pagination so each page fills completely with minimal wasted footer gap
     const rowHeightPx = Math.max(15, Math.ceil(computedFont * 1.25 + cellPadY * 2 + 1.2));
     const tableHeaderHeightPx = Math.ceil(headerFontPx * 2.2 + subHeaderFontPx * 1.4 + 12);
-    const page1HeaderHeightPx = paperFormat === 'a3' ? 148 : 138;
+    const page1HeaderHeightPx = paperFormat === 'a3' ? 174 : 162;
     const nextPageHeaderHeightPx = 56;
     const footerHeightPx = 58;
     const outerPadY = 24;
@@ -647,124 +648,220 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                 }}
               >
                 <div>
-                  {/* Page 1: Dual Summary Boxes (Left & Right) + Center Institutional Header (Matching Reference Image) */}
+                  {/* Page 1: Dual Summary Boxes with Proportional Pie Charts + Centered Logo-Above-Name Header */}
                   {isFirstPage ? (
-                    <div className="grid grid-cols-12 gap-3 items-stretch mb-2.5 pb-2 border-b border-slate-300">
-                      {/* Left Summary Box: সংক্ষিপ্ত ফলাফল বিবরণী */}
-                      <div className="col-span-3 border border-slate-800 rounded-xs p-2 text-[10px] leading-snug bg-white">
-                        <div className="font-bold text-slate-900 border-b border-slate-400 pb-0.5 mb-1 text-center">
+                    <div className="grid grid-cols-12 gap-3 items-stretch mb-2.5 pb-2.5 border-b border-slate-300">
+                      {/* Left Summary Box: সংক্ষিপ্ত ফলাফল বিবরণী + Pie Chart */}
+                      <div className="col-span-4 border border-slate-800 rounded-xs p-2 text-[9.5px] leading-snug bg-white flex flex-col">
+                        <div className="font-bold text-slate-900 border-b border-slate-400 pb-0.5 mb-1.5 text-center">
                           {isBn ? 'সংক্ষিপ্ত ফলাফল বিবরণী' : 'Result Summary'}
                         </div>
-                        <div className="space-y-0.5">
-                          <div className="flex justify-between gap-1">
-                            <span>{isBn ? 'মোট শিক্ষার্থী' : 'Total Students'}</span>
-                            <span className="font-mono font-bold">
-                              : {cohortSummaryStats.totalStudents}
-                            </span>
+                        <div className="flex-1 flex items-center gap-2.5">
+                          <div className="flex-1 min-w-0 space-y-0.5">
+                            <div className="flex justify-between gap-1">
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <span className="w-2 h-2 rounded-full bg-slate-800 shrink-0" />
+                                {isBn ? 'মোট শিক্ষার্থী' : 'Total Students'}
+                              </span>
+                              <span className="font-mono font-bold shrink-0">
+                                : {isBn ? toBengaliNumber(cohortSummaryStats.totalStudents) : cohortSummaryStats.totalStudents}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-1">
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <span className="w-2 h-2 rounded-full bg-indigo-600 shrink-0" />
+                                {isBn ? 'পরীক্ষায় অংশগ্রহণকারী' : 'Appeared'}
+                              </span>
+                              <span className="font-mono font-bold shrink-0">
+                                : {isBn ? toBengaliNumber(cohortSummaryStats.appeared) : cohortSummaryStats.appeared}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-1">
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <span className="w-2 h-2 rounded-full bg-emerald-600 shrink-0" />
+                                {isBn ? 'সকল বিষয়ে পাসকৃত' : 'Passed All'}
+                              </span>
+                              <span className="font-mono font-bold text-emerald-800 shrink-0">
+                                : {isBn ? toBengaliNumber(cohortSummaryStats.passedAll) : cohortSummaryStats.passedAll}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-1">
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <span className="w-2 h-2 rounded-full bg-teal-600 shrink-0" />
+                                {isBn ? 'পাসের হার (%)' : 'Pass Rate (%)'}
+                              </span>
+                              <span className="font-mono font-bold shrink-0">
+                                : {isBn ? `${toBengaliNumber(cohortSummaryStats.passRate)}%` : `${cohortSummaryStats.passRate}%`}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-1">
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                                {isBn ? 'এক বিষয়ে অকৃতকার্য' : 'Failed 1 Subject'}
+                              </span>
+                              <span className="font-mono font-bold text-amber-700 shrink-0">
+                                : {isBn ? toBengaliNumber(cohortSummaryStats.failedOne) : cohortSummaryStats.failedOne}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-1">
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
+                                {isBn ? 'একাধিক বিষয়ে অকৃতকার্য' : 'Failed Multiple'}
+                              </span>
+                              <span className="font-mono font-bold text-rose-700 shrink-0">
+                                : {isBn ? toBengaliNumber(cohortSummaryStats.failedMultiple) : cohortSummaryStats.failedMultiple}
+                              </span>
+                            </div>
+                            <div className="flex justify-between gap-1">
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0" />
+                                {isBn ? 'অনুপস্থিত' : 'Absent'}
+                              </span>
+                              <span className="font-mono font-bold shrink-0">
+                                : {isBn ? toBengaliNumber(cohortSummaryStats.absentCount) : cohortSummaryStats.absentCount}
+                              </span>
+                            </div>
                           </div>
-                          <div className="flex justify-between gap-1">
-                            <span>{isBn ? 'পরীক্ষায় অংশগ্রহণকারী' : 'Appeared'}</span>
-                            <span className="font-mono font-bold">
-                              : {cohortSummaryStats.appeared}
-                            </span>
-                          </div>
-                          <div className="flex justify-between gap-1">
-                            <span>{isBn ? 'সকল বিষয়ে পাসকৃত' : 'Passed All'}</span>
-                            <span className="font-mono font-bold text-emerald-800">
-                              : {cohortSummaryStats.passedAll}
-                            </span>
-                          </div>
-                          <div className="flex justify-between gap-1">
-                            <span>{isBn ? 'পাসের হার (%)' : 'Pass Rate (%)'}</span>
-                            <span className="font-mono font-bold">
-                              : {cohortSummaryStats.passRate}%
-                            </span>
-                          </div>
-                          <div className="flex justify-between gap-1">
-                            <span>{isBn ? 'এক বিষয়ে অকৃতকার্য' : 'Failed 1 Subject'}</span>
-                            <span className="font-mono font-bold text-rose-700">
-                              : {cohortSummaryStats.failedOne}
-                            </span>
-                          </div>
-                          <div className="flex justify-between gap-1">
-                            <span>{isBn ? 'একাধিক বিষয়ে অকৃতকার্য' : 'Failed Multiple'}</span>
-                            <span className="font-mono font-bold text-rose-700">
-                              : {cohortSummaryStats.failedMultiple}
-                            </span>
-                          </div>
-                          <div className="flex justify-between gap-1">
-                            <span>{isBn ? 'অনুপস্থিত' : 'Absent'}</span>
-                            <span className="font-mono font-bold">
-                              : {cohortSummaryStats.absentCount}
+
+                          <div className="shrink-0 flex flex-col items-center justify-center pl-1 border-l border-slate-200">
+                            <PieDonutChart
+                              variant="pie"
+                              size={paperFormat === 'a3' ? 88 : 78}
+                              interactive={false}
+                              isBn={isBn}
+                              slices={[
+                                {
+                                  id: 'passed',
+                                  label: isBn ? 'পাস' : 'Passed',
+                                  value: cohortSummaryStats.passedAll,
+                                  color: '#059669'
+                                },
+                                {
+                                  id: 'fail1',
+                                  label: isBn ? '১ বিষয়ে ফেল' : 'Failed 1',
+                                  value: cohortSummaryStats.failedOne,
+                                  color: '#f59e0b'
+                                },
+                                {
+                                  id: 'failMulti',
+                                  label: isBn ? 'একাধিক ফেল' : 'Failed 2+',
+                                  value: cohortSummaryStats.failedMultiple,
+                                  color: '#e11d48'
+                                },
+                                {
+                                  id: 'absent',
+                                  label: isBn ? 'অনুপস্থিত' : 'Absent',
+                                  value: cohortSummaryStats.absentCount,
+                                  color: '#94a3b8'
+                                }
+                              ]}
+                            />
+                            <span className="text-[8.5px] font-bold text-emerald-800 font-mono mt-0.5">
+                              {isBn
+                                ? `পাস ${toBengaliNumber(cohortSummaryStats.passRate)}%`
+                                : `Pass ${cohortSummaryStats.passRate}%`}
                             </span>
                           </div>
                         </div>
                       </div>
 
-                      {/* Center Block: Institution Name, Address, Exam, Class & Dynamic Policy Note */}
-                      <div className="col-span-6 flex flex-col items-center justify-between text-center px-1">
-                        <div>
-                          <div className="flex items-center justify-center gap-2.5">
-                            {logoSrc && (
-                              <img
-                                src={logoSrc}
-                                alt=""
-                                className="w-11 h-11 object-contain shrink-0"
-                              />
-                            )}
-                            <div>
-                              <h1 className="text-lg font-bold text-slate-900 leading-tight">
-                                {instName}
-                              </h1>
-                              {instAddress && (
-                                <p className="text-[11px] text-slate-700 underline underline-offset-2">
-                                  {instAddress}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-                          <div className="mt-1 font-bold text-sm text-slate-900 underline underline-offset-2">
-                            {isBn ? 'ফলাফল বিবরণী (ট্যাবুলেশন শীট)' : 'Tabulation Sheet'}
-                          </div>
-                          <div className="text-xs font-bold text-slate-800 mt-0.5">{examLine}</div>
-                          <div className="text-xs font-bold text-slate-800">{classLine}</div>
+                      {/* Center Block: Logo Strictly ABOVE Institution Name & Address (All Center-Aligned) */}
+                      <div className="col-span-4 flex flex-col items-center justify-center text-center px-2">
+                        {logoSrc && (
+                          <img
+                            src={logoSrc}
+                            alt=""
+                            className="w-12 h-12 object-contain mx-auto mb-1 shrink-0"
+                          />
+                        )}
+                        <h1 className="text-base font-bold text-slate-900 leading-tight text-center">
+                          {instName}
+                        </h1>
+                        {instAddress && (
+                          <p className="text-[10.5px] text-slate-700 leading-snug text-center mt-0.5">
+                            {instAddress}
+                          </p>
+                        )}
+                        <div className="mt-1 font-bold text-xs text-slate-900 underline underline-offset-2 text-center">
+                          {isBn ? 'ফলাফল বিবরণী (ট্যাবুলেশন শীট)' : 'Tabulation Sheet'}
+                        </div>
+                        <div className="text-[11px] font-bold text-slate-800 mt-0.5 text-center">
+                          {examLine}
+                        </div>
+                        <div className="text-[11px] font-bold text-slate-800 text-center">
+                          {classLine}
                         </div>
 
                         {tabulationPolicyNote && (
-                          <div className="mt-1.5 text-[9.5px] font-semibold text-slate-800 leading-snug">
+                          <div className="mt-1 text-[9px] font-semibold text-slate-700 leading-snug text-center">
                             {tabulationPolicyNote}
                           </div>
                         )}
                       </div>
 
-                      {/* Right Summary Box: GPA-এর ভিত্তিতে ফলাফল বিবরণী */}
-                      <div className="col-span-3 border border-slate-800 rounded-xs p-2 text-[10px] leading-snug bg-white">
-                        <div className="font-bold text-slate-900 border-b border-slate-400 pb-0.5 mb-1 text-center">
+                      {/* Right Summary Box: GPA-এর ভিত্তিতে ফলাফল বিবরণী + Pie Chart */}
+                      <div className="col-span-4 border border-slate-800 rounded-xs p-2 text-[9.5px] leading-snug bg-white flex flex-col">
+                        <div className="font-bold text-slate-900 border-b border-slate-400 pb-0.5 mb-1.5 text-center">
                           {isBn ? 'GPA-এর ভিত্তিতে ফলাফল বিবরণী' : 'GPA-wise Result Summary'}
                         </div>
-                        <div className="space-y-0.5">
-                          {(
-                            [
-                              ['A+', isBn ? 'A+ প্রাপ্ত শিক্ষার্থী' : 'Grade A+'],
-                              ['A', isBn ? 'A প্রাপ্ত শিক্ষার্থী' : 'Grade A'],
-                              ['A-', isBn ? 'A- প্রাপ্ত শিক্ষার্থী' : 'Grade A-'],
-                              ['B', isBn ? 'B প্রাপ্ত শিক্ষার্থী' : 'Grade B'],
-                              ['C', isBn ? 'C প্রাপ্ত শিক্ষার্থী' : 'Grade C'],
-                              ['D', isBn ? 'D প্রাপ্ত শিক্ষার্থী' : 'Grade D'],
-                              ['F', isBn ? 'F প্রাপ্ত শিক্ষার্থী' : 'Grade F']
-                            ] as [keyof typeof cohortSummaryStats.grades, string][]
-                          ).map(([gradeKey, label]) => (
-                            <div key={gradeKey} className="flex justify-between gap-1">
-                              <span>{label}</span>
-                              <span className="font-mono font-bold">
-                                : {cohortSummaryStats.grades[gradeKey]}
+                        <div className="flex-1 flex items-center gap-2.5">
+                          <div className="flex-1 min-w-0 space-y-0.5">
+                            {(
+                              [
+                                ['A+', isBn ? 'A+ প্রাপ্ত শিক্ষার্থী' : 'Grade A+', '#059669'],
+                                ['A', isBn ? 'A প্রাপ্ত শিক্ষার্থী' : 'Grade A', '#0284c7'],
+                                ['A-', isBn ? 'A- প্রাপ্ত শিক্ষার্থী' : 'Grade A-', '#4f46e5'],
+                                ['B', isBn ? 'B প্রাপ্ত শিক্ষার্থী' : 'Grade B', '#7c3aed'],
+                                ['C', isBn ? 'C প্রাপ্ত শিক্ষার্থী' : 'Grade C', '#d97706'],
+                                ['D', isBn ? 'D প্রাপ্ত শিক্ষার্থী' : 'Grade D', '#64748b'],
+                                ['F', isBn ? 'F প্রাপ্ত শিক্ষার্থী' : 'Grade F', '#e11d48']
+                              ] as [keyof typeof cohortSummaryStats.grades, string, string][]
+                            ).map(([gradeKey, label, dotColor]) => (
+                              <div key={gradeKey} className="flex justify-between gap-1">
+                                <span className="inline-flex items-center gap-1 truncate">
+                                  <span
+                                    className="w-2 h-2 rounded-full shrink-0"
+                                    style={{ backgroundColor: dotColor }}
+                                  />
+                                  {label}
+                                </span>
+                                <span className="font-mono font-bold shrink-0">
+                                  : {isBn ? toBengaliNumber(cohortSummaryStats.grades[gradeKey]) : cohortSummaryStats.grades[gradeKey]}
+                                </span>
+                              </div>
+                            ))}
+                            <div className="flex justify-between gap-1">
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0" />
+                                {isBn ? 'অনুপস্থিত শিক্ষার্থী' : 'Absent Students'}
+                              </span>
+                              <span className="font-mono font-bold shrink-0">
+                                : {isBn ? toBengaliNumber(cohortSummaryStats.absentCount) : cohortSummaryStats.absentCount}
                               </span>
                             </div>
-                          ))}
-                          <div className="flex justify-between gap-1">
-                            <span>{isBn ? 'অনুপস্থিত শিক্ষার্থী' : 'Absent Students'}</span>
-                            <span className="font-mono font-bold">
-                              : {cohortSummaryStats.absentCount}
+                          </div>
+
+                          <div className="shrink-0 flex flex-col items-center justify-center pl-1 border-l border-slate-200">
+                            <PieDonutChart
+                              variant="pie"
+                              size={paperFormat === 'a3' ? 88 : 78}
+                              interactive={false}
+                              isBn={isBn}
+                              slices={[
+                                { id: 'A+', label: 'A+', value: cohortSummaryStats.grades['A+'], color: '#059669' },
+                                { id: 'A', label: 'A', value: cohortSummaryStats.grades.A, color: '#0284c7' },
+                                { id: 'A-', label: 'A-', value: cohortSummaryStats.grades['A-'], color: '#4f46e5' },
+                                { id: 'B', label: 'B', value: cohortSummaryStats.grades.B, color: '#7c3aed' },
+                                { id: 'C', label: 'C', value: cohortSummaryStats.grades.C, color: '#d97706' },
+                                { id: 'D', label: 'D', value: cohortSummaryStats.grades.D, color: '#64748b' },
+                                { id: 'F', label: 'F', value: cohortSummaryStats.grades.F, color: '#e11d48' },
+                                { id: 'Abs', label: isBn ? 'অনুপস্থিত' : 'Absent', value: cohortSummaryStats.absentCount, color: '#94a3b8' }
+                              ]}
+                            />
+                            <span className="text-[8.5px] font-bold text-slate-700 font-mono mt-0.5">
+                              {isBn
+                                ? `A+: ${toBengaliNumber(cohortSummaryStats.grades['A+'])}`
+                                : `A+: ${cohortSummaryStats.grades['A+']}`}
                             </span>
                           </div>
                         </div>

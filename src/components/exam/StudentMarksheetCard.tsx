@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useLayoutEffect } from 'react';
 import {
   FileDown,
   RefreshCw,
@@ -13,7 +13,15 @@ import {
   QrCode,
   Palette,
   Type,
-  Layers
+  Layers,
+  Save,
+  Check,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  ArrowUpDown,
+  Lock
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -47,6 +55,11 @@ import {
 } from '../../utils/examReportUtils';
 import { toBengaliNumber, getBengaliGroup } from '../../utils/bengaliUtils';
 import { downloadExamReportPDF } from '../../utils/pdfGenerator';
+import { toast } from '../../utils/toast';
+
+// Strict A4 Portrait pixel geometry at 96 DPI (210mm x 297mm)
+const A4_WIDTH_PX = 794;
+const A4_HEIGHT_PX = 1123;
 
 interface StudentMarksheetCardProps {
   institution?: Institution;
@@ -81,6 +94,7 @@ interface MarksheetSheetProps {
   principalName: string;
   principalSignatureUrl?: string;
   isBn: boolean;
+  onAutoFitChange?: (scalePct: number) => void;
 }
 
 function codeKey(reports: { subject: SubjectItem | CurriculumSubjectMapping }[]): string {
@@ -88,8 +102,9 @@ function codeKey(reports: { subject: SubjectItem | CurriculumSubjectMapping }[])
 }
 
 /**
- * Pure single-student A4 Marksheet Renderer shared identically between
+ * Pure single-student fixed A4 Marksheet Renderer shared identically between
  * the Live Studio Preview and Single / Selected / Full-Class PDF exports.
+ * Strictly locked to A4 portrait (794x1123px) — never stretches vertically.
  */
 const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
   student,
@@ -107,8 +122,12 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
   settings,
   principalName,
   principalSignatureUrl,
-  isBn
+  isBn,
+  onAutoFitChange
 }) => {
+  const innerFlowRef = useRef<HTMLDivElement>(null);
+  const [contentFitScale, setContentFitScale] = useState<number>(1);
+
   const orderedReports = useMemo(
     () => sortSubjectReportsByDisplayOrder(studentSummary.subjectReports, masterSubjects),
     [studentSummary.subjectReports, masterSubjects]
@@ -227,6 +246,22 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
 
   const displayYear = sessionName || exam.year || '2026';
 
+  // Resolve customizable marksheet title (falls back cleanly to default)
+  const resolvedMarksheetTitle = useMemo(() => {
+    const customBn = (settings.customTitleBn || '').trim();
+    const customEn = (settings.customTitleEn || '').trim();
+    const yearDisplay = isBn ? toBengaliNumber(displayYear) : displayYear;
+
+    if (isBn) {
+      if (!customBn) return `ফলাফল বিবরণী — ${yearDisplay}`;
+      return customBn.includes(yearDisplay) || customBn.includes(displayYear)
+        ? customBn
+        : `${customBn} — ${yearDisplay}`;
+    }
+    if (!customEn) return `Academic Transcript — ${yearDisplay}`;
+    return customEn.includes(displayYear) ? customEn : `${customEn} — ${yearDisplay}`;
+  }, [settings.customTitleBn, settings.customTitleEn, displayYear, isBn]);
+
   const qrValue = useMemo(
     () =>
       buildMarksheetQrPayload({
@@ -260,6 +295,55 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
   const sigGapPx = settings.signatureGapPx ?? 28;
   const qrSize = settings.qrSizePx ?? 68;
 
+  // Strict A4 Inner Auto-Fit Engine: guarantees content NEVER elongates the A4 page beyond 1123px
+  useLayoutEffect(() => {
+    const el = innerFlowRef.current;
+    if (!el) return;
+
+    const recomputeFit = () => {
+      const availableInnerHeight = A4_HEIGHT_PX - marginPx * 2 - 8;
+      const naturalHeight = el.scrollHeight;
+      if (naturalHeight > availableInnerHeight && naturalHeight > 0) {
+        const nextScale = Math.max(0.68, Math.min(1, availableInnerHeight / naturalHeight));
+        const rounded = Math.floor(nextScale * 1000) / 1000;
+        setContentFitScale(rounded);
+        onAutoFitChange?.(Math.round(rounded * 100));
+      } else {
+        setContentFitScale(1);
+        onAutoFitChange?.(100);
+      }
+    };
+
+    recomputeFit();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(recomputeFit);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, [
+    marginPx,
+    baseFontPx,
+    headerTitlePx,
+    cellPadY,
+    sectionGapPx,
+    logoSizePx,
+    photoW,
+    sigGapPx,
+    qrSize,
+    settings.showLogo,
+    settings.showStudentPhoto,
+    settings.showGradingScale,
+    settings.showBehaviorSection,
+    settings.showPolicyNote,
+    settings.showSignatures,
+    settings.showCombinedPaperTotal,
+    settings.qrPosition,
+    coreSubjectRows.length,
+    continuousReports.length,
+    student.id,
+    onAutoFitChange
+  ]);
+
   const borderClasses =
     settings.borderStyle === 'navy'
       ? 'border-2 border-indigo-800'
@@ -287,14 +371,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
 
   const showQrInHeader = settings.qrPosition === 'header_right';
   const showQrInBehaviorRight = settings.qrPosition === 'behavior_right';
-  const qrCaption =
-    settings.qrContentMode === 'result_summary'
-      ? isBn
-        ? 'ফলাফল সামারি'
-        : 'RESULT SUMMARY'
-      : isBn
-      ? 'ফলাফল যাচাই'
-      : 'VERIFY RESULT';
+  const qrEcLevel = settings.qrContentMode === 'result_summary' ? 'M' : 'L';
 
   const cellStyle: React.CSSProperties = {
     paddingTop: `${cellPadY}px`,
@@ -303,19 +380,33 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
     paddingRight: '6px'
   };
 
+  const innerAvailableHeight = A4_HEIGHT_PX - marginPx * 2 - 8;
+
   return (
     <div
       data-exact-sheet="true"
-      className={`pdf-page-sheet bg-white rounded-xl ${borderClasses} text-slate-900 font-sans mx-auto flex flex-col justify-between`}
+      className={`pdf-page-sheet bg-white rounded-xl ${borderClasses} text-slate-900 font-sans mx-auto relative overflow-hidden box-border`}
       style={{
-        width: '100%',
-        maxWidth: '794px',
-        minHeight: '1080px',
+        width: `${A4_WIDTH_PX}px`,
+        height: `${A4_HEIGHT_PX}px`,
+        minHeight: `${A4_HEIGHT_PX}px`,
+        maxHeight: `${A4_HEIGHT_PX}px`,
         padding: `${marginPx}px`,
         fontSize: `${baseFontPx}px`,
         lineHeight: 1.35
       }}
     >
+      <div
+        ref={innerFlowRef}
+        className="flex flex-col justify-between origin-top"
+        style={{
+          minHeight: `${innerAvailableHeight}px`,
+          transform: contentFitScale < 1 ? `scale(${contentFitScale})` : undefined,
+          transformOrigin: 'top center',
+          width: contentFitScale < 1 ? `${(100 / contentFitScale).toFixed(2)}%` : '100%',
+          marginLeft: contentFitScale < 1 ? `${-((100 / contentFitScale - 100) / 2).toFixed(2)}%` : undefined
+        }}
+      >
       <div style={{ display: 'flex', flexDirection: 'column', gap: `${sectionGapPx}px` }}>
         {/* 1. Institutional Header (Clean Logo without EIIN underneath) */}
         <div className={`flex items-center justify-between gap-3 pb-2.5 border-b-2 ${accentDividerClass}`}>
@@ -360,9 +451,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                 className="font-bold text-rose-700 inline-block border-b border-rose-300 pb-0.5"
                 style={{ fontSize: `${Math.max(13, baseFontPx + 3)}px` }}
               >
-                {isBn
-                  ? `ফলাফল বিবরণী — ${toBengaliNumber(displayYear)}`
-                  : `Academic Transcript — ${displayYear}`}
+                {resolvedMarksheetTitle}
               </h2>
             </div>
             <p className="font-semibold text-slate-700" style={{ fontSize: `${Math.max(10.5, baseFontPx)}px` }}>
@@ -391,11 +480,8 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
             )}
 
             {showQrInHeader && (
-              <div className="p-1 border border-slate-300 rounded bg-white flex flex-col items-center">
-                <QRCodeSVG value={qrValue} size={Math.min(qrSize, 66)} level="M" />
-                <span className="text-[7px] font-mono text-slate-600 font-bold mt-0.5">
-                  {qrCaption}
-                </span>
+              <div className="p-1.5 border border-slate-300 rounded bg-white flex items-center justify-center">
+                <QRCodeSVG value={qrValue} size={Math.min(qrSize, 68)} level={qrEcLevel} includeMargin={false} />
               </div>
             )}
           </div>
@@ -702,19 +788,26 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                   <th className="border border-slate-800 text-left pl-2.5" style={cellStyle}>
                     {isBn ? 'ধারাবাহিক মূল্যায়ন বিষয়' : 'Continuous Assessment Subject'}
                   </th>
-                  <th className="border border-slate-800 w-12" style={cellStyle}>MCQ</th>
-                  <th className="border border-slate-800 w-12" style={cellStyle}>CW</th>
-                  <th className="border border-slate-800 w-12" style={cellStyle}>Prac</th>
-                  <th className="border border-slate-800 w-12" style={cellStyle}>CT</th>
+                  <th className="border border-slate-800 w-20" style={cellStyle}>
+                    {isBn ? 'শ্রেণির কাজ' : 'Class Work'}
+                  </th>
+                  <th className="border border-slate-800 w-22" style={cellStyle}>
+                    {isBn ? 'অ্যাসাইনমেন্ট' : 'Assignment'}
+                  </th>
+                  <th className="border border-slate-800 w-22" style={cellStyle}>
+                    {isBn ? 'শ্রেণি অভিক্ষা' : 'Class Test'}
+                  </th>
                   <th className="border border-slate-800 w-14 bg-amber-100/50" style={cellStyle}>
                     {isBn ? 'মোট' : 'Total'}
                   </th>
                   {settings.showHighestMarks && (
-                    <th className="border border-slate-800 w-12 text-slate-700" style={cellStyle}>
-                      {isBn ? 'সর্বোচ্চ' : 'High'}
+                    <th className="border border-slate-800 w-14 text-slate-700" style={cellStyle}>
+                      {isBn ? 'সর্বোচ্চ' : 'Highest'}
                     </th>
                   )}
-                  <th className="border border-slate-800 w-12" style={cellStyle}>GP</th>
+                  <th className="border border-slate-800 w-14" style={cellStyle}>
+                    {isBn ? 'জিপি' : 'GP'}
+                  </th>
                   <th className="border border-slate-800 w-14" style={cellStyle}>
                     {isBn ? 'গ্রেড' : 'Grade'}
                   </th>
@@ -748,9 +841,6 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                         style={cellStyle}
                       >
                         {isBn ? sub.nameBn || sub.name : sub.name}
-                      </td>
-                      <td className="border border-slate-800 font-mono" style={cellStyle}>
-                        {ca.hasMarks && ca.mcq !== null ? (isBn ? toBengaliNumber(ca.mcq) : ca.mcq) : '—'}
                       </td>
                       <td className="border border-slate-800 font-mono" style={cellStyle}>
                         {ca.hasMarks && ca.cw !== null ? (isBn ? toBengaliNumber(ca.cw) : ca.cw) : '—'}
@@ -847,7 +937,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
           </div>
         </div>
 
-        {/* 6. Behavior & Co-curricular Section + Default Right-Side QR Reflow */}
+        {/* 6. Behavior & Co-curricular Section + Default Right-Side QR Reflow (Caption-Free Scannable QR) */}
         {(settings.showBehaviorSection || showQrInBehaviorRight) && (
           <div className="flex items-stretch gap-2.5">
             {settings.showBehaviorSection && (
@@ -913,13 +1003,10 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
 
             {showQrInBehaviorRight && (
               <div
-                className="shrink-0 p-2 rounded border border-slate-700 bg-white flex flex-col items-center justify-center text-center"
-                style={{ width: `${Math.max(88, qrSize + 26)}px` }}
+                className="shrink-0 p-2 rounded border border-slate-700 bg-white flex items-center justify-center"
+                style={{ width: `${Math.max(82, qrSize + 18)}px` }}
               >
-                <QRCodeSVG value={qrValue} size={qrSize} level="M" />
-                <span className="text-[7.5px] font-mono font-bold text-slate-700 mt-1 leading-none">
-                  {qrCaption}
-                </span>
+                <QRCodeSVG value={qrValue} size={qrSize} level={qrEcLevel} includeMargin={false} />
               </div>
             )}
           </div>
@@ -970,6 +1057,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 };
@@ -1037,13 +1125,46 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
     resetMarksheetSettings
   } = useAppStore();
 
-  // Merge defensively with defaults so newly added fields always have valid values
-  const marksheetSettings = useMemo<MarksheetStudioSettings>(
+  // Persisted baseline merged defensively with defaults
+  const persistedSettings = useMemo<MarksheetStudioSettings>(
     () => ({ ...defaultMarksheetSettings, ...(rawSettings || {}) }),
     [rawSettings]
   );
 
+  // Local draft for live studio editing + explicit Save Layout Settings action
+  const [draftSettings, setDraftSettings] = useState<MarksheetStudioSettings>(persistedSettings);
+  const [justSaved, setJustSaved] = useState(false);
+
+  useEffect(() => {
+    setDraftSettings(persistedSettings);
+  }, [persistedSettings]);
+
+  const hasUnsavedChanges = useMemo(
+    () => JSON.stringify(draftSettings) !== JSON.stringify(persistedSettings),
+    [draftSettings, persistedSettings]
+  );
+
+  const patchDraftSettings = (patch: Partial<MarksheetStudioSettings>) => {
+    setDraftSettings((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleSaveLayoutSettings = () => {
+    updateMarksheetSettings(draftSettings);
+    setJustSaved(true);
+    toast.success(
+      isBn ? 'মার্কশীট লেআউট সেটিংস সংরক্ষিত হয়েছে' : 'Marksheet layout settings saved'
+    );
+    setTimeout(() => setJustSaved(false), 2200);
+  };
+
+  const handleResetLayoutSettings = () => {
+    resetMarksheetSettings();
+    setDraftSettings({ ...defaultMarksheetSettings });
+    toast.success(isBn ? 'ডিফল্ট লেআউট পুনরুদ্ধার হয়েছে' : 'Default layout restored');
+  };
+
   const previewRef = useRef<HTMLDivElement>(null);
+  const previewStageRef = useRef<HTMLDivElement>(null);
   const bulkRenderRef = useRef<HTMLDivElement>(null);
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
@@ -1051,14 +1172,32 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
   );
   const [checkedStudentIds, setCheckedStudentIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
+  const [resultFilter, setResultFilter] = useState<'all' | 'passed' | 'failed' | 'a_plus'>('all');
+  const [sortBy, setSortBy] = useState<'roll' | 'merit' | 'name'>('roll');
   const [showControls, setShowControls] = useState(true);
   const [controlTab, setControlTab] = useState<'elements' | 'layout' | 'design' | 'qr'>('layout');
+  const [a4FitPct, setA4FitPct] = useState<number>(100);
+  const [stageScale, setStageScale] = useState<number>(1);
 
   const [bulkExportIds, setBulkExportIds] = useState<string[] | null>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [exportProgress, setExportProgress] = useState<{ current: number; total: number } | null>(
     null
   );
+
+  // Measure preview stage width so the fixed 794x1123px A4 sheet always fits cleanly without clipping
+  useEffect(() => {
+    const stageEl = previewStageRef.current;
+    if (!stageEl || typeof ResizeObserver === 'undefined') return;
+    const updateScale = () => {
+      const availW = Math.max(320, stageEl.clientWidth - 24);
+      setStageScale(availW < A4_WIDTH_PX ? Math.max(0.42, availW / A4_WIDTH_PX) : 1);
+    };
+    updateScale();
+    const ro = new ResizeObserver(updateScale);
+    ro.observe(stageEl);
+    return () => ro.disconnect();
+  }, [showControls]);
 
   const headTeacher = useMemo(() => {
     return (staff || []).find(
@@ -1111,6 +1250,23 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
     return map;
   }, [rankedStudents]);
 
+  const cohortQuickStats = useMemo(() => {
+    let passed = 0;
+    let failed = 0;
+    let aPlus = 0;
+    students.forEach((st) => {
+      const sum = summaryByStudentId.get(st.id);
+      if (sum?.isPassed) {
+        passed += 1;
+        if (sum.grade === 'A+') aPlus += 1;
+      } else {
+        failed += 1;
+      }
+    });
+    const passRate = students.length > 0 ? Math.round((passed / students.length) * 100) : 0;
+    return { total: students.length, passed, failed, aPlus, passRate };
+  }, [students, summaryByStudentId]);
+
   const highestMarksMap = useMemo(() => {
     const map: Record<string, number> = {};
     subjects.forEach((sub) => {
@@ -1141,19 +1297,57 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return students;
-    return students.filter((st) => {
+    const list = students.filter((st) => {
+      const sum = summaryByStudentId.get(st.id);
+      if (resultFilter === 'passed' && !sum?.isPassed) return false;
+      if (resultFilter === 'failed' && sum?.isPassed) return false;
+      if (resultFilter === 'a_plus' && sum?.grade !== 'A+') return false;
+
+      if (!q) return true;
       return (
         (st.name || '').toLowerCase().includes(q) ||
         (st.nameBn || '').toLowerCase().includes(q) ||
+        (st.fatherName || '').toLowerCase().includes(q) ||
+        (st.fatherNameBn || '').toLowerCase().includes(q) ||
+        String(st.mobile || st.guardianMobile || '').toLowerCase().includes(q) ||
         String(st.roll || '').toLowerCase().includes(q) ||
         String(st.studentId || '').toLowerCase().includes(q)
       );
     });
-  }, [students, searchQuery]);
 
-  const currentStudent = students.find((s) => s.id === selectedStudentId) || students[0];
+    return [...list].sort((a, b) => {
+      if (sortBy === 'merit') {
+        const sA = summaryByStudentId.get(a.id);
+        const sB = summaryByStudentId.get(b.id);
+        if (sA?.isPassed !== sB?.isPassed) return sA?.isPassed ? -1 : 1;
+        if ((sB?.gpa ?? 0) !== (sA?.gpa ?? 0)) return (sB?.gpa ?? 0) - (sA?.gpa ?? 0);
+        return (sB?.totalObtained ?? 0) - (sA?.totalObtained ?? 0);
+      }
+      if (sortBy === 'name') {
+        const nA = (isBn ? a.nameBn || a.name : a.name) || '';
+        const nB = (isBn ? b.nameBn || b.name : b.name) || '';
+        return nA.localeCompare(nB);
+      }
+      return (rollsMap[a.id] ?? 999999) - (rollsMap[b.id] ?? 999999);
+    });
+  }, [students, searchQuery, resultFilter, sortBy, summaryByStudentId, rollsMap, isBn]);
+
+  const currentStudent =
+    filteredStudents.find((s) => s.id === selectedStudentId) ||
+    students.find((s) => s.id === selectedStudentId) ||
+    filteredStudents[0] ||
+    students[0];
   const currentSummary = currentStudent ? summaryByStudentId.get(currentStudent.id) : undefined;
+  const currentIndexInFiltered = currentStudent
+    ? filteredStudents.findIndex((s) => s.id === currentStudent.id)
+    : -1;
+
+  const handleStepStudent = (delta: -1 | 1) => {
+    if (filteredStudents.length === 0) return;
+    const baseIdx = currentIndexInFiltered >= 0 ? currentIndexInFiltered : 0;
+    const nextIdx = (baseIdx + delta + filteredStudents.length) % filteredStudents.length;
+    setSelectedStudentId(filteredStudents[nextIdx].id);
+  };
 
   const toggleStudentCheck = (id: string) => {
     setCheckedStudentIds((prev) => {
@@ -1170,6 +1364,28 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
     } else {
       setCheckedStudentIds(new Set(filteredStudents.map((s) => s.id)));
     }
+  };
+
+  const selectPassedOnly = () => {
+    const passedIds = filteredStudents
+      .filter((st) => summaryByStudentId.get(st.id)?.isPassed)
+      .map((st) => st.id);
+    setCheckedStudentIds(new Set(passedIds));
+  };
+
+  const handleTestQrLink = () => {
+    if (!currentStudent || !currentSummary) return;
+    const url = buildMarksheetQrPayload({
+      mode: 'verify_link',
+      origin: typeof window !== 'undefined' ? window.location.origin : '',
+      institution,
+      exam,
+      className,
+      sessionName: sessionName || exam.year || '2026',
+      student: currentStudent,
+      studentSummary: currentSummary
+    });
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const handleDownloadSinglePdf = async () => {
@@ -1221,27 +1437,48 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
 
   if (!currentStudent || !currentSummary) {
     return (
-      <div className="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-500 text-xs">
-        {isBn ? 'কোনো শিক্ষার্থী পাওয়া যায়নি' : 'No students found'}
+      <div className="px-4 sm:px-6">
+        <div className="text-center py-12 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-500 text-xs">
+          {isBn ? 'কোনো শিক্ষার্থী পাওয়া যায়নি' : 'No students found'}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-3.5 px-4 sm:px-6 py-1">
       {/* Studio Top Command Bar */}
-      <div className="bg-white px-3.5 py-2.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2 print:hidden">
-        <div className="flex items-center gap-2">
+      <div className="bg-white dark:bg-slate-900 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 print:hidden">
+        <div className="flex flex-wrap items-center gap-2">
           <Users className="w-4 h-4 text-emerald-600" />
-          <span className="text-sm font-bold text-slate-900">
+          <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
             {isBn ? 'ফলাফল বিবরণী স্টুডিও' : 'Marksheet Studio'}
           </span>
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-slate-500 dark:text-slate-400">
             ({isBn ? `${toBengaliNumber(students.length)} জন` : `${students.length} Students`})
+          </span>
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+            <Lock className="w-2.5 h-2.5 text-emerald-600" />
+            <span>
+              {isBn
+                ? `A4 ফিক্সড${a4FitPct < 100 ? ` • অটো-ফিট ${toBengaliNumber(a4FitPct)}%` : ''}`
+                : `A4 Fixed${a4FitPct < 100 ? ` • Auto-fit ${a4FitPct}%` : ''}`}
+            </span>
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {hasUnsavedChanges && (
+            <button
+              type="button"
+              onClick={handleSaveLayoutSettings}
+              className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-2xs"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{isBn ? 'লেআউট সংরক্ষণ' : 'Save Layout'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleDownloadSinglePdf}
@@ -1308,7 +1545,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
             className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 transition-colors cursor-pointer ${
               showControls
                 ? 'bg-indigo-600 text-white border-indigo-600'
-                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -1317,138 +1554,280 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
         </div>
       </div>
 
-      {/* 3-Pane Desktop Studio: Left = Students | Center = Live Preview | Right = Layout Control Panel */}
-      <div className="flex flex-col xl:flex-row gap-3 items-start">
-        {/* 1. Left: Student Selection Panel */}
-        <div className="w-full xl:w-56 shrink-0 bg-white rounded-xl border border-slate-200 flex flex-col max-h-[75vh] overflow-hidden print:hidden">
-          <div className="p-2.5 border-b border-slate-200 space-y-2 shrink-0">
+      {/* 3-Pane Desktop Studio: Left = Smart Student Finder | Center = Strict A4 Preview | Right = Saved Layout Studio */}
+      <div className="flex flex-col xl:flex-row gap-4 items-start">
+        {/* 1. Left: Rich Smart Student Search & Filter Panel */}
+        <div className="w-full xl:w-72 shrink-0 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col max-h-[82vh] overflow-hidden print:hidden shadow-2xs">
+          {/* Cohort Summary Strip + Quick Prev/Next Stepper */}
+          <div className="px-3 py-2 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[11px] font-semibold">
+              <span className="text-emerald-700 dark:text-emerald-400">
+                {isBn
+                  ? `পাস ${toBengaliNumber(cohortQuickStats.passRate)}%`
+                  : `Pass ${cohortQuickStats.passRate}%`}
+              </span>
+              <span className="text-slate-300 dark:text-slate-600">•</span>
+              <span className="text-indigo-700 dark:text-indigo-400">
+                A+: {isBn ? toBengaliNumber(cohortQuickStats.aPlus) : cohortQuickStats.aPlus}
+              </span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleStepStudent(-1)}
+                title={isBn ? 'পূর্ববর্তী শিক্ষার্থী' : 'Previous Student'}
+                className="p-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[10px] font-mono text-slate-500 px-1 tabular-nums">
+                {filteredStudents.length > 0
+                  ? `${isBn ? toBengaliNumber(Math.max(1, currentIndexInFiltered + 1)) : Math.max(1, currentIndexInFiltered + 1)}/${isBn ? toBengaliNumber(filteredStudents.length) : filteredStudents.length}`
+                  : '0/0'}
+              </span>
+              <button
+                type="button"
+                onClick={() => handleStepStudent(1)}
+                title={isBn ? 'পরবর্তী শিক্ষার্থী' : 'Next Student'}
+                className="p-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Search + Status Filter Chips + Sort */}
+          <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={isBn ? 'নাম বা রোল...' : 'Search name/roll...'}
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-indigo-500"
+                placeholder={isBn ? 'নাম, রোল, আইডি বা পিতার নাম...' : 'Search name, roll, ID, father...'}
+                className="w-full pl-8 pr-7 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none focus:border-indigo-500 text-slate-900 dark:text-slate-100"
               />
-            </div>
-
-            <div className="flex items-center justify-between text-[11px]">
-              <button
-                type="button"
-                onClick={toggleSelectAll}
-                className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
-              >
-                {checkedStudentIds.size === filteredStudents.length && filteredStudents.length > 0 ? (
-                  <CheckSquare className="w-3.5 h-3.5" />
-                ) : (
-                  <Square className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {checkedStudentIds.size === filteredStudents.length && filteredStudents.length > 0
-                    ? isBn
-                      ? 'সব বাতিল'
-                      : 'Clear'
-                    : isBn
-                    ? 'সব নির্বাচন'
-                    : 'Select All'}
-                </span>
-              </button>
-              <span className="text-slate-500 font-medium">
-                {isBn
-                  ? `${toBengaliNumber(checkedStudentIds.size)} নির্বাচিত`
-                  : `${checkedStudentIds.size} sel.`}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-            {filteredStudents.map((st) => {
-              const sum = summaryByStudentId.get(st.id);
-              const isActive = st.id === currentStudent.id;
-              const isChecked = checkedStudentIds.has(st.id);
-              return (
-                <div
-                  key={st.id}
-                  onClick={() => setSelectedStudentId(st.id)}
-                  className={`px-2.5 py-2 flex items-center gap-2 cursor-pointer transition-colors text-xs ${
-                    isActive ? 'bg-indigo-50 border-l-2 border-indigo-600' : 'hover:bg-slate-50'
-                  }`}
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
                 >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => toggleStudentCheck(st.id)}
-                    aria-label={st.name}
-                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-slate-900 truncate">
-                      {isBn ? st.nameBn || st.name : st.name}
-                    </div>
-                    <div className="text-[10px] text-slate-500 flex items-center gap-1.5">
-                      <span>
-                        {isBn
-                          ? `রোল: ${toBengaliNumber(st.roll || '—')}`
-                          : `Roll: ${st.roll || '—'}`}
-                      </span>
-                      <span className="font-mono font-bold text-slate-700">
-                        {sum ? sum.gpa.toFixed(2) : '0.00'}
-                      </span>
-                    </div>
-                  </div>
-                  <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                      sum?.isPassed ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Filter Pills */}
+            <div className="grid grid-cols-4 gap-1 text-[10px] font-semibold">
+              {(
+                [
+                  { id: 'all', bn: 'সব', en: 'All', count: cohortQuickStats.total },
+                  { id: 'passed', bn: 'পাস', en: 'Pass', count: cohortQuickStats.passed },
+                  { id: 'failed', bn: 'ফেল', en: 'Fail', count: cohortQuickStats.failed },
+                  { id: 'a_plus', bn: 'A+', en: 'A+', count: cohortQuickStats.aPlus }
+                ] as const
+              ).map((f) => {
+                const active = resultFilter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setResultFilter(f.id)}
+                    className={`py-1 px-1 rounded-md border text-center transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-indigo-600 text-white border-indigo-600'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                     }`}
                   >
-                    {sum?.grade || '-'}
+                    <div>{isBn ? f.bn : f.en}</div>
+                    <div className={`text-[9px] font-mono ${active ? 'text-indigo-100' : 'text-slate-400'}`}>
+                      {isBn ? toBengaliNumber(f.count) : f.count}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Sort & Bulk Selection Controls */}
+            <div className="flex items-center justify-between gap-2 text-[11px] pt-0.5">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={toggleSelectAll}
+                  className="inline-flex items-center gap-1 font-semibold text-indigo-700 dark:text-indigo-400 hover:text-indigo-900 cursor-pointer"
+                >
+                  {checkedStudentIds.size === filteredStudents.length && filteredStudents.length > 0 ? (
+                    <CheckSquare className="w-3.5 h-3.5" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {checkedStudentIds.size === filteredStudents.length && filteredStudents.length > 0
+                      ? isBn
+                        ? 'বাতিল'
+                        : 'Clear'
+                      : isBn
+                      ? 'সব'
+                      : 'All'}
                   </span>
-                </div>
-              );
-            })}
+                </button>
+                <button
+                  type="button"
+                  onClick={selectPassedOnly}
+                  className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  {isBn ? 'শুধু পাস' : 'Pass only'}
+                </button>
+              </div>
+
+              <div className="inline-flex items-center gap-1 text-[10px] text-slate-500">
+                <ArrowUpDown className="w-3 h-3 shrink-0" />
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as 'roll' | 'merit' | 'name')}
+                  aria-label={isBn ? 'ক্রম' : 'Sort'}
+                  className="bg-transparent font-semibold text-slate-700 dark:text-slate-300 focus:outline-none cursor-pointer"
+                >
+                  <option value="roll">{isBn ? 'রোল' : 'Roll'}</option>
+                  <option value="merit">{isBn ? 'মেধাক্রম' : 'Merit'}</option>
+                  <option value="name">{isBn ? 'নাম' : 'Name'}</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Rich Student Directory List */}
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 custom-scrollbar">
+            {filteredStudents.length === 0 ? (
+              <div className="py-10 px-4 text-center text-xs text-slate-400">
+                {isBn ? 'ফিল্টার অনুযায়ী কোনো শিক্ষার্থী নেই' : 'No matching students'}
+              </div>
+            ) : (
+              filteredStudents.map((st) => {
+                const sum = summaryByStudentId.get(st.id);
+                const isActive = st.id === currentStudent.id;
+                const isChecked = checkedStudentIds.has(st.id);
+                return (
+                  <div
+                    key={st.id}
+                    onClick={() => setSelectedStudentId(st.id)}
+                    className={`px-3 py-2 flex items-center gap-2.5 cursor-pointer transition-colors text-xs ${
+                      isActive
+                        ? 'bg-indigo-50/90 dark:bg-indigo-950/50 border-l-2 border-indigo-600'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => toggleStudentCheck(st.id)}
+                      aria-label={st.name}
+                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {isBn ? st.nameBn || st.name : st.name}
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5 tabular-nums">
+                        <span>
+                          {isBn
+                            ? `রোল: ${toBengaliNumber(st.roll || '—')}`
+                            : `Roll: ${st.roll || '—'}`}
+                        </span>
+                        <span>•</span>
+                        <span className="font-mono font-bold text-slate-700 dark:text-slate-200">
+                          GPA {sum ? (isBn ? toBengaliNumber(sum.gpa.toFixed(2)) : sum.gpa.toFixed(2)) : '0.00'}
+                        </span>
+                        {sum?.isPassed && (
+                          <>
+                            <span>•</span>
+                            <span className="text-indigo-700 dark:text-indigo-400 font-semibold">
+                              {isBn ? toBengaliRank(sum.rank) : `#${sum.rank}`}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 font-mono ${
+                        sum?.grade === 'A+'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : sum?.isPassed
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-rose-50 text-rose-700'
+                      }`}
+                    >
+                      {sum?.grade || '-'}
+                    </span>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
 
-        {/* 2. Center: Live Marksheet Preview */}
-        <div className="flex-1 min-w-0 w-full overflow-x-auto">
-          <div ref={previewRef}>
-            <MarksheetDocumentSheet
-              student={currentStudent}
-              studentSummary={currentSummary}
-              institution={institution}
-              exam={exam}
-              className={className}
-              sectionName={sectionName}
-              groupName={groupName}
-              sessionName={sessionName}
-              gradingRules={gradingRules}
-              examResults={examResults}
-              highestMarksMap={highestMarksMap}
-              masterSubjects={masterSubjects || []}
-              masterReligions={masterReligions || []}
-              settings={marksheetSettings}
-              principalName={principalName}
-              principalSignatureUrl={principalSignatureUrl}
-              isBn={isBn}
-            />
+        {/* 2. Center: Strict Fixed-A4 Live Marksheet Preview Stage */}
+        <div
+          ref={previewStageRef}
+          className="flex-1 min-w-0 w-full flex justify-center overflow-hidden bg-slate-100/80 dark:bg-slate-900/50 rounded-xl border border-slate-200/80 dark:border-slate-800 p-3"
+        >
+          <div
+            style={{
+              width: `${Math.round(A4_WIDTH_PX * stageScale)}px`,
+              height: `${Math.round(A4_HEIGHT_PX * stageScale)}px`,
+              position: 'relative'
+            }}
+          >
+            <div
+              ref={previewRef}
+              style={{
+                width: `${A4_WIDTH_PX}px`,
+                height: `${A4_HEIGHT_PX}px`,
+                transform: stageScale < 1 ? `scale(${stageScale})` : undefined,
+                transformOrigin: 'top left'
+              }}
+              className="shadow-md rounded-xl"
+            >
+              <MarksheetDocumentSheet
+                student={currentStudent}
+                studentSummary={currentSummary}
+                institution={institution}
+                exam={exam}
+                className={className}
+                sectionName={sectionName}
+                groupName={groupName}
+                sessionName={sessionName}
+                gradingRules={gradingRules}
+                examResults={examResults}
+                highestMarksMap={highestMarksMap}
+                masterSubjects={masterSubjects || []}
+                masterReligions={masterReligions || []}
+                settings={draftSettings}
+                principalName={principalName}
+                principalSignatureUrl={principalSignatureUrl}
+                isBn={isBn}
+                onAutoFitChange={setA4FitPct}
+              />
+            </div>
           </div>
         </div>
 
-        {/* 3. Right: Professional Tabbed Studio Layout Control Panel (Persisted to DB) */}
+        {/* 3. Right: Professional Tabbed Studio Layout Control Panel (With Explicit Save + Custom Title) */}
         {showControls && (
-          <aside className="w-full xl:w-72 shrink-0 bg-white rounded-xl border border-slate-200 flex flex-col overflow-hidden print:hidden xl:sticky xl:top-0">
-            <div className="px-3 py-2.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+          <aside className="w-full xl:w-76 shrink-0 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden print:hidden xl:sticky xl:top-0 shadow-2xs">
+            <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                 <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600" />
                 <span>{isBn ? 'লেআউট ও ডিজাইন কন্ট্রোল' : 'Layout Studio Controls'}</span>
               </span>
               <button
                 type="button"
-                onClick={resetMarksheetSettings}
+                onClick={handleResetLayoutSettings}
                 title={isBn ? 'ডিফল্ট রিসেট' : 'Reset Defaults'}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>{isBn ? 'রিসেট' : 'Reset'}</span>
@@ -1456,7 +1835,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
             </div>
 
             {/* 4 Compact Icon Tabs */}
-            <div className="grid grid-cols-4 gap-1 p-1.5 bg-slate-100/80 border-b border-slate-200 text-[11px]">
+            <div className="grid grid-cols-4 gap-1 p-1.5 bg-slate-100/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 text-[11px]">
               {(
                 [
                   { id: 'layout', bn: 'লেআউট', en: 'Layout', icon: Type },
@@ -1474,8 +1853,8 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                     onClick={() => setControlTab(t.id)}
                     className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg font-semibold transition-colors cursor-pointer ${
                       active
-                        ? 'bg-white text-indigo-700 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-400 shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5" />
@@ -1486,62 +1865,103 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
             </div>
 
             {/* Active Tab Controls */}
-            <div className="p-3 space-y-3.5 text-xs">
+            <div className="p-3.5 space-y-3.5 text-xs max-h-[60vh] overflow-y-auto custom-scrollbar">
               {controlTab === 'layout' && (
                 <>
+                  {/* Customizable Marksheet Title Control */}
+                  <div className="space-y-1.5 pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <label className="text-[11px] font-bold text-slate-800 dark:text-slate-200 block">
+                      {isBn ? 'মার্কশীটের নাম / শিরোনাম' : 'Marksheet Title'}
+                    </label>
+                    <input
+                      type="text"
+                      value={isBn ? draftSettings.customTitleBn || '' : draftSettings.customTitleEn || ''}
+                      onChange={(e) =>
+                        patchDraftSettings(
+                          isBn
+                            ? { customTitleBn: e.target.value }
+                            : { customTitleEn: e.target.value }
+                        )
+                      }
+                      placeholder={
+                        isBn ? 'যেমন: ফলাফল বিবরণী / প্রগতিপত্র' : 'e.g. Academic Transcript / Progress Report'
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                    />
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {(isBn
+                        ? ['ফলাফল বিবরণী', 'একাডেমিক ট্রান্সক্রিপ্ট', 'প্রগতিপত্র', 'নম্বরপত্র']
+                        : ['Academic Transcript', 'Progress Report', 'Marksheet', 'Result Sheet']
+                      ).map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() =>
+                            patchDraftSettings(
+                              isBn ? { customTitleBn: preset } : { customTitleEn: preset }
+                            )
+                          }
+                          className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 hover:text-indigo-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 cursor-pointer"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <SliderControl
                     label={isBn ? 'পেজ মার্জিন' : 'Page Margin'}
-                    value={marksheetSettings.pageMarginMm}
+                    value={draftSettings.pageMarginMm}
                     min={6}
                     max={22}
                     step={1}
                     unit="mm"
-                    onChange={(v) => updateMarksheetSettings({ pageMarginMm: v })}
+                    onChange={(v) => patchDraftSettings({ pageMarginMm: v })}
                   />
                   <SliderControl
                     label={isBn ? 'মূল ফন্ট সাইজ' : 'Base Font Size'}
-                    value={marksheetSettings.baseFontSizePx}
+                    value={draftSettings.baseFontSizePx}
                     min={9.5}
                     max={14}
                     step={0.5}
                     unit="px"
-                    onChange={(v) => updateMarksheetSettings({ baseFontSizePx: v })}
+                    onChange={(v) => patchDraftSettings({ baseFontSizePx: v })}
                   />
                   <SliderControl
                     label={isBn ? 'প্রতিষ্ঠানের নামের ফন্ট' : 'Header Title Size'}
-                    value={marksheetSettings.headerTitleSizePx}
+                    value={draftSettings.headerTitleSizePx}
                     min={16}
                     max={26}
                     step={1}
                     unit="px"
-                    onChange={(v) => updateMarksheetSettings({ headerTitleSizePx: v })}
+                    onChange={(v) => patchDraftSettings({ headerTitleSizePx: v })}
                   />
                   <SliderControl
                     label={isBn ? 'টেবিল রো হাইট / প্যাডিং' : 'Row Height / Padding'}
-                    value={marksheetSettings.rowPaddingY}
+                    value={draftSettings.rowPaddingY}
                     min={2}
                     max={10}
                     step={0.5}
                     unit="px"
-                    onChange={(v) => updateMarksheetSettings({ rowPaddingY: v })}
+                    onChange={(v) => patchDraftSettings({ rowPaddingY: v })}
                   />
                   <SliderControl
                     label={isBn ? 'সেকশন স্পেসিং' : 'Section Spacing'}
-                    value={marksheetSettings.sectionGapPx}
+                    value={draftSettings.sectionGapPx}
                     min={4}
                     max={18}
                     step={1}
                     unit="px"
-                    onChange={(v) => updateMarksheetSettings({ sectionGapPx: v })}
+                    onChange={(v) => patchDraftSettings({ sectionGapPx: v })}
                   />
                   <SliderControl
                     label={isBn ? 'স্বাক্ষর ঘরের দূরত্ব' : 'Signature Top Gap'}
-                    value={marksheetSettings.signatureGapPx}
+                    value={draftSettings.signatureGapPx}
                     min={12}
                     max={56}
                     step={2}
                     unit="px"
-                    onChange={(v) => updateMarksheetSettings({ signatureGapPx: v })}
+                    onChange={(v) => patchDraftSettings({ signatureGapPx: v })}
                   />
                 </>
               )}
@@ -1550,25 +1970,25 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                 <>
                   <SliderControl
                     label={isBn ? 'প্রতিষ্ঠানের লোগো সাইজ' : 'Logo Size'}
-                    value={marksheetSettings.logoSizePx}
+                    value={draftSettings.logoSizePx}
                     min={36}
                     max={88}
                     step={2}
                     unit="px"
-                    onChange={(v) => updateMarksheetSettings({ logoSizePx: v })}
+                    onChange={(v) => patchDraftSettings({ logoSizePx: v })}
                   />
                   <SliderControl
                     label={isBn ? 'শিক্ষার্থীর ছবির প্রস্থ' : 'Student Photo Width'}
-                    value={marksheetSettings.photoWidthPx}
+                    value={draftSettings.photoWidthPx}
                     min={44}
                     max={80}
                     step={2}
                     unit="px"
-                    onChange={(v) => updateMarksheetSettings({ photoWidthPx: v })}
+                    onChange={(v) => patchDraftSettings({ photoWidthPx: v })}
                   />
 
-                  <div className="space-y-1.5 pt-1 border-t border-slate-100">
-                    <label className="text-[11px] font-semibold text-slate-700 block">
+                  <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block">
                       {isBn ? 'বর্ডার ও থিম স্টাইল' : 'Frame & Border Theme'}
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -1584,11 +2004,11 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                         <button
                           key={opt.id}
                           type="button"
-                          onClick={() => updateMarksheetSettings({ borderStyle: opt.id })}
+                          onClick={() => patchDraftSettings({ borderStyle: opt.id })}
                           className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                            marksheetSettings.borderStyle === opt.id
+                            draftSettings.borderStyle === opt.id
                               ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                           }`}
                         >
                           {isBn ? opt.bn : opt.en}
@@ -1621,16 +2041,16 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                   ).map((item) => (
                     <label
                       key={item.key}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-slate-100 cursor-pointer select-none"
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 hover:bg-slate-100 cursor-pointer select-none"
                     >
-                      <span className="font-medium text-slate-800">
+                      <span className="font-medium text-slate-800 dark:text-slate-200">
                         {isBn ? item.bn : item.en}
                       </span>
                       <input
                         type="checkbox"
-                        checked={Boolean(marksheetSettings[item.key])}
+                        checked={Boolean(draftSettings[item.key])}
                         onChange={(e) =>
-                          updateMarksheetSettings({ [item.key]: e.target.checked })
+                          patchDraftSettings({ [item.key]: e.target.checked })
                         }
                         className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
                       />
@@ -1642,7 +2062,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
               {controlTab === 'qr' && (
                 <div className="space-y-3.5">
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-semibold text-slate-700 block">
+                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block">
                       {isBn ? 'QR কোডের অবস্থান' : 'QR Code Position'}
                     </label>
                     <div className="grid grid-cols-1 gap-1.5">
@@ -1656,11 +2076,11 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                         <button
                           key={opt.id}
                           type="button"
-                          onClick={() => updateMarksheetSettings({ qrPosition: opt.id })}
+                          onClick={() => patchDraftSettings({ qrPosition: opt.id })}
                           className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold text-left border transition-colors cursor-pointer ${
-                            marksheetSettings.qrPosition === opt.id
+                            draftSettings.qrPosition === opt.id
                               ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                           }`}
                         >
                           {isBn ? opt.bn : opt.en}
@@ -1669,8 +2089,8 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                     </div>
                   </div>
 
-                  <div className="space-y-1.5 pt-2 border-t border-slate-100">
-                    <label className="text-[11px] font-semibold text-slate-700 block">
+                  <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 block">
                       {isBn ? 'QR কোড স্ক্যান করলে যা দেখাবে' : 'QR Code Content'}
                     </label>
                     <div className="grid grid-cols-1 gap-1.5">
@@ -1679,15 +2099,15 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                           {
                             id: 'verify_link',
                             bn: 'অনলাইন ভেরিফাই লিংক',
-                            en: 'Online Verification Link',
-                            descBn: 'স্ক্যান করলে ফলাফল যাচাই পাতায় যাবে',
-                            descEn: 'Opens verification URL when scanned'
+                            en: 'Verification Portal Link',
+                            descBn: 'স্ক্যান করলে ফলাফল যাচাই পাতায় ফলাফল খুলবে',
+                            descEn: 'Opens verified result portal with embedded snapshot'
                           },
                           {
                             id: 'result_summary',
                             bn: 'রেজাল্ট সামারি (অফলাইন টেক্সট)',
                             en: 'Result Summary (Offline Text)',
-                            descBn: 'শিক্ষার্থীর নাম, রোল, নম্বর, GPA ও মেধাক্রম দেখাবে',
+                            descBn: 'ইন্টারনেট ছাড়াই নাম, রোল, নম্বর, GPA ও মেধাক্রম দেখাবে',
                             descEn: 'Displays name, roll, marks, GPA & merit directly'
                           }
                         ] as const
@@ -1695,15 +2115,15 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                         <button
                           key={opt.id}
                           type="button"
-                          onClick={() => updateMarksheetSettings({ qrContentMode: opt.id })}
+                          onClick={() => patchDraftSettings({ qrContentMode: opt.id })}
                           className={`px-2.5 py-2 rounded-lg text-left border transition-colors cursor-pointer ${
-                            marksheetSettings.qrContentMode === opt.id
-                              ? 'bg-indigo-50 text-indigo-950 border-indigo-500'
-                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            draftSettings.qrContentMode === opt.id
+                              ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-950 dark:text-indigo-100 border-indigo-500'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
                           }`}
                         >
                           <div className="text-[11px] font-bold">{isBn ? opt.bn : opt.en}</div>
-                          <div className="text-[10px] text-slate-500 mt-0.5">
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
                             {isBn ? opt.descBn : opt.descEn}
                           </div>
                         </button>
@@ -1711,19 +2131,63 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-slate-100">
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
                     <SliderControl
                       label={isBn ? 'QR কোড সাইজ' : 'QR Code Size'}
-                      value={marksheetSettings.qrSizePx}
+                      value={draftSettings.qrSizePx}
                       min={48}
                       max={92}
                       step={2}
                       unit="px"
-                      onChange={(v) => updateMarksheetSettings({ qrSizePx: v })}
+                      onChange={(v) => patchDraftSettings({ qrSizePx: v })}
                     />
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={handleTestQrLink}
+                    className="w-full py-2 px-3 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 text-indigo-800 dark:text-indigo-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>{isBn ? 'যাচাই পাতা প্রিভিউ করুন' : 'Open QR Verification Page'}</span>
+                  </button>
                 </div>
               )}
+            </div>
+
+            {/* Persistent Save Layout Settings Footer */}
+            <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900 space-y-1.5">
+              <button
+                type="button"
+                onClick={handleSaveLayoutSettings}
+                className={`w-full py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  hasUnsavedChanges
+                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
+                    : justSaved
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-800 hover:bg-slate-900 text-white'
+                }`}
+              >
+                {justSaved ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>{isBn ? 'সেটিংস সংরক্ষিত' : 'Settings Saved'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      {hasUnsavedChanges
+                        ? isBn
+                          ? 'লেআউট সেটিংস সংরক্ষণ করুন'
+                          : 'Save Layout Settings'
+                        : isBn
+                        ? 'সেটিংস সংরক্ষিত আছে'
+                        : 'Layout Settings Saved'}
+                    </span>
+                  </>
+                )}
+              </button>
             </div>
           </aside>
         )}
@@ -1737,7 +2201,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
             position: 'fixed',
             top: 0,
             left: '-99999px',
-            width: '794px',
+            width: `${A4_WIDTH_PX}px`,
             pointerEvents: 'none'
           }}
         >
@@ -1762,7 +2226,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                   highestMarksMap={highestMarksMap}
                   masterSubjects={masterSubjects || []}
                   masterReligions={masterReligions || []}
-                  settings={marksheetSettings}
+                  settings={draftSettings}
                   principalName={principalName}
                   principalSignatureUrl={principalSignatureUrl}
                   isBn={isBn}

@@ -1593,6 +1593,17 @@ export interface MarksheetStudioSettings {
  photoWidthPx: number;
  signatureGapPx: number;
  borderStyle: MarksheetBorderStyle;
+ customTitleBn?: string;
+ customTitleEn?: string;
+}
+
+export type UiThemeMode = 'light' | 'dark' | 'system';
+export type UiDensityMode = 'comfortable' | 'compact';
+
+export interface UiPreferences {
+ theme: UiThemeMode;
+ density: UiDensityMode;
+ sidebarCollapsed: boolean;
 }
 
 export type AttestationStudentType = 'currently_studying' | 'previously_studied';

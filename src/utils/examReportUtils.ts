@@ -584,9 +584,54 @@ export function paginateRows<T>(
   return pages;
 }
 
+export interface MarksheetQrSnapshot {
+  i: string; // Institution
+  eiin?: string;
+  e: string; // Exam
+  c: string; // Class
+  y: string; // Year/Session
+  n: string; // Student Name
+  r: string; // Roll
+  s: string; // Student ID
+  t: number; // Total Obtained
+  m: number; // Total Max
+  g: string; // GPA
+  gr: string; // Grade
+  p: 0 | 1; // Passed flag
+  rk?: number; // Merit Rank
+}
+
+function encodeBase64UrlUtf8(input: string): string {
+  try {
+    const bytes = new TextEncoder().encode(input);
+    let binary = '';
+    bytes.forEach((b) => {
+      binary += String.fromCharCode(b);
+    });
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  } catch {
+    return '';
+  }
+}
+
+export function decodeMarksheetQrToken(token: string | null | undefined): MarksheetQrSnapshot | null {
+  if (!token) return null;
+  try {
+    const padded = token.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((token.length + 3) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    const json = new TextDecoder().decode(bytes);
+    const parsed = JSON.parse(json) as Partial<MarksheetQrSnapshot>;
+    if (typeof parsed !== 'object' || !parsed || !parsed.n || !parsed.g) return null;
+    return parsed as MarksheetQrSnapshot;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Generates the QR payload for a student's marksheet according to the selected mode:
- * - 'verify_link': Official verification URL
+ * - 'verify_link': Fully functional verification URL (works locally with live DB AND cross-device via compact snapshot token)
  * - 'result_summary': Compact human-readable result summary directly scannable offline
  */
 export function buildMarksheetQrPayload(params: {
@@ -610,6 +655,8 @@ export function buildMarksheetQrPayload(params: {
     studentSummary
   } = params;
 
+  const yearStr = sessionName || exam.year || '2026';
+
   if (mode === 'result_summary') {
     const inst = institution?.name || institution?.nameBn || 'Institution';
     const examTitle = exam.name || exam.nameBn || 'Exam';
@@ -618,7 +665,7 @@ export function buildMarksheetQrPayload(params: {
       studentSummary.isPassed && studentSummary.rank ? ` | Merit: #${studentSummary.rank}` : '';
     return [
       inst,
-      `${examTitle} (${sessionName})`,
+      `${examTitle} (${yearStr})`,
       `Name: ${student.name || student.nameBn}`,
       `Class: ${className} | Roll: ${student.roll || '-'} | ID: ${student.studentId || '-'}`,
       `Marks: ${studentSummary.totalObtained}/${studentSummary.totalMaxMarks} | GPA: ${studentSummary.gpa.toFixed(
@@ -628,8 +675,38 @@ export function buildMarksheetQrPayload(params: {
     ].join('\n');
   }
 
-  return `${origin}/#/verify/progress?id=${student.id}&term=${exam.id}&roll=${
+  // Prefer web origin; if running inside file:// desktop bundle and institution website exists, use it
+  let resolvedOrigin = origin;
+  if ((!resolvedOrigin || resolvedOrigin.startsWith('file://') || resolvedOrigin === 'null') && institution?.website) {
+    const cleanWeb = institution.website.trim().replace(/\/+$/, '');
+    resolvedOrigin = /^https?:\/\//i.test(cleanWeb) ? cleanWeb : `https://${cleanWeb}`;
+  }
+
+  const snapshot: MarksheetQrSnapshot = {
+    i: institution?.nameBn || institution?.name || 'Institution',
+    eiin: institution?.eiin || undefined,
+    e: exam.nameBn || exam.name || 'Exam',
+    c: className,
+    y: yearStr,
+    n: student.nameBn || student.name || '',
+    r: String(student.roll || ''),
+    s: String(student.studentId || ''),
+    t: studentSummary.totalObtained,
+    m: studentSummary.totalMaxMarks,
+    g: studentSummary.gpa.toFixed(2),
+    gr: studentSummary.grade,
+    p: studentSummary.isPassed ? 1 : 0,
+    rk: studentSummary.isPassed && studentSummary.rank ? studentSummary.rank : undefined
+  };
+
+  const encoded = encodeBase64UrlUtf8(JSON.stringify(snapshot));
+  const baseUrl = `${resolvedOrigin}/#/verify/progress?id=${encodeURIComponent(
+    student.id
+  )}&term=${encodeURIComponent(exam.id)}&roll=${encodeURIComponent(
     student.roll || ''
-  }&year=${sessionName || exam.year || '2026'}`;
+  )}&year=${encodeURIComponent(yearStr)}`;
+
+  return encoded ? `${baseUrl}&v=${encoded}` : baseUrl;
 }
+
 

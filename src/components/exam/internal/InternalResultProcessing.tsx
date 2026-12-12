@@ -516,19 +516,19 @@ export const InternalResultProcessing: React.FC<InternalResultProcessingProps> =
 
       {/* Focused Report Workspace Modal */}
       {activeModal !== 'none' && (
-        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-hidden">
-          <div className="bg-white rounded-2xl w-full max-w-[96vw] h-[94vh] flex flex-col shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-5 overflow-hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 w-full max-w-[96vw] h-[94vh] flex flex-col shadow-2xl overflow-hidden">
             {/* Modal Header */}
-            <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
+            <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/60 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="font-bold text-sm text-slate-900 truncate">
+                <span className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
                   {activeModal === 'blank_form' && (isBn ? 'ব্লাঙ্ক নম্বর ফর্দ' : 'Blank Marks Entry Sheet')}
                   {activeModal === 'merit' && (isBn ? 'মেধাতালিকা' : 'Merit List')}
                   {activeModal === 'tabulation' && (isBn ? 'ট্যাবুলেশন শীট' : 'Tabulation Sheet')}
                   {activeModal === 'marksheet' && (isBn ? 'ফলাফল বিবরণী স্টুডিও' : 'Marksheet Studio')}
                   {activeModal === 'analytics' && (isBn ? 'ফলাফল বিশ্লেষণ' : 'Result Analytics')}
                 </span>
-                <span className="text-xs px-2 py-0.5 rounded bg-slate-200/80 text-slate-700 font-semibold shrink-0">
+                <span className="text-xs px-2 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold shrink-0">
                   {selectedClass}
                   {selectedGroupLabel ? ` • ${selectedGroupLabel}` : ''}
                   {selectedSectionLabel ? ` • ${selectedSectionLabel}` : ''}
@@ -537,7 +537,7 @@ export const InternalResultProcessing: React.FC<InternalResultProcessingProps> =
               <button
                 type="button"
                 onClick={() => setActiveModal('none')}
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200 transition-colors cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                 aria-label="Close"
               >
                 <X className="w-4 h-4" />
@@ -545,7 +545,7 @@ export const InternalResultProcessing: React.FC<InternalResultProcessingProps> =
             </div>
 
             {/* Modal Body */}
-            <div className="flex-1 min-h-0 overflow-y-auto p-3 sm:p-4 bg-slate-50/40">
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 bg-slate-50/50 dark:bg-slate-950/40">
               {activeModal === 'blank_form' && (
                 <BlankMarksEntrySheet
                   institution={institution}

@@ -21,6 +21,7 @@ import { InternalExamReports } from '../../components/exam/internal/InternalExam
 import { PublicExamModule } from '../../components/exam/public/PublicExamModule';
 import { OtherExamModule } from '../../components/exam/other/OtherExamModule';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
+import { AnimatedActiveIndicator } from '../../components/ui/MotionPrimitives';
 
 // 3 Top-Level Examination Sub-Modules
 export type ExamSubModule = 'internal' | 'public' | 'other';
@@ -204,7 +205,7 @@ export const ExamHome: React.FC = () => {
         </div>
 
         {/* 3 Top Sub-Modules Switcher */}
-        <div className="bg-slate-100 p-0.5 rounded-lg flex items-center gap-0.5 border border-slate-200 overflow-x-auto max-w-full">
+        <div className="bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg flex items-center gap-0.5 border border-slate-200 dark:border-slate-700 overflow-x-auto max-w-full">
           {SUB_MODULES.map((sub) => {
             const Icon = sub.icon;
             const isActive = activeSubModule === sub.id;
@@ -213,14 +214,20 @@ export const ExamHome: React.FC = () => {
                 key={sub.id}
                 type="button"
                 onClick={() => handleSubModuleChange(sub.id)}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   isActive
-                    ? 'bg-white text-slate-900 shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'text-slate-900 dark:text-slate-100'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
-                <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-indigo-600' : 'text-slate-500'}`} />
-                <span>{isBn ? sub.labelBn : sub.labelEn}</span>
+                {isActive && (
+                  <AnimatedActiveIndicator
+                    layoutId="exam-submodule-pill"
+                    className="absolute inset-0 rounded-md bg-white dark:bg-slate-900 shadow-2xs"
+                  />
+                )}
+                <Icon className={`relative z-10 w-3.5 h-3.5 shrink-0 ${isActive ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-500'}`} />
+                <span className="relative z-10">{isBn ? sub.labelBn : sub.labelEn}</span>
               </button>
             );
           })}
@@ -373,12 +380,12 @@ export const ExamHome: React.FC = () => {
         {activeSubModule === 'internal' && (
           <aside
             aria-label={isBn ? 'অভ্যন্তরীণ পরীক্ষা মডিউল' : 'Internal Exam Modules'}
-            className="hidden lg:flex flex-col w-44 xl:w-48 shrink-0 bg-white p-2 rounded-xl border border-slate-200 gap-1.5 print:hidden"
+            className="hidden lg:flex flex-col w-44 xl:w-48 shrink-0 bg-white dark:bg-slate-900 p-2 rounded-xl border border-slate-200 dark:border-slate-800 gap-1.5 print:hidden"
           >
-            <div className="px-2 py-1 text-[11px] font-bold text-slate-500 border-b border-slate-100">
+            <div className="px-2 py-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
               {isBn ? 'কার্যক্রম মেনু' : 'Exam Menu'}
             </div>
-            <div className="flex flex-col gap-1.5">
+            <div className="flex flex-col gap-1">
               {INTERNAL_TABS.map((tab) => {
                 const Icon = tab.icon;
                 const isActive = activeInternalTab === tab.id;
@@ -387,18 +394,24 @@ export const ExamHome: React.FC = () => {
                     key={tab.id}
                     type="button"
                     onClick={() => handleInternalTabChange(tab.id)}
-                    className={`w-full h-10 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition-colors cursor-pointer border ${
+                    className={`relative w-full h-9.5 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition-colors cursor-pointer ${
                       isActive
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                        : 'bg-slate-50/70 text-slate-700 border-slate-200/80 hover:bg-slate-100 hover:text-slate-900'
+                        ? 'text-white'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
+                    {isActive && (
+                      <AnimatedActiveIndicator
+                        layoutId="exam-internal-tab-pill"
+                        className="absolute inset-0 rounded-lg bg-indigo-600 shadow-2xs"
+                      />
+                    )}
                     <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        isActive ? 'text-white' : 'text-indigo-600'
+                      className={`relative z-10 w-4 h-4 shrink-0 ${
+                        isActive ? 'text-white' : 'text-indigo-600 dark:text-indigo-400'
                       }`}
                     />
-                    <span className="truncate">{isBn ? tab.labelBn : tab.labelEn}</span>
+                    <span className="relative z-10 truncate">{isBn ? tab.labelBn : tab.labelEn}</span>
                   </button>
                 );
               })}

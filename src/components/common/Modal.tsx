@@ -103,7 +103,7 @@ export const Modal: React.FC<ModalProps> = ({
 
   return (
     <div 
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-900/50 backdrop-blur-sm overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-950/55 backdrop-blur-[2px] overflow-y-auto"
       onClick={handleBackdropClick}
       role="dialog"
       aria-modal="true"
@@ -112,34 +112,35 @@ export const Modal: React.FC<ModalProps> = ({
     >
       <div 
         ref={modalRef}
-        className={`bg-white rounded-2xl shadow-2xl w-full ${maxWidthClasses[maxWidth]} max-h-[90vh] flex flex-col border border-slate-200 animate-in fade-in zoom-in-95 duration-200`}
+        className={`bg-white dark:bg-slate-900 rounded-xl shadow-2xl w-full ${maxWidthClasses[maxWidth]} max-h-[90vh] flex flex-col border border-slate-200 dark:border-slate-800`}
       >
-        <div className="flex items-center justify-between p-4 sm:p-5 border-b border-slate-100 shrink-0">
+        <div className="flex items-center justify-between px-4 py-3.5 sm:px-5 border-b border-slate-100 dark:border-slate-800 shrink-0">
           <div>
-            <h2 id="modal-title" className="text-lg font-bold text-slate-800">
+            <h2 id="modal-title" className="text-base font-bold text-slate-900 dark:text-slate-100">
               {title}
             </h2>
             {description && (
-              <p id="modal-desc" className="text-xs sm:text-sm text-slate-500 mt-0.5">
+              <p id="modal-desc" className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {description}
               </p>
             )}
           </div>
           <button 
+            type="button"
             onClick={onClose}
-            className="p-2 -mr-2 rounded-full hover:bg-slate-100 text-slate-500 hover:text-slate-700 transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="p-1.5 -mr-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 transition-colors cursor-pointer"
             aria-label="Close dialog"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
         
-        <div className="p-4 sm:p-6 overflow-y-auto flex-1">
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1 custom-scrollbar">
           {children}
         </div>
         
         {footer && (
-          <div className="p-4 sm:p-5 border-t border-slate-100 bg-slate-50 shrink-0 rounded-b-2xl flex items-center justify-end gap-3">
+          <div className="px-4 py-3 sm:px-5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 shrink-0 rounded-b-xl flex items-center justify-end gap-2.5">
             {footer}
           </div>
         )}

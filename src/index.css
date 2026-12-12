@@ -9,49 +9,72 @@
   --font-bengali: 'Noto Serif Bengali', 'Kalpurush', 'SolaimanLipi', 'Noto Sans Bengali', sans-serif;
   --font-english: 'Inter', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 
-  /* Biddalok Semantic UI Tokens (shadcn-compatible) */
-  --background: 0 0% 100%;
+  /* Biddalok Unified Kestrel-Inspired Semantic Tokens */
+  --background: 210 25% 97.5%;
   --foreground: 222.2 47.4% 11.2%;
   --card: 0 0% 100%;
   --card-foreground: 222.2 47.4% 11.2%;
   --popover: 0 0% 100%;
   --popover-foreground: 222.2 47.4% 11.2%;
-  --primary: 243.4 75.4% 58.6%;
+  --primary: 239 74% 56%;
   --primary-foreground: 210 40% 98%;
-  --secondary: 210 40% 96.1%;
+  --secondary: 210 30% 95%;
   --secondary-foreground: 222.2 47.4% 11.2%;
-  --muted: 210 40% 96.1%;
-  --muted-foreground: 215.4 16.3% 46.9%;
-  --accent: 173.4 80.4% 40%;
+  --muted: 210 30% 95%;
+  --muted-foreground: 215.4 16.3% 44%;
+  --accent: 173.4 80.4% 36%;
   --accent-foreground: 210 40% 98%;
   --destructive: 346.8 77.2% 49.8%;
   --destructive-foreground: 210 40% 98%;
-  --border: 214.3 31.8% 91.4%;
-  --input: 214.3 31.8% 91.4%;
-  --ring: 243.4 75.4% 58.6%;
+  --border: 214.3 26% 89%;
+  --input: 214.3 26% 89%;
+  --ring: 239 74% 56%;
   --radius: 0.75rem;
+
+  /* Surface hierarchy & density variables */
+  --surface-canvas: #f8fafc;
+  --surface-panel: #ffffff;
+  --surface-subtle: #f1f5f9;
+  --border-hairline: rgba(15, 23, 42, 0.09);
+  --density-pad-y: 0.5rem;
+  --density-pad-x: 0.75rem;
+  --density-control-h: 2.25rem;
+  --motion-fast: 150ms;
+  --motion-base: 220ms;
 }
 
 .dark {
-  --background: 222.2 84% 4.9%;
-  --foreground: 210 40% 98%;
-  --card: 222.2 84% 4.9%;
-  --card-foreground: 210 40% 98%;
-  --popover: 222.2 84% 4.9%;
-  --popover-foreground: 210 40% 98%;
+  color-scheme: dark;
+  --background: 222.2 47% 7.5%;
+  --foreground: 210 40% 96%;
+  --card: 222 40% 10.5%;
+  --card-foreground: 210 40% 96%;
+  --popover: 222 40% 11.5%;
+  --popover-foreground: 210 40% 96%;
   --primary: 238.7 83.5% 66.7%;
   --primary-foreground: 222.2 47.4% 11.2%;
-  --secondary: 217.2 32.6% 17.5%;
-  --secondary-foreground: 210 40% 98%;
-  --muted: 217.2 32.6% 17.5%;
+  --secondary: 217.2 32.6% 16%;
+  --secondary-foreground: 210 40% 96%;
+  --muted: 217.2 32.6% 15.5%;
   --muted-foreground: 215 20.2% 65.1%;
-  --accent: 172.5 66% 50.4%;
+  --accent: 172.5 66% 48%;
   --accent-foreground: 222.2 47.4% 11.2%;
-  --destructive: 346.8 77.2% 49.8%;
+  --destructive: 346.8 77.2% 54%;
   --destructive-foreground: 210 40% 98%;
-  --border: 217.2 32.6% 17.5%;
-  --input: 217.2 32.6% 17.5%;
+  --border: 217.2 28% 19%;
+  --input: 217.2 28% 19%;
   --ring: 238.7 83.5% 66.7%;
+
+  --surface-canvas: #0b1120;
+  --surface-panel: #111827;
+  --surface-subtle: #1e293b;
+  --border-hairline: rgba(148, 163, 184, 0.16);
+}
+
+:root[data-density="compact"] {
+  --density-pad-y: 0.3rem;
+  --density-pad-x: 0.55rem;
+  --density-control-h: 1.9rem;
 }
 
 /* 100% Offline Local Font Assets (F-19) */
@@ -164,6 +187,8 @@ html, body {
   -webkit-tap-highlight-color: transparent;
   overflow-x: hidden;
   min-height: 100%;
+  background-color: var(--surface-canvas);
+  color: hsl(var(--foreground));
 }
 
 input, select, textarea, button {
@@ -175,11 +200,101 @@ input, select, textarea, button {
   overflow-x: hidden;
 }
 
+/* Accessible keyboard focus indicators */
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 1px;
+}
+
 /* Global button and touch target safety */
 button,
 [role="button"],
 a {
   touch-action: manipulation;
+}
+
+/* Compact Density Workspace Mode (preserves exact paper/PDF sheets) */
+html[data-density="compact"] main :not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *) table th,
+html[data-density="compact"] main :not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *) table td {
+  padding-top: 0.325rem;
+  padding-bottom: 0.325rem;
+}
+
+/* System-wide Dark Mode surface adaptation for all legacy module screens while preserving exact print/PDF sheets */
+html.dark main {
+  background-color: var(--surface-canvas);
+  color: #e2e8f0;
+}
+
+html.dark main .bg-white:not([data-exact-sheet="true"]):not(.pdf-page-sheet):not(.print-sheet):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *) {
+  background-color: #111827;
+}
+
+html.dark main .bg-slate-50:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *),
+html.dark main .bg-slate-50\/70:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main .bg-slate-50\/80:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main .bg-slate-100:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *),
+html.dark main .bg-slate-100\/80:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *) {
+  background-color: #1e293b;
+}
+
+html.dark main .border-slate-200:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main .border-slate-200\/80:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main .border-slate-200\/90:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main .border-slate-100:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main .border-slate-300:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *) {
+  border-color: rgba(148, 163, 184, 0.2);
+}
+
+html.dark main .text-slate-900:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main .text-slate-950:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main .text-slate-800:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *) {
+  color: #f1f5f9;
+}
+
+html.dark main .text-slate-700:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main .text-slate-600:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *) {
+  color: #cbd5e1;
+}
+
+html.dark main .text-slate-500:not([data-exact-sheet="true"]):not([data-exact-sheet="true"] *):not(.pdf-page-sheet *) {
+  color: #94a3b8;
+}
+
+html.dark main .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+html.dark main .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(148, 163, 184, 0.16);
+}
+
+html.dark main input:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main select:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *),
+html.dark main textarea:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *) {
+  color: #f1f5f9;
+}
+
+/* Strict paper isolation: PDF & print sheets always remain true black-ink-on-white */
+[data-exact-sheet="true"],
+.pdf-page-sheet,
+.print-sheet {
+  color-scheme: light;
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+/* Reduced motion compliance */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Hide scrollbar utility & ensure main content area has no visible vertical scrollbars */
@@ -209,12 +324,12 @@ main::-webkit-scrollbar,
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.28);
   border-radius: 9999px;
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.45);
+  background: rgba(100, 116, 139, 0.5);
 }
 
 @media print {
@@ -222,18 +337,18 @@ main::-webkit-scrollbar,
     size: auto;
     margin: 4mm;
   }
-  body, 
-  .print-sheet, 
+  body,
+  .print-sheet,
   .official-register-root,
   .register-page-sheet,
-  table, 
-  th, 
-  td, 
-  div, 
-  p, 
-  span, 
-  h1, 
-  h2, 
+  table,
+  th,
+  td,
+  div,
+  p,
+  span,
+  h1,
+  h2,
   h3,
   h4 {
     font-family: var(--font-bengali), var(--font-english), sans-serif !important;
@@ -241,6 +356,7 @@ main::-webkit-scrollbar,
   body {
     overflow: visible !important;
     background: white !important;
+    color: #0f172a !important;
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
   }

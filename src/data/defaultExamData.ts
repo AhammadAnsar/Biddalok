@@ -192,7 +192,9 @@ export const defaultMarksheetSettings: MarksheetStudioSettings = {
   logoSizePx: 58,
   photoWidthPx: 58,
   signatureGapPx: 28,
-  borderStyle: 'emerald'
+  borderStyle: 'emerald',
+  customTitleBn: '',
+  customTitleEn: ''
 };
 
 
