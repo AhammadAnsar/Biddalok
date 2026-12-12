@@ -58,7 +58,7 @@ export const SyncIndicator: React.FC = () => {
   if (!isOnline) {
     return (
       <div
-        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold"
+        className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold"
         title={isBn ? 'অফলাইন মোড — স্থানীয় ডাটাবেজ সক্রিয়' : 'Offline — local database active'}
       >
         <CloudOff className="w-3.5 h-3.5 shrink-0" />
@@ -70,7 +70,7 @@ export const SyncIndicator: React.FC = () => {
   if (syncState === 'syncing') {
     return (
       <div
-        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold"
+        className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-2 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold"
         title={isBn ? 'ডাটা সিঙ্ক হচ্ছে...' : 'Syncing changes...'}
       >
         <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
@@ -82,7 +82,7 @@ export const SyncIndicator: React.FC = () => {
   if (syncState === 'failed') {
     return (
       <div
-        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[11px] font-semibold"
+        className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-2 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[11px] font-semibold"
         title={isBn ? 'সিঙ্ক ব্যর্থ হয়েছে — স্বয়ংক্রিয়ভাবে পুনরায় চেষ্টা করবে' : 'Sync failed — will retry automatically'}
       >
         <CloudUpload className="w-3.5 h-3.5 shrink-0" />
@@ -93,7 +93,7 @@ export const SyncIndicator: React.FC = () => {
 
   return (
     <div
-      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-[11px] font-semibold"
+      className="inline-flex items-center justify-center gap-1.5 h-9 sm:h-8 px-2 rounded-lg border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 text-[11px] font-semibold"
       title={isBn ? 'সকল তথ্য নিরাপদে সংরক্ষিত' : 'All changes saved and synced'}
     >
       <Cloud className="w-3.5 h-3.5 shrink-0" />

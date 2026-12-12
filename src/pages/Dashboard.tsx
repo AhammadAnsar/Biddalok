@@ -290,18 +290,18 @@ const Dashboard: React.FC = () => {
           {hasAccess('/students/admission') && (
             <Link
               to="/students/admission"
-              className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold py-2 px-3.5 rounded-lg transition-colors inline-flex items-center gap-1.5"
+              className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold h-10 sm:h-auto sm:py-2 px-3.5 rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
-              <UserPlus className="w-3.5 h-3.5" />
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
               <span>{isBn ? BN_DICT['new_admission'] : EN_DICT['new_admission']}</span>
             </Link>
           )}
           {hasAccess('/students/list') && (
             <Link
               to="/students/list"
-              className="bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold py-2 px-3.5 rounded-lg transition-colors inline-flex items-center gap-1.5"
+              className="bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold h-10 sm:h-auto sm:py-2 px-3.5 rounded-lg transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
-              <Users className="w-3.5 h-3.5 text-slate-500" />
+              <Users className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <span>{isBn ? BN_DICT['student_directory'] : EN_DICT['student_directory']}</span>
             </Link>
           )}

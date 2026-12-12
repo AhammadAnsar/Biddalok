@@ -297,32 +297,32 @@ const StudentMobileCard: React.FC<StudentTableRowProps> = React.memo(({
         <button
           type="button"
           onClick={() => onView(student)}
-          className="flex-1 min-w-[68px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition-colors cursor-pointer"
+          className="flex-1 min-w-[68px] h-10 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 transition-colors cursor-pointer"
         >
-          <Eye className="w-3.5 h-3.5" />
+          <Eye className="w-3.5 h-3.5 shrink-0" />
           <span>{isBn ? BN_DICT['view'] : EN_DICT['view']}</span>
         </button>
         <button
           type="button"
           onClick={() => onEdit(student)}
-          className="flex-1 min-w-[68px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition-colors cursor-pointer"
+          className="flex-1 min-w-[68px] h-10 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg text-xs font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition-colors cursor-pointer"
         >
-          <Edit3 className="w-3.5 h-3.5" />
+          <Edit3 className="w-3.5 h-3.5 shrink-0" />
           <span>{isBn ? BN_DICT['edit'] : EN_DICT['edit']}</span>
         </button>
         <button
           type="button"
           onClick={() => onVerification(student)}
-          className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 transition-colors cursor-pointer"
+          className="h-10 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 transition-colors cursor-pointer"
           title={isBn ? BN_DICT['document_verification_report'] : EN_DICT['document_verification_report']}
         >
-          <FileCheck className="w-3.5 h-3.5" />
+          <FileCheck className="w-3.5 h-3.5 shrink-0" />
           <span className="hidden min-[380px]:inline">{isBn ? BN_DICT['report'] : EN_DICT['report']}</span>
         </button>
         <button
           type="button"
           onClick={() => onTransfer(student)}
-          className="inline-flex items-center justify-center p-2 rounded-lg text-xs font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 transition-colors cursor-pointer"
+          className="w-10 h-10 inline-flex items-center justify-center rounded-lg text-xs font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 transition-colors cursor-pointer shrink-0"
           title={isBn ? BN_DICT['transfer_migrate'] : EN_DICT['transfer_migrate']}
           aria-label={isBn ? BN_DICT['transfer_migrate'] : EN_DICT['transfer_migrate']}
         >
@@ -331,7 +331,7 @@ const StudentMobileCard: React.FC<StudentTableRowProps> = React.memo(({
         <button
           type="button"
           onClick={() => onDelete(student)}
-          className="inline-flex items-center justify-center p-2 rounded-lg text-xs font-medium text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+          className="w-10 h-10 inline-flex items-center justify-center rounded-lg text-xs font-medium text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer shrink-0"
           title={isBn ? BN_DICT['delete'] : EN_DICT['delete']}
           aria-label={isBn ? BN_DICT['delete'] : EN_DICT['delete']}
         >
@@ -618,53 +618,51 @@ const Students = () => {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             {/* Transfer & Migrate button */}
             <button
               onClick={handleOpenBatchTransfer}
-              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-sm font-medium transition-colors shadow-xs"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-auto px-3 sm:px-3.5 sm:py-2.5 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap transition-colors shadow-xs cursor-pointer"
               title={isBn ? BN_DICT['transfer_migrate_students'] : EN_DICT['transfer_migrate_students']}
             >
-              <ArrowRightLeft className="w-4 h-4" />
+              <ArrowRightLeft className="w-4 h-4 shrink-0" />
               <span>{isBn ? BN_DICT['transfer_migrate_1'] : EN_DICT['transfer_migrate_1']}</span>
             </button>
 
             {/* Export button */}
             <button
               onClick={exportToExcel}
-              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-sm font-medium transition-colors border border-slate-200"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-auto px-3 sm:px-3.5 sm:py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap transition-colors border border-slate-200 cursor-pointer"
               title={isBn ? BN_DICT['export_excel'] : EN_DICT['export_excel']}
             >
-              <Download className="w-4 h-4 text-slate-600" />
+              <Download className="w-4 h-4 text-slate-600 shrink-0" />
               <span>{isBn ? BN_DICT['export'] : EN_DICT['export']}</span>
             </button>
-
-            
 
             {/* Bulk Edit button */}
             <button
               onClick={() => setShowBulkEdit(true)}
-              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-sm font-medium transition-colors shadow-xs"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-auto px-3 sm:px-3.5 sm:py-2.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap transition-colors shadow-xs cursor-pointer"
             >
-              <Edit3 className="w-4 h-4" />
+              <Edit3 className="w-4 h-4 shrink-0" />
               <span>{isBn ? BN_DICT['bulk_edit'] : EN_DICT['bulk_edit']}</span>
             </button>
 
             {/* ID Card Generator button */}
             <Link
               to="/students/id-card"
-              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-sm font-medium transition-colors border border-indigo-200"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-auto px-3 sm:px-3.5 sm:py-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap transition-colors border border-indigo-200"
             >
-              <CreditCard className="w-4 h-4 text-indigo-600" />
+              <CreditCard className="w-4 h-4 text-indigo-600 shrink-0" />
               <span>{isBn ? BN_DICT['student_id'] : EN_DICT['student_id']}</span>
             </Link>
 
             {/* Admission link button */}
             <Link
               to="/students/admission"
-              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-medium transition-colors shadow-xs"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 h-10 sm:h-auto px-3.5 sm:px-4 sm:py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-medium whitespace-nowrap transition-colors shadow-xs"
             >
-              <UserPlus className="w-4 h-4" />
+              <UserPlus className="w-4 h-4 shrink-0" />
               <span>{isBn ? BN_DICT['admission_enrollment'] : EN_DICT['admission_enrollment']}</span>
             </Link>
           </div>

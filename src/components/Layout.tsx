@@ -887,11 +887,11 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
               </div>
 
               {/* Language Segmented Control */}
-              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200/80 dark:border-slate-700">
+              <div className="flex items-center h-9 sm:h-8 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200/80 dark:border-slate-700">
                 <button
                   type="button"
                   onClick={() => setLanguage('bn')}
-                  className={`px-1.5 sm:px-2 py-1.5 sm:py-1 text-[11px] rounded-md font-semibold transition-all cursor-pointer ${
+                  className={`h-full px-2 text-[11px] rounded-md font-semibold transition-all inline-flex items-center justify-center cursor-pointer ${
                     language === 'bn'
                       ? 'bg-white dark:bg-slate-900 shadow-2xs text-slate-900 dark:text-slate-100'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -902,7 +902,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                 <button
                   type="button"
                   onClick={() => setLanguage('en')}
-                  className={`px-1.5 sm:px-2 py-1.5 sm:py-1 text-[11px] rounded-md font-semibold transition-all cursor-pointer ${
+                  className={`h-full px-2 text-[11px] rounded-md font-semibold transition-all inline-flex items-center justify-center cursor-pointer ${
                     language === 'en'
                       ? 'bg-white dark:bg-slate-900 shadow-2xs text-slate-900 dark:text-slate-100'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'

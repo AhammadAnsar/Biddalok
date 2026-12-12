@@ -228,6 +228,41 @@ select:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet 
   max-width: 100%;
 }
 
+/* Uniform Mobile Button Height Standard (40px across all action/form/modal buttons, 36px in compact top bar)
+   Excludes multi-line card buttons, circular FABs, bottom-nav tabs, table micro-controls, and exact print sheets */
+@media (max-width: 767px) {
+  :root {
+    --mobile-btn-h: 2.5rem; /* 40px */
+    --mobile-header-btn-h: 2.25rem; /* 36px */
+  }
+
+  /* Standard single-line action & form buttons inside main canvas and dialogs */
+  main button:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *):not(table button):not([class*="flex-col"]):not([class*="text-left"]):not([class*="rounded-full"]):not([class*="aspect-square"]):not([class*="w-4"]):not([class*="w-5"]):not([class*="w-6"]):not([class*="h-5"]):not([class*="h-6"]):not([class*="p-0"]):not([role="switch"]):not([data-compact-btn="true"]),
+  [role="dialog"] button:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *):not(table button):not([class*="flex-col"]):not([class*="text-left"]):not([class*="rounded-full"]):not([class*="aspect-square"]):not([class*="w-4"]):not([class*="w-5"]):not([class*="w-6"]):not([class*="h-5"]):not([class*="h-6"]):not([class*="p-0"]):not([role="switch"]):not([data-compact-btn="true"]),
+  main a[class*="rounded-"][class*="inline-flex"]:not([data-exact-sheet="true"] *):not(.pdf-page-sheet *):not(.print-sheet *):not(table a):not([class*="flex-col"]):not([class*="rounded-full"]):not([href^="tel:"]) {
+    min-height: var(--mobile-btn-h);
+    height: var(--mobile-btn-h);
+    padding-top: 0;
+    padding-bottom: 0;
+    align-items: center;
+  }
+
+  /* Allow multi-word wrapping buttons only if explicitly marked wrap or full-width card blocks */
+  main button[class*="w-full"][class*="flex-col"],
+  main button[class*="text-left"] {
+    height: auto;
+  }
+
+  /* Keep segmented pill inner buttons snugly aligned inside their 40px parent track */
+  main [role="group"] button,
+  main div[class*="p-0.5"] > button,
+  main div[class*="p-1"][class*="rounded-xl"][class*="inline-flex"] > button,
+  main div[class*="p-1"][class*="rounded-lg"][class*="inline-flex"] > button {
+    min-height: 2rem;
+    height: 2rem;
+  }
+}
+
 /* Prevent iOS Safari involuntary viewport zoom when focusing inputs on coarse-pointer mobile screens
    while preserving exact paper/PDF sheets and dense numeric table cells */
 @supports (-webkit-touch-callout: none) {
