@@ -18,10 +18,11 @@ try {
   console.log('3. Compiling Frontend (PWA Bundle) & Server...');
   execSync('npm run build', { stdio: 'inherit' });
 
-  console.log('4. Packaging Electron Executable (NSIS)...');
-  execSync('npm run electron:build:win', { stdio: 'inherit' });
+  console.log('4. Packaging Electron Executable (NSIS Setup + Portable) with app.asar Integrity Gate...');
+  execSync('npx electron-builder --win nsis portable --publish never', { stdio: 'inherit' });
 
-  console.log('5. Generating Cryptographic Release Artifacts (Phase 19 requirement)...');
+  console.log('5. Verifying Packaged app.asar Integrity & Generating Release Artifacts...');
+  execSync('node scripts/verify-electron-package.cjs', { stdio: 'inherit' });
   execSync('node scripts/generate-release-artifacts.cjs', { stdio: 'inherit' });
 
   console.log('--- Biddalok Build Completed Successfully ---');

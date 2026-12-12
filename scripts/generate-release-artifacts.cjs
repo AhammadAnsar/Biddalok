@@ -20,6 +20,16 @@ console.log(`\n======================================================`);
 console.log(`Generating Release Artifacts for ${pkg.name} v${pkg.version}`);
 console.log(`======================================================\n`);
 
+// 0. Mandatory Packaged app.asar Integrity Gate (prevents publishing blank-screen builds)
+const unpackedAsarPath = path.join(distDir, 'win-unpacked', 'resources', 'app.asar');
+if (fs.existsSync(unpackedAsarPath)) {
+  const { verifyAppAsar } = require('./verify-electron-package.cjs');
+  const check = verifyAppAsar(unpackedAsarPath);
+  console.log(
+    `✓ Verified release/win-unpacked/resources/app.asar (${check.totalEntries} entries, dist/index.html + ${check.referencedAssets} entry assets + ${check.distAssetCount} bundles)`
+  );
+}
+
 // 1. Calculate SHA-256 for all distribution files
 function computeFileSha256(filePath) {
   const fileBuffer = fs.readFileSync(filePath);

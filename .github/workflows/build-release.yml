@@ -51,6 +51,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx electron-builder --win nsis --publish never
 
+      - name: Verify Packaged app.asar Integrity (Prevent Blank Screen Releases)
+        run: node scripts/verify-electron-package.cjs
+
       - name: Generate Release Manifest, Checksums, SBOM & Build Provenance
         run: node scripts/generate-release-artifacts.cjs
 

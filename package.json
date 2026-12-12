@@ -23,8 +23,10 @@
     "electron:build": "npm run build && electron-builder --win",
     "electron:build:setup": "npm run build && electron-builder --win nsis",
     "electron:build:portable": "npm run build && electron-builder --win portable",
+    "electron:build:all": "npm run build && electron-builder --win nsis portable && node scripts/generate-release-artifacts.cjs",
     "electron:build:win": "npm run build && electron-builder --win",
     "electron:build:dir": "npm run build && electron-builder --dir",
+    "verify:asar": "node scripts/verify-electron-package.cjs",
     "dist": "npm run build && electron-builder --win"
   },
   "build": {
@@ -32,6 +34,7 @@
     "productName": "Biddalok by SoftDows",
     "copyright": "Copyright © 2026 SoftDows. Developed by Ansar Ahammad",
     "icon": "build/icon.ico",
+    "afterPack": "scripts/verify-electron-package.cjs",
     "directories": {
       "output": "release"
     },
