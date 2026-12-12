@@ -1562,8 +1562,10 @@ export interface AdmitCardSettings {
 }
 
 export type MarksheetQrPosition = 'behavior_right' | 'header_right' | 'hidden';
+export type MarksheetQrContentMode = 'verify_link' | 'result_summary';
 export type MarksheetFontScale = 'compact' | 'normal' | 'large';
 export type MarksheetRowDensity = 'compact' | 'normal' | 'relaxed';
+export type MarksheetBorderStyle = 'emerald' | 'navy' | 'slate' | 'double' | 'none';
 
 export interface MarksheetStudioSettings {
  showLogo: boolean;
@@ -1575,10 +1577,22 @@ export interface MarksheetStudioSettings {
  showAutoSignature: boolean;
  showCombinedPaperTotal: boolean;
  qrPosition: MarksheetQrPosition;
+ qrContentMode: MarksheetQrContentMode;
+ qrSizePx: number;
  fontSizeScale: MarksheetFontScale;
  rowDensity: MarksheetRowDensity;
  showHighestMarks: boolean;
  showSubjectCode: boolean;
+ // Granular studio typography, spacing & frame controls
+ pageMarginMm: number;
+ baseFontSizePx: number;
+ headerTitleSizePx: number;
+ rowPaddingY: number;
+ sectionGapPx: number;
+ logoSizePx: number;
+ photoWidthPx: number;
+ signatureGapPx: number;
+ borderStyle: MarksheetBorderStyle;
 }
 
 export type AttestationStudentType = 'currently_studying' | 'previously_studied';

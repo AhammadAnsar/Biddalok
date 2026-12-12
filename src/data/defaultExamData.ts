@@ -178,9 +178,21 @@ export const defaultMarksheetSettings: MarksheetStudioSettings = {
   showAutoSignature: false,
   showCombinedPaperTotal: false,
   qrPosition: 'behavior_right',
+  qrContentMode: 'verify_link',
+  qrSizePx: 68,
   fontSizeScale: 'normal',
   rowDensity: 'normal',
   showHighestMarks: true,
-  showSubjectCode: true
+  showSubjectCode: true,
+  pageMarginMm: 12,
+  baseFontSizePx: 11.5,
+  headerTitleSizePx: 20,
+  rowPaddingY: 5,
+  sectionGapPx: 10,
+  logoSizePx: 58,
+  photoWidthPx: 58,
+  signatureGapPx: 28,
+  borderStyle: 'emerald'
 };
+
 

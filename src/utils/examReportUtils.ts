@@ -583,3 +583,53 @@ export function paginateRows<T>(
 
   return pages;
 }
+
+/**
+ * Generates the QR payload for a student's marksheet according to the selected mode:
+ * - 'verify_link': Official verification URL
+ * - 'result_summary': Compact human-readable result summary directly scannable offline
+ */
+export function buildMarksheetQrPayload(params: {
+  mode: 'verify_link' | 'result_summary';
+  origin?: string;
+  institution?: Institution;
+  exam: ExamTerm;
+  className: string;
+  sessionName: string;
+  student: Student;
+  studentSummary: StudentExamSummary & { rank?: number };
+}): string {
+  const {
+    mode,
+    origin = '',
+    institution,
+    exam,
+    className,
+    sessionName,
+    student,
+    studentSummary
+  } = params;
+
+  if (mode === 'result_summary') {
+    const inst = institution?.name || institution?.nameBn || 'Institution';
+    const examTitle = exam.name || exam.nameBn || 'Exam';
+    const statusText = studentSummary.isPassed ? 'PASSED' : 'FAILED';
+    const meritPart =
+      studentSummary.isPassed && studentSummary.rank ? ` | Merit: #${studentSummary.rank}` : '';
+    return [
+      inst,
+      `${examTitle} (${sessionName})`,
+      `Name: ${student.name || student.nameBn}`,
+      `Class: ${className} | Roll: ${student.roll || '-'} | ID: ${student.studentId || '-'}`,
+      `Marks: ${studentSummary.totalObtained}/${studentSummary.totalMaxMarks} | GPA: ${studentSummary.gpa.toFixed(
+        2
+      )} | Grade: ${studentSummary.grade}`,
+      `Result: ${statusText}${meritPart}`
+    ].join('\n');
+  }
+
+  return `${origin}/#/verify/progress?id=${student.id}&term=${exam.id}&roll=${
+    student.roll || ''
+  }&year=${sessionName || exam.year || '2026'}`;
+}
+

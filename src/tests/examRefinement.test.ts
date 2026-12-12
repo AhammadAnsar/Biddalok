@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildMarksheetQrPayload,
   sortSubjectsByDisplayOrder,
   generateDynamicResultPolicyNote,
   resolveExamCommitteeSignatories,
@@ -296,24 +297,81 @@ describe('Examination Module Refinement — Unit & Integration Tests', () => {
     expect(pages[2].length).toBe(1);
   });
 
-  it('persists Marksheet Studio preferences with required defaults (combined total OFF, auto signature OFF, QR behavior_right)', () => {
+  it('persists Marksheet Studio preferences with required defaults and supports QR verify_link vs result_summary payloads', () => {
     expect(defaultMarksheetSettings.showCombinedPaperTotal).toBe(false);
     expect(defaultMarksheetSettings.showAutoSignature).toBe(false);
     expect(defaultMarksheetSettings.qrPosition).toBe('behavior_right');
+    expect(defaultMarksheetSettings.qrContentMode).toBe('verify_link');
     expect(defaultMarksheetSettings.showSubjectCode).toBe(true);
+    expect(defaultMarksheetSettings.pageMarginMm).toBe(12);
+    expect(defaultMarksheetSettings.logoSizePx).toBe(58);
 
     const store = useAppStore.getState();
     store.resetMarksheetSettings();
-    expect(useAppStore.getState().marksheetSettings.showCombinedPaperTotal).toBe(false);
-    expect(useAppStore.getState().marksheetSettings.qrPosition).toBe('behavior_right');
+    store.updateMarksheetSettings({
+      showCombinedPaperTotal: true,
+      qrPosition: 'header_right',
+      qrContentMode: 'result_summary',
+      pageMarginMm: 16,
+      logoSizePx: 72
+    });
+    const updated = useAppStore.getState().marksheetSettings;
+    expect(updated.showCombinedPaperTotal).toBe(true);
+    expect(updated.qrPosition).toBe('header_right');
+    expect(updated.qrContentMode).toBe('result_summary');
+    expect(updated.pageMarginMm).toBe(16);
+    expect(updated.logoSizePx).toBe(72);
 
-    store.updateMarksheetSettings({ showCombinedPaperTotal: true, qrPosition: 'header_right' });
-    expect(useAppStore.getState().marksheetSettings.showCombinedPaperTotal).toBe(true);
-    expect(useAppStore.getState().marksheetSettings.qrPosition).toBe('header_right');
+    const linkPayload = buildMarksheetQrPayload({
+      mode: 'verify_link',
+      origin: 'https://school.example.com',
+      exam: { id: 'ex_1', name: 'Annual Exam', year: '2026', status: 'ongoing' },
+      className: 'Class 8',
+      sessionName: '2026',
+      student: { id: 'st_9', studentId: '2026009', name: 'Karim', roll: '5' } as Student,
+      studentSummary: {
+        studentId: 'st_9',
+        totalObtained: 680,
+        totalMaxMarks: 750,
+        percentage: 90.67,
+        gpa: 5.0,
+        grade: 'A+',
+        isPassed: true,
+        failedSubjectCount: 0,
+        subjectReports: [],
+        rank: 1
+      }
+    });
+    expect(linkPayload).toContain('/#/verify/progress?id=st_9&term=ex_1&roll=5&year=2026');
+
+    const summaryPayload = buildMarksheetQrPayload({
+      mode: 'result_summary',
+      institution: { name: 'Aziara High School' } as any,
+      exam: { id: 'ex_1', name: 'Annual Exam', year: '2026', status: 'ongoing' },
+      className: 'Class 8',
+      sessionName: '2026',
+      student: { id: 'st_9', studentId: '2026009', name: 'Karim', roll: '5' } as Student,
+      studentSummary: {
+        studentId: 'st_9',
+        totalObtained: 680,
+        totalMaxMarks: 750,
+        percentage: 90.67,
+        gpa: 5.0,
+        grade: 'A+',
+        isPassed: true,
+        failedSubjectCount: 0,
+        subjectReports: [],
+        rank: 1
+      }
+    });
+    expect(summaryPayload).toContain('Aziara High School');
+    expect(summaryPayload).toContain('Name: Karim');
+    expect(summaryPayload).toContain('GPA: 5.00');
+    expect(summaryPayload).toContain('Merit: #1');
 
     store.resetMarksheetSettings();
     expect(useAppStore.getState().marksheetSettings.showCombinedPaperTotal).toBe(false);
-    expect(useAppStore.getState().marksheetSettings.qrPosition).toBe('behavior_right');
+    expect(useAppStore.getState().marksheetSettings.qrContentMode).toBe('verify_link');
   });
 
   it('computes real database-driven exam progress and grade distribution metrics', () => {
