@@ -229,11 +229,11 @@ describe('Examination Module Refinement — Unit & Integration Tests', () => {
     expect(signatories[1].signatureUrl).toBe('data:image/png;base64,HT_SIG');
   });
 
-  it('extracts Continuous Assessment CW, Prac, CT, Total, and GP breakdown cleanly', () => {
+  it('extracts Continuous Assessment MCQ, CW, Prac, CT, Total, GP, and Grade breakdown cleanly', () => {
     const caSub: CurriculumSubjectMapping = {
       id: 'sub_ca_1',
       curriculumId: 'curr_1',
-      classId: 'cls_6',
+      classId: 'cls_six',
       className: '৬ষ্ঠ শ্রেণি',
       subjectCode: '134',
       name: 'Agriculture',
@@ -250,10 +250,11 @@ describe('Examination Module Refinement — Unit & Integration Tests', () => {
       examId: 'ex_1',
       studentId: 'st_1',
       subjectId: 'sub_ca_1',
-      cwMarksObtained: 18,
-      practicalMarksObtained: 9,
-      ctMarksObtained: 17,
-      continuousMarksObtained: 35
+      mcqMarksObtained: 10,
+      cwMarksObtained: 15,
+      practicalMarksObtained: 8,
+      ctMarksObtained: 12,
+      continuousMarksObtained: 27
     };
 
     const summary = calculateStudentExamSummary(
@@ -265,11 +266,13 @@ describe('Examination Module Refinement — Unit & Integration Tests', () => {
     );
     const caData = extractContinuousAssessmentBreakdown(summary.subjectReports[0], rawResult);
     expect(caData.hasMarks).toBe(true);
-    expect(caData.cw).toBe(18);
-    expect(caData.prac).toBe(9);
-    expect(caData.ct).toBe(17);
-    expect(caData.total).toBe(44);
+    expect(caData.mcq).toBe(10);
+    expect(caData.cw).toBe(15);
+    expect(caData.prac).toBe(8);
+    expect(caData.ct).toBe(12);
+    expect(caData.total).toBe(45);
     expect(caData.gp).toBe('5.00');
+    expect(caData.grade).toBe('A+');
   });
 
   it('computes exact Legal, A3, and A4 paper geometry and clean pagination chunks', () => {

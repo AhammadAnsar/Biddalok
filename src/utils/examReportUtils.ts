@@ -315,16 +315,18 @@ export function generateDynamicResultPolicyNote(params: {
 }
 
 export interface ContinuousAssessmentColumnsData {
+  mcq: number | null;
   cw: number | null;
   prac: number | null;
   ct: number | null;
   total: number;
   gp: string;
+  grade: string;
   hasMarks: boolean;
 }
 
 /**
- * Extracts Continuous Assessment column values (CW, Prac, CT, Total, GP)
+ * Extracts Continuous Assessment column values (MCQ, CW, Prac, CT, Total, GP, Grade)
  * directly from persisted ExamResult and evaluated report without hardcoding.
  */
 export function extractContinuousAssessmentBreakdown(
@@ -332,31 +334,44 @@ export function extractContinuousAssessmentBreakdown(
   rawResult: ExamResult | undefined
 ): ContinuousAssessmentColumnsData {
   if (!rep || !rep.hasMarks) {
-    return { cw: null, prac: null, ct: null, total: 0, gp: '—', hasMarks: false };
+    return { mcq: null, cw: null, prac: null, ct: null, total: 0, gp: '—', grade: '—', hasMarks: false };
   }
 
-  const cwRaw = rawResult?.cwMarksObtained ?? rawResult?.cw;
+  const mcqRaw =
+    rawResult?.mcqMarksObtained ??
+    rawResult?.mcq ??
+    (typeof rep.scores.mcq === 'number' ? rep.scores.mcq : undefined);
+  const cwRaw =
+    rawResult?.cwMarksObtained ??
+    rawResult?.cw ??
+    (typeof rep.scores.cw === 'number' ? rep.scores.cw : undefined);
   const pracRaw =
     rawResult?.practicalMarksObtained ??
     rawResult?.practical ??
     (typeof rep.scores.practical === 'number' ? rep.scores.practical : undefined);
-  const ctRaw = rawResult?.ctMarksObtained ?? rawResult?.ct;
+  const ctRaw =
+    rawResult?.ctMarksObtained ??
+    rawResult?.ct ??
+    (typeof rep.scores.ct === 'number' ? rep.scores.ct : undefined);
   const contTotal =
     rawResult?.continuousMarksObtained ??
     rawResult?.continuous ??
     (typeof rep.scores.continuous === 'number' ? rep.scores.continuous : undefined);
 
   const hasDetailedSplit = cwRaw !== undefined || ctRaw !== undefined;
+  const mcq = mcqRaw !== undefined && Number(mcqRaw) > 0 ? Number(mcqRaw) : mcqRaw === 0 && hasDetailedSplit ? 0 : null;
   const cw = hasDetailedSplit ? Number(cwRaw ?? 0) : contTotal !== undefined ? Number(contTotal) : null;
   const prac = pracRaw !== undefined && Number(pracRaw) > 0 ? Number(pracRaw) : hasDetailedSplit ? 0 : null;
   const ct = hasDetailedSplit ? Number(ctRaw ?? 0) : null;
 
   return {
+    mcq,
     cw,
     prac,
     ct,
     total: rep.evaluation.total,
     gp: rep.evaluation.gpa.toFixed(2),
+    grade: rep.evaluation.grade,
     hasMarks: true
   };
 }

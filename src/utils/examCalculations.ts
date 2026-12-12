@@ -6,6 +6,8 @@ export interface SubjectScoreBreakdown {
   mcq: number | string | null;
   practical?: number | string | null;
   continuous?: number | string | null;
+  cw?: number | string | null;
+  ct?: number | string | null;
 }
 
 export interface SubjectEvaluationResult {
@@ -70,8 +72,14 @@ export function evaluateSubjectMarks(
   const mcq = getNum(scores.mcq);
   const practical = getNum(scores.practical);
   const continuous = getNum(scores.continuous);
+  const cw = getNum(scores.cw);
+  const ct = getNum(scores.ct);
 
-  const total = cq + mcq + practical + continuous;
+  const hasDetailedCaSplit = !isComponentMissing(scores.cw) || !isComponentMissing(scores.ct);
+  const total = hasDetailedCaSplit
+    ? cq + mcq + practical + cw + ct
+    : cq + mcq + practical + continuous;
+
   const fullMarks = Number(subject?.fullMarks) || 100;
   const percentage = fullMarks > 0 ? (total / fullMarks) * 100 : 0;
   const roundedPercentage = Math.round(percentage); // Rounding policy: round to nearest integer
@@ -99,7 +107,15 @@ export function evaluateSubjectMarks(
     else if (isSeparatePass && subAny.practicalPassMarks !== undefined && Math.round(practical) < subAny.practicalPassMarks) { practicalPassed = false; }
   }
   // continuous marks might be required if passLogic === 'continuous_non_gpa'
-  if (subAny?.continuousMarks > 0 && isComponentMissing(scores.continuous) && isComponentMissing(scores.cq)) {
+  if (
+    subAny?.continuousMarks > 0 &&
+    isComponentMissing(scores.continuous) &&
+    isComponentMissing(scores.cq) &&
+    isComponentMissing(scores.cw) &&
+    isComponentMissing(scores.ct) &&
+    isComponentMissing(scores.mcq) &&
+    isComponentMissing(scores.practical)
+  ) {
     isMissingRequired = true;
   }
 
@@ -206,7 +222,9 @@ export function calculateStudentExamSummary(
       cq: existing?.cqMarksObtained ?? existing?.cq ?? 0,
       mcq: existing?.mcqMarksObtained ?? existing?.mcq ?? 0,
       practical: existing?.practicalMarksObtained ?? existing?.practical ?? 0,
-      continuous: existing?.continuousMarksObtained ?? existing?.continuous ?? 0
+      continuous: existing?.continuousMarksObtained ?? existing?.continuous ?? 0,
+      cw: existing?.cwMarksObtained ?? existing?.cw ?? null,
+      ct: existing?.ctMarksObtained ?? existing?.ct ?? null
     };
 
     const evaluation = !hasMarks

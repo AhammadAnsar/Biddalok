@@ -299,90 +299,46 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden print:block print:h-auto print:overflow-visible">
-      {/* Unified Report Switcher & Filter Toolbar */}
-      <div className="bg-white p-2.5 rounded-xl border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-2 shrink-0 print:hidden">
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
-          {[
-            { id: 'overview' as ReportViewType, labelBn: 'সারসংক্ষেপ', labelEn: 'Summary', icon: BarChart3 },
-            { id: 'merit' as ReportViewType, labelBn: 'মেধাতালিকা', labelEn: 'Merit List', icon: Trophy },
-            { id: 'tabulation' as ReportViewType, labelBn: 'ট্যাবুলেশন', labelEn: 'Tabulation', icon: LayoutGrid },
-            { id: 'marksheet' as ReportViewType, labelBn: 'ফলাফল বিবরণী', labelEn: 'Marksheet', icon: GraduationCap },
-            { id: 'promotion' as ReportViewType, labelBn: 'পাঠোন্নতি', labelEn: 'Promotion', icon: TrendingUp },
-            { id: 'statistics' as ReportViewType, labelBn: 'পরিসংখ্যান', labelEn: 'Statistics', icon: BarChart2 },
-            { id: 'distribution' as ReportViewType, labelBn: 'বিতরণ রেজিস্টার', labelEn: 'Distribution', icon: ClipboardList }
-          ].map(tab => {
-            const Icon = tab.icon;
-            const isActive = activeReport === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveReport(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                  isActive
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
-                }`}
-              >
-                <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-white' : 'text-indigo-600'}`} />
-                <span>{isBn ? tab.labelBn : tab.labelEn}</span>
-              </button>
-            );
-          })}
-        </div>
+      {/* Unified Two-Tier Report Switcher & Context Bar (Zero Overlap / Zero Button Shift) */}
+      <div className="bg-white p-2.5 rounded-xl border border-slate-200 flex flex-col gap-2 shrink-0 print:hidden">
+        {/* Row 1: Report Switcher Tabs + Overview PDF Action */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1">
+            {[
+              { id: 'overview' as ReportViewType, labelBn: 'সারসংক্ষেপ', labelEn: 'Summary', icon: BarChart3 },
+              { id: 'merit' as ReportViewType, labelBn: 'মেধাতালিকা', labelEn: 'Merit List', icon: Trophy },
+              { id: 'tabulation' as ReportViewType, labelBn: 'ট্যাবুলেশন', labelEn: 'Tabulation', icon: LayoutGrid },
+              { id: 'marksheet' as ReportViewType, labelBn: 'ফলাফল বিবরণী', labelEn: 'Marksheet', icon: GraduationCap },
+              { id: 'promotion' as ReportViewType, labelBn: 'পাঠোন্নতি', labelEn: 'Promotion', icon: TrendingUp },
+              { id: 'statistics' as ReportViewType, labelBn: 'পরিসংখ্যান', labelEn: 'Statistics', icon: BarChart2 },
+              { id: 'distribution' as ReportViewType, labelBn: 'বিতরণ রেজিস্টার', labelEn: 'Distribution', icon: ClipboardList }
+            ].map(tab => {
+              const Icon = tab.icon;
+              const isActive = activeReport === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveReport(tab.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    isActive
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
+                  }`}
+                >
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-indigo-600'}`} />
+                  <span>{isBn ? tab.labelBn : tab.labelEn}</span>
+                </button>
+              );
+            })}
+          </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {activeReport !== 'overview' && (
-            <>
-              <select
-                value={reportClass}
-                onChange={(e) => setReportClass(e.target.value)}
-                aria-label={isBn ? 'শ্রেণি' : 'Class'}
-                className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-slate-800"
-              >
-                {sortedClasses.map(cls => (
-                  <option key={cls.id} value={cls.nameBn || cls.name}>
-                    {isBn ? cls.nameBn || cls.name : cls.name}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={reportGroup}
-                onChange={(e) => setReportGroup(e.target.value)}
-                aria-label={isBn ? 'বিভাগ' : 'Group'}
-                className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-slate-800"
-              >
-                <option value="all">{isBn ? 'সকল বিভাগ' : 'All Groups'}</option>
-                {(academicGroups || []).map(grp => (
-                  <option key={grp.id} value={grp.name}>
-                    {isBn ? grp.nameBn || grp.name : grp.name}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={reportSection}
-                onChange={(e) => setReportSection(e.target.value)}
-                aria-label={isBn ? 'শাখা' : 'Section'}
-                className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2 py-1.5 text-slate-800"
-              >
-                <option value="all">{isBn ? 'সকল শাখা' : 'All Sections'}</option>
-                {(academicSections || []).map(sec => (
-                  <option key={sec.id} value={sec.nameBn || sec.name}>
-                    {isBn ? sec.nameBn || sec.name : sec.name}
-                  </option>
-                ))}
-              </select>
-            </>
-          )}
-
-          {!hasOwnPdfControls && (
+          {activeReport === 'overview' && (
             <button
               type="button"
               onClick={handleDownloadActiveReportPdf}
               disabled={isDownloadingPdf}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0"
             >
               {isDownloadingPdf ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -393,6 +349,85 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
             </button>
           )}
         </div>
+
+        {/* Row 2: Dedicated Filter & Action Bar for Class-Specific Reports */}
+        {activeReport !== 'overview' && (
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500">
+                  {isBn ? 'শ্রেণি:' : 'Class:'}
+                </span>
+                <select
+                  value={reportClass}
+                  onChange={(e) => setReportClass(e.target.value)}
+                  aria-label={isBn ? 'শ্রেণি' : 'Class'}
+                  className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-indigo-500"
+                >
+                  {sortedClasses.map(cls => (
+                    <option key={cls.id} value={cls.nameBn || cls.name}>
+                      {isBn ? cls.nameBn || cls.name : cls.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500">
+                  {isBn ? 'বিভাগ:' : 'Group:'}
+                </span>
+                <select
+                  value={reportGroup}
+                  onChange={(e) => setReportGroup(e.target.value)}
+                  aria-label={isBn ? 'বিভাগ' : 'Group'}
+                  className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="all">{isBn ? 'সকল বিভাগ' : 'All Groups'}</option>
+                  {(academicGroups || []).map(grp => (
+                    <option key={grp.id} value={grp.name}>
+                      {isBn ? grp.nameBn || grp.name : grp.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500">
+                  {isBn ? 'শাখা:' : 'Section:'}
+                </span>
+                <select
+                  value={reportSection}
+                  onChange={(e) => setReportSection(e.target.value)}
+                  aria-label={isBn ? 'শাখা' : 'Section'}
+                  className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:border-indigo-500"
+                >
+                  <option value="all">{isBn ? 'সকল শাখা' : 'All Sections'}</option>
+                  {(academicSections || []).map(sec => (
+                    <option key={sec.id} value={sec.nameBn || sec.name}>
+                      {isBn ? sec.nameBn || sec.name : sec.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {!hasOwnPdfControls && (
+              <button
+                type="button"
+                onClick={handleDownloadActiveReportPdf}
+                disabled={isDownloadingPdf}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                {isDownloadingPdf ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="w-3.5 h-3.5" />
+                )}
+                <span>{isBn ? 'পিডিএফ ডাউনলোড' : 'Download PDF'}</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Active Report Workspace */}

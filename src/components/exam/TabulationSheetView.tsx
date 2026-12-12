@@ -29,6 +29,7 @@ import {
   extractContinuousAssessmentBreakdown,
   getSubjectCode,
   isContinuousAssessmentSubject,
+  isOptionalFourthSubject,
   paginateRows,
   resolveExamCommitteeSignatories,
   sortSubjectsByDisplayOrder
@@ -66,6 +67,7 @@ interface TabulationColumn {
   codeLabel: string;
   isConsolidatedReligion: boolean;
   isContinuousAssessment: boolean;
+  showCaMcq: boolean;
   subColsCount: number;
 }
 
@@ -140,7 +142,6 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     return map;
   }, [rankedSummaries]);
 
-  // Fast lookup for raw exam results (to read CW / Prac / CT breakdown for CA subjects)
   const rawResultMap = useMemo(() => {
     const map = new Map<string, ExamResultEntry>();
     (examResults || []).forEach((r) => {
@@ -151,9 +152,70 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     return map;
   }, [examResults, exam.id]);
 
+  // Dual Top Summary Statistics (100% real cohort database calculations)
+  const cohortSummaryStats = useMemo(() => {
+    const totalStudents = students.length;
+    let appeared = 0;
+    let passedAll = 0;
+    let failedOne = 0;
+    let failedMultiple = 0;
+    let absentCount = 0;
+
+    let countAPlus = 0;
+    let countA = 0;
+    let countAMinus = 0;
+    let countB = 0;
+    let countC = 0;
+    let countD = 0;
+    let countF = 0;
+
+    rankedSummaries.forEach((sum) => {
+      const hasMarks = sum.subjectReports.some((r) => r.hasMarks);
+      if (sum.isAbsent || !hasMarks) {
+        absentCount += 1;
+        return;
+      }
+      appeared += 1;
+      if (sum.isPassed) {
+        passedAll += 1;
+        if (sum.grade === 'A+') countAPlus += 1;
+        else if (sum.grade === 'A') countA += 1;
+        else if (sum.grade === 'A-') countAMinus += 1;
+        else if (sum.grade === 'B') countB += 1;
+        else if (sum.grade === 'C') countC += 1;
+        else if (sum.grade === 'D') countD += 1;
+      } else {
+        countF += 1;
+        if (sum.failedSubjectCount === 1) failedOne += 1;
+        else if (sum.failedSubjectCount > 1) failedMultiple += 1;
+      }
+    });
+
+    const passRate = appeared > 0 ? ((passedAll / appeared) * 100).toFixed(2) : '0.00';
+
+    return {
+      totalStudents,
+      appeared,
+      passedAll,
+      passRate,
+      failedOne,
+      failedMultiple,
+      absentCount,
+      grades: {
+        'A+': countAPlus,
+        A: countA,
+        'A-': countAMinus,
+        B: countB,
+        C: countC,
+        D: countD,
+        F: countF
+      }
+    };
+  }, [students.length, rankedSummaries]);
+
   // Build Tabulation Columns:
-  // 1. All regular & optional subjects first (consolidating religion subjects 111-114 into 1 column)
-  // 2. All Continuous Assessment subjects strictly AFTER regular subjects, with columns: CW, Prac, CT, Total, GP
+  // 1. All regular & optional subjects first (consolidating religion subjects into 1 column)
+  // 2. All Continuous Assessment subjects strictly AFTER regular subjects
   const tabulationColumns = useMemo<TabulationColumn[]>(() => {
     const regularCols: TabulationColumn[] = [];
     const caCols: TabulationColumn[] = [];
@@ -183,13 +245,13 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
             codeLabel: codes.length > 1 ? `${codes[0]}-${codes[codes.length - 1]}` : codes[0] || '',
             isConsolidatedReligion: true,
             isContinuousAssessment: false,
+            showCaMcq: false,
             subColsCount
           });
         }
         return;
       }
 
-      // Include elective CA or optional subjects only if at least one student in cohort has them mapped
       if (
         (sub as CurriculumSubjectMapping).electiveGroupId === 'continuous_elective_6_8' ||
         sub.isOptional ||
@@ -197,9 +259,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
       ) {
         const anyStudentHasIt = summaries.some((sum) =>
           sum.subjectReports.some(
-            (r) =>
-              r.subject.id === sub.id ||
-              (subCode && getSubjectCode(r.subject) === subCode)
+            (r) => r.subject.id === sub.id || (subCode && getSubjectCode(r.subject) === subCode)
           )
         );
         if (!anyStudentHasIt) return;
@@ -211,9 +271,22 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
       const shortBn = sub.shortNameBn || masterSub?.shortNameBn || sub.nameBn || sub.name;
       const shortEn = sub.shortName || masterSub?.shortName || sub.name;
 
-      // Continuous Assessment subjects strictly use 5 columns: CW, Prac, CT, Total, GP
+      // For CA subjects, include MCQ column when subject has mcqMarks OR any student entered MCQ > 0;
+      // always include CW, Prac, CT, Total, GP
+      const anyStudentHasCaMcq =
+        isCA &&
+        ((sub.mcqMarks && sub.mcqMarks > 0) ||
+          students.some((st) => {
+            const raw =
+              rawResultMap.get(`${st.id}::${sub.id}`) ||
+              (subCode ? rawResultMap.get(`${st.id}::${subCode}`) : undefined);
+            return Boolean(raw && ((raw.mcqMarksObtained ?? raw.mcq ?? 0) > 0));
+          }));
+
       const subColsCount = isCA
-        ? 5
+        ? anyStudentHasCaMcq
+          ? 6
+          : 5
         : 2 +
           (sub.cqMarks ? 1 : 0) +
           (sub.mcqMarks ? 1 : 0) +
@@ -229,53 +302,112 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
         codeLabel: subCode,
         isConsolidatedReligion: false,
         isContinuousAssessment: isCA,
+        showCaMcq: Boolean(anyStudentHasCaMcq),
         subColsCount
       };
 
-      if (isCA) {
-        caCols.push(colObj);
-      } else {
-        regularCols.push(colObj);
-      }
+      if (isCA) caCols.push(colObj);
+      else regularCols.push(colObj);
     });
 
     return [...regularCols, ...caCols];
-  }, [orderedSubjects, summaries, masterSubjects]);
+  }, [orderedSubjects, summaries, masterSubjects, students, rawResultMap]);
 
-  // Dynamic Shrink-to-Fit & Scale-to-Fit geometry based on Paper Size & Column Count
+  // Dynamic Policy Note for Center Header (derived strictly from actual CA & 4th subjects)
+  const tabulationPolicyNote = useMemo(() => {
+    const caNames = Array.from(
+      new Set(
+        tabulationColumns
+          .filter((c) => c.isContinuousAssessment)
+          .map((c) => (isBn ? c.fullNameBn : c.fullNameEn))
+      )
+    );
+    const hasOptional = tabulationColumns.some(
+      (c) => !c.isContinuousAssessment && isOptionalFourthSubject(c.subject)
+    );
+
+    const parts: string[] = [];
+    if (caNames.length > 0) {
+      parts.push(
+        isBn
+          ? `বি.দ্র.: সর্বমোট নম্বর ও জিপিএ নির্ধারণের ক্ষেত্রে ${caNames.join(', ')} বিষয়ের প্রাপ্ত নম্বর হিসাবে ধরা হয়নি।`
+          : `Note: ${caNames.join(', ')} marks are excluded from Total Marks and GPA.`
+      );
+    }
+    if (hasOptional) {
+      parts.push(
+        isBn
+          ? 'চতুর্থ বিষয়ের ২.০০-এর অতিরিক্ত গ্রেড পয়েন্ট মূল জিপিএ-তে যোগ হয়েছে।'
+          : '4th optional subject GP above 2.00 is added to final GPA.'
+      );
+    }
+    return parts.join(' ');
+  }, [tabulationColumns, isBn]);
+
+  // Dynamic Column-Fit & Full-Page Height Pagination Engine
   const layoutMetrics = useMemo(() => {
     const dims = getPaperDimensions(paperFormat, 'landscape');
-    const totalMicroCols =
-      4 + tabulationColumns.reduce((acc, c) => acc + c.subColsCount, 0) + 4;
+    const padX = 18;
+    const printableWidthPx = dims.targetWidthPx - padX * 2;
+    const subjectMicroCols = tabulationColumns.reduce((acc, c) => acc + c.subColsCount, 0);
 
-    const printableWidthPx = dims.targetWidthPx - 48; // 24px horizontal margin each side
-    const avgColPx = printableWidthPx / Math.max(1, totalMicroCols);
+    // Guaranteed non-overflow widths for critical labeled & numeric columns
+    const rollW = paperFormat === 'a3' ? 36 : 30;
+    const nameW = paperFormat === 'a3' ? 148 : paperFormat === 'legal' ? 124 : 104;
+    const totalW = paperFormat === 'a3' ? 46 : paperFormat === 'legal' ? 42 : 38;
+    const gpaW = paperFormat === 'a3' ? 42 : paperFormat === 'legal' ? 38 : 34;
+    const gradeW = paperFormat === 'a3' ? 36 : paperFormat === 'legal' ? 32 : 28;
+    const statusW = paperFormat === 'a3' ? 58 : paperFormat === 'legal' ? 52 : 46;
+    const meritW = paperFormat === 'a3' ? 48 : paperFormat === 'legal' ? 44 : 38;
 
-    // Proportional font & padding scaling (scales UP cleanly on A3, fits snugly on Legal & A4)
-    const paperScaleFactor = paperFormat === 'a3' ? 1.18 : paperFormat === 'legal' ? 1.0 : 0.88;
-    const baseFontPx = Math.max(
-      7.2,
-      Math.min(11.5, Number(((avgColPx / 2.65) * paperScaleFactor).toFixed(1)))
+    const fixedWidthSum = rollW + nameW + totalW + gpaW + gradeW + statusW + meritW;
+    const remainingForSubjects = Math.max(240, printableWidthPx - fixedWidthSum);
+    const microColWidth = remainingForSubjects / Math.max(1, subjectMicroCols);
+
+    // Scale typography dynamically so ZERO text ever overflows its column borders
+    const computedFont = Math.min(
+      paperFormat === 'a3' ? 11.2 : paperFormat === 'legal' ? 10.0 : 8.8,
+      Math.max(6.8, Number((microColWidth * 0.42).toFixed(1)))
     );
-    const headerFontPx = Math.max(7.0, Number((baseFontPx * 0.94).toFixed(1)));
-    const subHeaderFontPx = Math.max(6.5, Number((baseFontPx * 0.84).toFixed(1)));
-    const cellPadX = avgColPx < 22 ? 1.5 : avgColPx < 30 ? 2.5 : 4;
-    const cellPadY = paperFormat === 'a3' ? 4 : paperFormat === 'legal' ? 3 : 2.5;
-    const nameColWidthPx = paperFormat === 'a3' ? 150 : paperFormat === 'legal' ? 128 : 108;
+    const headerFontPx = Math.max(6.8, Number((computedFont * 0.96).toFixed(1)));
+    const subHeaderFontPx = Math.max(6.3, Number((computedFont * 0.85).toFixed(1)));
+    const cellPadY = paperFormat === 'a3' ? 3.5 : paperFormat === 'legal' ? 2.5 : 2;
+    const cellPadX = microColWidth < 19 ? 1 : 2;
 
-    // Rows per page calibrated to paper height so signatures & repeating headers never clip
-    const firstPageRows = paperFormat === 'a3' ? 22 : paperFormat === 'legal' ? 14 : 13;
-    const nextPageRows = paperFormat === 'a3' ? 26 : paperFormat === 'legal' ? 18 : 17;
+    // Exact vertical pagination so Page 1 fills COMPLETELY before breaking to Page 2
+    const rowHeightPx = Math.ceil(computedFont * 1.35 + cellPadY * 2 + 2);
+    const tableHeaderHeightPx = Math.ceil(headerFontPx * 2.5 + subHeaderFontPx * 1.6 + 16);
+    const page1HeaderHeightPx = paperFormat === 'a3' ? 168 : 158;
+    const nextPageHeaderHeightPx = 68;
+    const footerHeightPx = 88;
+    const outerPadY = 34;
+
+    const page1AvailablePx =
+      dims.targetHeightPx - outerPadY - page1HeaderHeightPx - tableHeaderHeightPx - footerHeightPx;
+    const nextPageAvailablePx =
+      dims.targetHeightPx - outerPadY - nextPageHeaderHeightPx - tableHeaderHeightPx - footerHeightPx;
+
+    const firstPageRows = Math.max(10, Math.floor(page1AvailablePx / rowHeightPx));
+    const nextPageRows = Math.max(14, Math.floor(nextPageAvailablePx / rowHeightPx));
 
     return {
       ...dims,
-      totalMicroCols,
-      baseFontPx,
+      padX,
+      subjectMicroCols,
+      totalMicroCols: 2 + subjectMicroCols + 5,
+      rollW,
+      nameW,
+      totalW,
+      gpaW,
+      gradeW,
+      statusW,
+      meritW,
+      microColWidth,
+      baseFontPx: computedFont,
       headerFontPx,
       subHeaderFontPx,
       cellPadX,
       cellPadY,
-      nameColWidthPx,
       firstPageRows,
       nextPageRows
     };
@@ -291,9 +423,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     setExportProgress({ current: 1, total: studentPages.length });
     try {
       const safeClass = (className || 'Class').replace(/\s+/g, '_');
-      const fileName = `Tabulation_Sheet_${safeClass}_${paperFormat.toUpperCase()}_${
-        sessionName || exam.year || '2026'
-      }.pdf`;
+      const fileName = `Tabulation_Sheet_${safeClass}_${sessionName || exam.year || '2026'}.pdf`;
       await downloadExamReportPDF(reportRef.current, fileName, {
         orientation: 'landscape',
         format: paperFormat,
@@ -311,7 +441,6 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     const rows = students.map((st) => {
       const sum = summaryByStudentId.get(st.id);
       const row: Record<string, string | number> = {
-        [isBn ? 'মেধাক্রম' : 'Merit']: sum?.isPassed ? sum.rank : '',
         [isBn ? 'রোল' : 'Roll']: st.roll || '',
         [isBn ? 'শিক্ষার্থীর নাম' : 'Student Name']: isBn ? st.nameBn || st.name : st.name,
         [isBn ? 'আইডি' : 'ID']: st.studentId || ''
@@ -332,6 +461,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
             rawResultMap.get(`${st.id}::${sub.id}`) ||
             (subCode ? rawResultMap.get(`${st.id}::${subCode}`) : undefined);
           const ca = extractContinuousAssessmentBreakdown(rep, raw);
+          if (col.showCaMcq) row[`${subLabel}_MCQ`] = ca.hasMarks && ca.mcq !== null ? ca.mcq : '';
           row[`${subLabel}_CW`] = ca.hasMarks && ca.cw !== null ? ca.cw : '';
           row[`${subLabel}_Prac`] = ca.hasMarks && ca.prac !== null ? ca.prac : '';
           row[`${subLabel}_CT`] = ca.hasMarks && ca.ct !== null ? ca.ct : '';
@@ -357,6 +487,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
         : isBn
         ? 'অনুত্তীর্ণ'
         : 'Fail';
+      row[isBn ? 'মেধাক্রম' : 'Merit'] = sum?.isPassed ? sum.rank : '';
 
       return row;
     });
@@ -369,8 +500,8 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
 
   const displayYear = sessionName || exam.year || '2026';
   const examLine = isBn
-    ? `পরীক্ষা: ${exam.nameBn || exam.name} — ${toBengaliNumber(displayYear)}`
-    : `Examination: ${exam.name} — ${displayYear}`;
+    ? `${exam.nameBn || exam.name} — ${toBengaliNumber(displayYear)}`
+    : `${exam.name} — ${displayYear}`;
   const classLine = [
     `${isBn ? 'শ্রেণি:' : 'Class:'} ${className}`,
     groupName ? `${isBn ? 'বিভাগ:' : 'Group:'} ${groupName}` : '',
@@ -379,11 +510,18 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     .filter(Boolean)
     .join(' • ');
 
+  const instName = isBn
+    ? institution?.nameBn || institution?.name || ''
+    : institution?.name || institution?.nameBn || '';
+  const instAddress = isBn
+    ? institution?.addressBn || institution?.address || ''
+    : institution?.address || institution?.addressBn || '';
+  const logoSrc = institution?.logoUrl || institution?.logo;
+
   const isPolicyApproved = exam.isPolicyApproved === true;
 
   return (
     <div className="space-y-3">
-      {/* Draft Policy Indicator (Compact) */}
       {!isPolicyApproved && (
         <div className="bg-amber-50 border border-amber-300 px-3 py-2 rounded-lg flex items-center justify-between gap-2 text-xs text-amber-900 print:hidden">
           <div className="flex items-center gap-2">
@@ -400,7 +538,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
         </div>
       )}
 
-      {/* Control Bar: Paper Size Selector (Legal default / A3 / A4), Auto Signature, Excel & PDF */}
+      {/* Control Bar: Paper Size (Legal default / A3 / A4), Auto Signature, Excel & PDF */}
       <div className="bg-white px-4 py-2.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex items-center gap-2">
           <LayoutGrid className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -415,7 +553,6 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Paper Size Selector */}
           <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs">
             <span className="px-2 text-[11px] font-semibold text-slate-500 flex items-center gap-1">
               <FileText className="w-3 h-3" />
@@ -443,7 +580,6 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
             ))}
           </div>
 
-          {/* Optional Auto Signature (OFF by default) */}
           <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer select-none">
             <PenTool className="w-3.5 h-3.5 text-slate-500" />
             <span>{isBn ? 'স্বয়ংক্রিয় স্বাক্ষর' : 'Auto Signature'}</span>
@@ -491,9 +627,13 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
         </div>
       </div>
 
-      {/* Multi-Page Scaled Tabulation Sheets (Exact Paper Dimensions + Dynamic Shrink/Scale-to-Fit) */}
+      {/* Multi-Page Exact-Fit Tabulation Sheets */}
       <div className="overflow-x-auto pb-2">
-        <div ref={reportRef} className="space-y-6 mx-auto" style={{ width: `${layoutMetrics.targetWidthPx}px` }}>
+        <div
+          ref={reportRef}
+          className="space-y-6 mx-auto"
+          style={{ width: `${layoutMetrics.targetWidthPx}px` }}
+        >
           {studentPages.map((pageStudents, pageIndex) => {
             const isFirstPage = pageIndex === 0;
             return (
@@ -504,27 +644,166 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                 style={{
                   width: `${layoutMetrics.targetWidthPx}px`,
                   minHeight: `${layoutMetrics.targetHeightPx}px`,
-                  padding: '20px 24px'
+                  padding: `16px ${layoutMetrics.padX}px`
                 }}
               >
                 <div>
-                  <ExamLetterhead
-                    institution={institution}
-                    reportTitle={isBn ? 'ট্যাবুলেশন শীট' : 'Tabulation Sheet'}
-                    examLine={examLine}
-                    classLine={classLine}
-                    extraMetaLine={`${paperFormat.toUpperCase()} • ${
-                      isBn ? 'ল্যান্ডস্কেপ' : 'Landscape'
-                    }`}
-                    isBn={isBn}
-                    variant="left-logo"
-                    compact={!isFirstPage}
-                  />
+                  {/* Page 1: Dual Summary Boxes (Left & Right) + Center Institutional Header (Matching Reference Image) */}
+                  {isFirstPage ? (
+                    <div className="grid grid-cols-12 gap-3 items-stretch mb-2.5 pb-2 border-b border-slate-300">
+                      {/* Left Summary Box: সংক্ষিপ্ত ফলাফল বিবরণী */}
+                      <div className="col-span-3 border border-slate-800 rounded-xs p-2 text-[10px] leading-snug bg-white">
+                        <div className="font-bold text-slate-900 border-b border-slate-400 pb-0.5 mb-1 text-center">
+                          {isBn ? 'সংক্ষিপ্ত ফলাফল বিবরণী' : 'Result Summary'}
+                        </div>
+                        <div className="space-y-0.5">
+                          <div className="flex justify-between gap-1">
+                            <span>{isBn ? 'মোট শিক্ষার্থী' : 'Total Students'}</span>
+                            <span className="font-mono font-bold">
+                              : {cohortSummaryStats.totalStudents}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-1">
+                            <span>{isBn ? 'পরীক্ষায় অংশগ্রহণকারী' : 'Appeared'}</span>
+                            <span className="font-mono font-bold">
+                              : {cohortSummaryStats.appeared}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-1">
+                            <span>{isBn ? 'সকল বিষয়ে পাসকৃত' : 'Passed All'}</span>
+                            <span className="font-mono font-bold text-emerald-800">
+                              : {cohortSummaryStats.passedAll}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-1">
+                            <span>{isBn ? 'পাসের হার (%)' : 'Pass Rate (%)'}</span>
+                            <span className="font-mono font-bold">
+                              : {cohortSummaryStats.passRate}%
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-1">
+                            <span>{isBn ? 'এক বিষয়ে অকৃতকার্য' : 'Failed 1 Subject'}</span>
+                            <span className="font-mono font-bold text-rose-700">
+                              : {cohortSummaryStats.failedOne}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-1">
+                            <span>{isBn ? 'একাধিক বিষয়ে অকৃতকার্য' : 'Failed Multiple'}</span>
+                            <span className="font-mono font-bold text-rose-700">
+                              : {cohortSummaryStats.failedMultiple}
+                            </span>
+                          </div>
+                          <div className="flex justify-between gap-1">
+                            <span>{isBn ? 'অনুপস্থিত' : 'Absent'}</span>
+                            <span className="font-mono font-bold">
+                              : {cohortSummaryStats.absentCount}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
 
+                      {/* Center Block: Institution Name, Address, Exam, Class & Dynamic Policy Note */}
+                      <div className="col-span-6 flex flex-col items-center justify-between text-center px-1">
+                        <div>
+                          <div className="flex items-center justify-center gap-2.5">
+                            {logoSrc && (
+                              <img
+                                src={logoSrc}
+                                alt=""
+                                className="w-11 h-11 object-contain shrink-0"
+                              />
+                            )}
+                            <div>
+                              <h1 className="text-lg font-bold text-slate-900 leading-tight">
+                                {instName}
+                              </h1>
+                              {instAddress && (
+                                <p className="text-[11px] text-slate-700 underline underline-offset-2">
+                                  {instAddress}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                          <div className="mt-1 font-bold text-sm text-slate-900 underline underline-offset-2">
+                            {isBn ? 'ফলাফল বিবরণী (ট্যাবুলেশন শীট)' : 'Tabulation Sheet'}
+                          </div>
+                          <div className="text-xs font-bold text-slate-800 mt-0.5">{examLine}</div>
+                          <div className="text-xs font-bold text-slate-800">{classLine}</div>
+                        </div>
+
+                        {tabulationPolicyNote && (
+                          <div className="mt-1.5 text-[9.5px] font-semibold text-slate-800 leading-snug">
+                            {tabulationPolicyNote}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right Summary Box: GPA-এর ভিত্তিতে ফলাফল বিবরণী */}
+                      <div className="col-span-3 border border-slate-800 rounded-xs p-2 text-[10px] leading-snug bg-white">
+                        <div className="font-bold text-slate-900 border-b border-slate-400 pb-0.5 mb-1 text-center">
+                          {isBn ? 'GPA-এর ভিত্তিতে ফলাফল বিবরণী' : 'GPA-wise Result Summary'}
+                        </div>
+                        <div className="space-y-0.5">
+                          {(
+                            [
+                              ['A+', isBn ? 'A+ প্রাপ্ত শিক্ষার্থী' : 'Grade A+'],
+                              ['A', isBn ? 'A প্রাপ্ত শিক্ষার্থী' : 'Grade A'],
+                              ['A-', isBn ? 'A- প্রাপ্ত শিক্ষার্থী' : 'Grade A-'],
+                              ['B', isBn ? 'B প্রাপ্ত শিক্ষার্থী' : 'Grade B'],
+                              ['C', isBn ? 'C প্রাপ্ত শিক্ষার্থী' : 'Grade C'],
+                              ['D', isBn ? 'D প্রাপ্ত শিক্ষার্থী' : 'Grade D'],
+                              ['F', isBn ? 'F প্রাপ্ত শিক্ষার্থী' : 'Grade F']
+                            ] as [keyof typeof cohortSummaryStats.grades, string][]
+                          ).map(([gradeKey, label]) => (
+                            <div key={gradeKey} className="flex justify-between gap-1">
+                              <span>{label}</span>
+                              <span className="font-mono font-bold">
+                                : {cohortSummaryStats.grades[gradeKey]}
+                              </span>
+                            </div>
+                          ))}
+                          <div className="flex justify-between gap-1">
+                            <span>{isBn ? 'অনুপস্থিত শিক্ষার্থী' : 'Absent Students'}</span>
+                            <span className="font-mono font-bold">
+                              : {cohortSummaryStats.absentCount}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    /* Compact Repeating Header on Pages 2+ (NO Paper Size Label!) */
+                    <ExamLetterhead
+                      institution={institution}
+                      reportTitle={isBn ? 'ট্যাবুলেশন শীট' : 'Tabulation Sheet'}
+                      examLine={`${isBn ? 'পরীক্ষা:' : 'Exam:'} ${examLine}`}
+                      classLine={classLine}
+                      isBn={isBn}
+                      variant="left-logo"
+                      compact
+                    />
+                  )}
+
+                  {/* Dynamic Column-Fit Table (Zero Overflow; Merit Column Last) */}
                   <table
-                    className="w-full border-collapse border border-slate-800 table-fixed text-center"
+                    className="w-full border-collapse border border-slate-800 table-fixed text-center tabular-nums"
                     style={{ fontSize: `${layoutMetrics.baseFontPx}px`, lineHeight: 1.25 }}
                   >
+                    <colgroup>
+                      <col style={{ width: `${layoutMetrics.rollW}px` }} />
+                      <col style={{ width: `${layoutMetrics.nameW}px` }} />
+                      {tabulationColumns.map((col) =>
+                        Array.from({ length: col.subColsCount }).map((_, sIdx) => (
+                          <col key={`${col.id}_c_${sIdx}`} />
+                        ))
+                      )}
+                      <col style={{ width: `${layoutMetrics.totalW}px` }} />
+                      <col style={{ width: `${layoutMetrics.gpaW}px` }} />
+                      <col style={{ width: `${layoutMetrics.gradeW}px` }} />
+                      <col style={{ width: `${layoutMetrics.statusW}px` }} />
+                      <col style={{ width: `${layoutMetrics.meritW}px` }} />
+                    </colgroup>
+
                     <thead>
                       {/* Row 1: Subject Headers */}
                       <tr
@@ -533,34 +812,17 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                       >
                         <th
                           rowSpan={2}
-                          className="border border-slate-800"
-                          style={{ width: '34px', padding: `${layoutMetrics.cellPadY}px 2px` }}
-                        >
-                          {isBn ? 'মেধা' : 'Rank'}
-                        </th>
-                        <th
-                          rowSpan={2}
-                          className="border border-slate-800"
-                          style={{ width: '34px', padding: `${layoutMetrics.cellPadY}px 2px` }}
+                          className="border border-slate-800 whitespace-nowrap"
+                          style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                         >
                           {isBn ? 'রোল' : 'Roll'}
                         </th>
                         <th
                           rowSpan={2}
-                          className="border border-slate-800 text-left"
-                          style={{
-                            width: `${layoutMetrics.nameColWidthPx}px`,
-                            padding: `${layoutMetrics.cellPadY}px 4px`
-                          }}
+                          className="border border-slate-800 text-left whitespace-nowrap"
+                          style={{ padding: `${layoutMetrics.cellPadY}px 4px` }}
                         >
                           {isBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}
-                        </th>
-                        <th
-                          rowSpan={2}
-                          className="border border-slate-800"
-                          style={{ width: '52px', padding: `${layoutMetrics.cellPadY}px 2px` }}
-                        >
-                          {isBn ? 'আইডি' : 'ID'}
                         </th>
 
                         {tabulationColumns.map((col) => {
@@ -570,7 +832,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                               key={col.id}
                               colSpan={col.subColsCount}
                               title={`${fullName} (${col.codeLabel})`}
-                              className={`border border-slate-800 ${
+                              className={`border border-slate-800 overflow-hidden ${
                                 col.isContinuousAssessment ? 'bg-amber-50/70' : 'bg-slate-50'
                               }`}
                               style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
@@ -579,25 +841,29 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                 {isBn ? col.displayNameBn : col.displayNameEn}
                               </div>
                               <div
-                                className="font-mono font-normal text-slate-600"
-                                style={{ fontSize: `${Math.max(6.2, layoutMetrics.subHeaderFontPx - 0.6)}px` }}
+                                className="font-mono font-normal text-slate-600 truncate"
+                                style={{
+                                  fontSize: `${Math.max(6.0, layoutMetrics.subHeaderFontPx - 0.5)}px`
+                                }}
                               >
-                                {col.codeLabel ? `${col.codeLabel} (${col.subject.fullMarks})` : `(${col.subject.fullMarks})`}
+                                {col.codeLabel
+                                  ? `${col.codeLabel} (${col.subject.fullMarks})`
+                                  : `(${col.subject.fullMarks})`}
                               </div>
                             </th>
                           );
                         })}
 
                         <th
-                          colSpan={4}
-                          className="border border-slate-800 bg-slate-200/80"
+                          colSpan={5}
+                          className="border border-slate-800 bg-slate-200/80 whitespace-nowrap"
                           style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                         >
-                          {isBn ? 'সর্বমোট ফলাফল' : 'Overall Result'}
+                          {isBn ? 'সর্বমোট ফলাফল ও মেধাক্রম' : 'Overall Result & Merit'}
                         </th>
                       </tr>
 
-                      {/* Row 2: Component Sub-Headers (Strictly English abbreviations CQ/MCQ/CW/Prac/CT/Total/GP) */}
+                      {/* Row 2: Component Sub-Headers (CQ, MCQ, CW, Prac, CT, Total, GP) + Merit Last */}
                       <tr
                         className="bg-slate-50 text-slate-800 font-semibold border-b border-slate-800"
                         style={{ fontSize: `${layoutMetrics.subHeaderFontPx}px` }}
@@ -607,36 +873,44 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                           if (col.isContinuousAssessment) {
                             return (
                               <React.Fragment key={col.id}>
-                                <th className="border border-slate-800 bg-amber-50/40" style={{ padding: '2px 1px' }}>CW</th>
-                                <th className="border border-slate-800 bg-amber-50/40" style={{ padding: '2px 1px' }}>Prac</th>
-                                <th className="border border-slate-800 bg-amber-50/40" style={{ padding: '2px 1px' }}>CT</th>
-                                <th className="border border-slate-800 bg-amber-100/50 font-bold" style={{ padding: '2px 1px' }}>Total</th>
-                                <th className="border border-slate-800 bg-amber-50/40 font-bold" style={{ padding: '2px 1px' }}>GP</th>
+                                {col.showCaMcq && (
+                                  <th className="border border-slate-800 bg-amber-50/40 whitespace-nowrap" style={{ padding: '2px 1px' }}>
+                                    MCQ
+                                  </th>
+                                )}
+                                <th className="border border-slate-800 bg-amber-50/40 whitespace-nowrap" style={{ padding: '2px 1px' }}>CW</th>
+                                <th className="border border-slate-800 bg-amber-50/40 whitespace-nowrap" style={{ padding: '2px 1px' }}>Prac</th>
+                                <th className="border border-slate-800 bg-amber-50/40 whitespace-nowrap" style={{ padding: '2px 1px' }}>CT</th>
+                                <th className="border border-slate-800 bg-amber-100/50 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>Total</th>
+                                <th className="border border-slate-800 bg-amber-50/40 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>GP</th>
                               </React.Fragment>
                             );
                           }
                           return (
                             <React.Fragment key={col.id}>
                               {sub.cqMarks ? (
-                                <th className="border border-slate-800" style={{ padding: '2px 1px' }}>CQ</th>
+                                <th className="border border-slate-800 whitespace-nowrap" style={{ padding: '2px 1px' }}>CQ</th>
                               ) : null}
                               {sub.mcqMarks ? (
-                                <th className="border border-slate-800" style={{ padding: '2px 1px' }}>MCQ</th>
+                                <th className="border border-slate-800 whitespace-nowrap" style={{ padding: '2px 1px' }}>MCQ</th>
                               ) : null}
                               {sub.practicalMarks ? (
-                                <th className="border border-slate-800" style={{ padding: '2px 1px' }}>Prac</th>
+                                <th className="border border-slate-800 whitespace-nowrap" style={{ padding: '2px 1px' }}>Prac</th>
                               ) : null}
-                              <th className="border border-slate-800 bg-slate-100 font-bold" style={{ padding: '2px 1px' }}>Total</th>
-                              <th className="border border-slate-800 font-bold" style={{ padding: '2px 1px' }}>GP</th>
+                              <th className="border border-slate-800 bg-slate-100 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>Total</th>
+                              <th className="border border-slate-800 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>GP</th>
                             </React.Fragment>
                           );
                         })}
 
-                        <th className="border border-slate-800 font-bold" style={{ width: '40px', padding: '2px 1px' }}>Total</th>
-                        <th className="border border-slate-800 font-bold" style={{ width: '36px', padding: '2px 1px' }}>GPA</th>
-                        <th className="border border-slate-800 font-bold" style={{ width: '30px', padding: '2px 1px' }}>Grd</th>
-                        <th className="border border-slate-800 font-bold" style={{ width: '42px', padding: '2px 1px' }}>
+                        <th className="border border-slate-800 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>Total</th>
+                        <th className="border border-slate-800 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>GPA</th>
+                        <th className="border border-slate-800 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>Grd</th>
+                        <th className="border border-slate-800 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>
                           {isBn ? 'ফলাফল' : 'Status'}
+                        </th>
+                        <th className="border border-slate-800 font-bold whitespace-nowrap bg-indigo-50/60" style={{ padding: '2px 1px' }}>
+                          {isBn ? 'মেধা' : 'Merit'}
                         </th>
                       </tr>
                     </thead>
@@ -657,14 +931,8 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                           return (
                             <tr key={st.id} className="border-b border-slate-800 text-center">
                               <td
-                                className="border border-slate-800 font-mono font-bold text-indigo-900 bg-slate-50/50"
-                                style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
-                              >
-                                {sum?.isPassed ? (isBn ? toBengaliRank(sum.rank) : sum.rank) : '—'}
-                              </td>
-                              <td
-                                className="border border-slate-800 font-mono font-bold text-slate-900"
-                                style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
+                                className="border border-slate-800 font-mono font-bold text-slate-900 whitespace-nowrap"
+                                style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                               >
                                 {st.roll || '—'}
                               </td>
@@ -674,12 +942,6 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                 title={isBn ? st.nameBn || st.name : st.name}
                               >
                                 {isBn ? st.nameBn || st.name : st.name}
-                              </td>
-                              <td
-                                className="border border-slate-800 font-mono text-slate-600 truncate"
-                                style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
-                              >
-                                {st.studentId || '—'}
                               </td>
 
                               {tabulationColumns.map((col) => {
@@ -702,32 +964,40 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                   const ca = extractContinuousAssessmentBreakdown(rep, raw);
                                   return (
                                     <React.Fragment key={col.id}>
+                                      {col.showCaMcq && (
+                                        <td
+                                          className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15 whitespace-nowrap"
+                                          style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
+                                        >
+                                          {ca.hasMarks && ca.mcq !== null ? ca.mcq : '—'}
+                                        </td>
+                                      )}
                                       <td
-                                        className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15"
+                                        className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
                                         {ca.hasMarks && ca.cw !== null ? ca.cw : '—'}
                                       </td>
                                       <td
-                                        className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15"
+                                        className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
                                         {ca.hasMarks && ca.prac !== null ? ca.prac : '—'}
                                       </td>
                                       <td
-                                        className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15"
+                                        className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
                                         {ca.hasMarks && ca.ct !== null ? ca.ct : '—'}
                                       </td>
                                       <td
-                                        className="border border-slate-800 font-mono font-bold text-slate-900 bg-amber-50/35"
+                                        className="border border-slate-800 font-mono font-bold text-slate-900 bg-amber-50/35 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
                                         {ca.hasMarks ? ca.total : '—'}
                                       </td>
                                       <td
-                                        className="border border-slate-800 font-mono font-bold text-slate-900 bg-amber-50/15"
+                                        className="border border-slate-800 font-mono font-bold text-slate-900 bg-amber-50/15 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
                                         {ca.hasMarks ? ca.gp : '—'}
@@ -749,7 +1019,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                   <React.Fragment key={col.id}>
                                     {sub.cqMarks ? (
                                       <td
-                                        className="border border-slate-800 font-mono text-slate-700"
+                                        className="border border-slate-800 font-mono text-slate-700 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
                                         {hasMarks ? scores.cq : '—'}
@@ -757,7 +1027,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                     ) : null}
                                     {sub.mcqMarks ? (
                                       <td
-                                        className="border border-slate-800 font-mono text-slate-700"
+                                        className="border border-slate-800 font-mono text-slate-700 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
                                         {hasMarks ? scores.mcq : '—'}
@@ -765,20 +1035,20 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                     ) : null}
                                     {sub.practicalMarks ? (
                                       <td
-                                        className="border border-slate-800 font-mono text-slate-700"
+                                        className="border border-slate-800 font-mono text-slate-700 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
                                         {hasMarks ? scores.practical || '—' : '—'}
                                       </td>
                                     ) : null}
                                     <td
-                                      className="border border-slate-800 font-mono font-bold text-slate-900 bg-slate-50/50"
+                                      className="border border-slate-800 font-mono font-bold text-slate-900 bg-slate-50/50 whitespace-nowrap"
                                       style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                     >
                                       {hasMarks ? evalRes?.total : '—'}
                                     </td>
                                     <td
-                                      className={`border border-slate-800 font-mono font-bold ${
+                                      className={`border border-slate-800 font-mono font-bold whitespace-nowrap ${
                                         !hasMarks
                                           ? 'text-slate-400'
                                           : evalRes?.isPassed
@@ -793,22 +1063,22 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                 );
                               })}
 
-                              {/* Overall Totals strictly in English digits */}
+                              {/* Overall Totals + Merit Last (Guaranteed Fit Inside Borders) */}
                               <td
-                                className="border border-slate-800 font-mono font-bold text-slate-950 bg-slate-100/70"
-                                style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
+                                className="border border-slate-800 font-mono font-bold text-slate-950 bg-slate-100/70 whitespace-nowrap"
+                                style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                               >
                                 {sum?.totalObtained ?? 0}
                               </td>
                               <td
-                                className="border border-slate-800 font-mono font-bold text-slate-900"
-                                style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
+                                className="border border-slate-800 font-mono font-bold text-slate-900 whitespace-nowrap"
+                                style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                               >
                                 {sum?.gpa.toFixed(2) ?? '0.00'}
                               </td>
                               <td
-                                className="border border-slate-800 font-mono font-bold"
-                                style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
+                                className="border border-slate-800 font-mono font-bold whitespace-nowrap"
+                                style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                               >
                                 <span
                                   className={
@@ -819,8 +1089,11 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                 </span>
                               </td>
                               <td
-                                className="border border-slate-800 font-bold"
-                                style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
+                                className="border border-slate-800 font-bold whitespace-nowrap"
+                                style={{
+                                  padding: `${layoutMetrics.cellPadY}px 2px`,
+                                  fontSize: `${Math.max(6.4, layoutMetrics.baseFontPx - 0.4)}px`
+                                }}
                               >
                                 {sum?.isPassed ? (
                                   <span className="text-emerald-700">
@@ -831,6 +1104,16 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                     {isBn ? 'অনুত্তীর্ণ' : 'Fail'}
                                   </span>
                                 )}
+                              </td>
+                              <td
+                                className="border border-slate-800 font-mono font-bold text-indigo-900 bg-indigo-50/40 whitespace-nowrap"
+                                style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
+                              >
+                                {sum?.isPassed
+                                  ? isBn
+                                    ? toBengaliRank(sum.rank)
+                                    : sum.rank
+                                  : '—'}
                               </td>
                             </tr>
                           );

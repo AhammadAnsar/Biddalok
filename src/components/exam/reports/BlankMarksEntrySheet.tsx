@@ -95,12 +95,14 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
     const cols: { key: string; label: string; max?: number }[] = [];
 
     if (isCA) {
+      const mcqMax = sub.mcqMarks && sub.mcqMarks > 0 ? sub.mcqMarks : 0;
       const cwMax = (sub as CurriculumSubjectMapping).classWorkMarks ?? 20;
       const pracMax = (sub as CurriculumSubjectMapping).assignmentProjectMarks ?? sub.practicalMarks ?? 10;
       const ctMax = (sub as CurriculumSubjectMapping).classTestMarks ?? 20;
-      cols.push({ key: 'cw', label: isBn ? `শ্রেণির কাজ (${toBengaliNumber(cwMax)})` : `CW (${cwMax})`, max: cwMax });
-      cols.push({ key: 'prac', label: isBn ? `ব্যবহারিক/প্রজেক্ট (${toBengaliNumber(pracMax)})` : `Prac (${pracMax})`, max: pracMax });
-      cols.push({ key: 'ct', label: isBn ? `শ্রেণি অভীক্ষা (${toBengaliNumber(ctMax)})` : `CT (${ctMax})`, max: ctMax });
+      cols.push({ key: 'mcq', label: mcqMax > 0 ? `MCQ (${mcqMax})` : 'MCQ', max: mcqMax || undefined });
+      cols.push({ key: 'cw', label: `CW (${cwMax})`, max: cwMax });
+      cols.push({ key: 'prac', label: `Prac (${pracMax})`, max: pracMax });
+      cols.push({ key: 'ct', label: `CT (${ctMax})`, max: ctMax });
     } else {
       if (sub.cqMarks && sub.cqMarks > 0) {
         cols.push({

@@ -33,6 +33,7 @@ import {
 } from '../../utils/examCalculations';
 import { getBilingualLookupText } from '../../utils/academicRelations';
 import {
+  extractContinuousAssessmentBreakdown,
   generateDynamicResultPolicyNote,
   getSubjectCode,
   isContinuousAssessmentSubject,
@@ -67,6 +68,7 @@ interface MarksheetSheetProps {
   groupName?: string;
   sessionName?: string;
   gradingRules: GradingRule[];
+  examResults: ExamResultEntry[];
   highestMarksMap: Record<string, number>;
   masterSubjects: MasterSubject[];
   masterReligions: MasterLookupItem[];
@@ -90,6 +92,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
   groupName,
   sessionName,
   gradingRules,
+  examResults,
   highestMarksMap,
   masterSubjects,
   settings,
@@ -102,13 +105,24 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
     [studentSummary.subjectReports, masterSubjects]
   );
 
-  // Build table rows; Bangla (101+102) / English (107+108) combined subtotal rows
-  // are strictly OFF by default (separate pass policy) and purely display-only when enabled.
-  const subjectRows = useMemo(() => {
+  // Separate Core/Optional (GPA-bearing) subjects from Continuous Assessment subjects
+  const coreReports = useMemo(
+    () => orderedReports.filter((r) => !isContinuousAssessmentSubject(r.subject)),
+    [orderedReports]
+  );
+
+  const continuousReports = useMemo(
+    () => orderedReports.filter((r) => isContinuousAssessmentSubject(r.subject)),
+    [orderedReports]
+  );
+
+  // Build table rows for Core & 4th Optional subjects;
+  // Bangla / English combined subtotal rows stay OFF by default (separate pass policy).
+  const coreSubjectRows = useMemo(() => {
     const rows: {
       type: 'single' | 'subtotal';
       sl?: number;
-      report?: (typeof orderedReports)[0];
+      report?: (typeof coreReports)[0];
       subtotalData?: {
         nameBn: string;
         nameEn: string;
@@ -125,12 +139,11 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
     const processedIndices = new Set<number>();
     let slCounter = 0;
 
-    orderedReports.forEach((rep, idx) => {
+    coreReports.forEach((rep, idx) => {
       if (processedIndices.has(idx)) return;
       processedIndices.add(idx);
 
       const sub = rep.subject;
-      const code = getSubjectCode(sub);
       const pairedCode =
         (sub as SubjectItem).pairedSubjectCode ||
         (sub as SubjectItem).combinedWithSubjectCode ||
@@ -140,11 +153,11 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
       rows.push({ type: 'single', sl: slCounter, report: rep });
 
       if (settings.showCombinedPaperTotal && pairedCode) {
-        const pairIdx = orderedReports.findIndex(
+        const pairIdx = coreReports.findIndex(
           (r, rIdx) => !processedIndices.has(rIdx) && getSubjectCode(r.subject) === pairedCode
         );
         if (pairIdx !== -1) {
-          const nextRep = orderedReports[pairIdx];
+          const nextRep = coreReports[pairIdx];
           processedIndices.add(pairIdx);
           slCounter += 1;
           rows.push({ type: 'single', sl: slCounter, report: nextRep });
@@ -181,7 +194,17 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
     });
 
     return rows;
-  }, [orderedReports, settings.showCombinedPaperTotal, highestMarksMap, gradingRules, codeKey(orderedReports)]);
+  }, [coreReports, settings.showCombinedPaperTotal, highestMarksMap, gradingRules, codeKey(coreReports)]);
+
+  const studentRawResultMap = useMemo(() => {
+    const map = new Map<string, ExamResultEntry>();
+    (examResults || []).forEach((r) => {
+      if (r.examId === exam.id && r.studentId === student.id && r.subjectId) {
+        map.set(r.subjectId, r);
+      }
+    });
+    return map;
+  }, [examResults, exam.id, student.id]);
 
   const dynamicPolicyNote = useMemo(
     () => generateDynamicResultPolicyNote({ studentSummary, isBn }),
@@ -204,7 +227,6 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
     (student as unknown as Record<string, string>).studentPhoto ||
     (student as unknown as Record<string, string>).image;
 
-  // Dynamic font scale & row density tokens
   const fontBase =
     settings.fontSizeScale === 'compact'
       ? 'text-[10.5px]'
@@ -429,7 +451,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
           )}
         </div>
 
-        {/* 3. Subject Marks Table with Subject Code / Sl Column */}
+        {/* 3A. Core & 4th Optional Subject Marks Table */}
         <table className="w-full border-collapse border border-slate-800 text-center">
           <thead>
             <tr className="bg-slate-100 text-slate-900 font-bold border-b border-slate-800">
@@ -448,7 +470,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                 {isBn ? 'বহুনির্বাচনী' : 'MCQ'}
               </th>
               <th className={`border border-slate-800 ${cellPad} w-14`}>
-                {isBn ? 'ব্যবহারিক / CA' : 'Prac / CA'}
+                {isBn ? 'ব্যবহারিক' : 'Prac'}
               </th>
               <th className={`border border-slate-800 ${cellPad} w-16 bg-slate-200/50`}>
                 {isBn ? 'মোট নম্বর' : 'Total'}
@@ -468,7 +490,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
           </thead>
 
           <tbody>
-            {subjectRows.map((item, idx) => {
+            {coreSubjectRows.map((item, idx) => {
               if (item.type === 'subtotal' && item.subtotalData) {
                 const s = item.subtotalData;
                 return (
@@ -520,16 +542,10 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
               const scores = rep.scores;
               const evalRes = rep.evaluation;
               const highest = highestMarksMap[sub.id] || evalRes.total;
-              const isCA = isContinuousAssessmentSubject(sub);
-              const isOpt = !isCA && isOptionalFourthSubject(sub);
+              const isOpt = isOptionalFourthSubject(sub);
 
               return (
-                <tr
-                  key={sub.id}
-                  className={`border-b border-slate-800 text-center ${
-                    isCA ? 'bg-amber-50/30' : ''
-                  }`}
-                >
+                <tr key={sub.id} className="border-b border-slate-800 text-center">
                   {settings.showSubjectCode && (
                     <td className={`border border-slate-800 ${cellPad} font-mono text-slate-700`}>
                       {code
@@ -544,13 +560,8 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                   <td className={`border border-slate-800 ${cellPad} text-left pl-2.5 font-semibold text-slate-900`}>
                     <span>{isBn ? sub.nameBn || sub.name : sub.name}</span>
                     {isOpt && (
-                      <span className="ml-1 text-[9.5px] text-amber-800 font-normal">
+                      <span className="ml-1 text-[9.5px] text-amber-800 font-semibold">
                         ({isBn ? 'চতুর্থ বিষয়' : '4th Subject'})
-                      </span>
-                    )}
-                    {isCA && (
-                      <span className="ml-1 text-[9.5px] text-rose-700 font-semibold">
-                        ({isBn ? 'ধারাবাহিক' : 'Continuous'})
                       </span>
                     )}
                   </td>
@@ -567,12 +578,6 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                           ? toBengaliNumber(scores.practical)
                           : scores.practical
                         : '—'
-                      : (sub as SubjectItem).continuousMarks || (sub as CurriculumSubjectMapping).caMarks
-                      ? rep.hasMarks
-                        ? isBn
-                          ? toBengaliNumber(scores.continuous ?? scores.cq ?? '—')
-                          : scores.continuous ?? scores.cq ?? '—'
-                        : '—'
                       : '—'}
                   </td>
                   <td className={`border border-slate-800 ${cellPad} font-mono font-bold text-slate-950 bg-slate-50`}>
@@ -584,9 +589,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                     </td>
                   )}
                   <td className={`border border-slate-800 ${cellPad} font-mono font-bold text-slate-900`}>
-                    {isCA
-                      ? '—'
-                      : rep.hasMarks
+                    {rep.hasMarks
                       ? isBn
                         ? toBengaliNumber(evalRes.gpa.toFixed(2))
                         : evalRes.gpa.toFixed(2)
@@ -597,21 +600,112 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                       evalRes.grade === 'F' ? 'text-rose-700' : 'text-slate-900'
                     }`}
                   >
-                    {isCA
-                      ? rep.hasMarks && evalRes.isPassed
-                        ? isBn
-                          ? 'উত্তীর্ণ'
-                          : 'Pass'
-                        : '—'
-                      : rep.hasMarks
-                      ? evalRes.grade
-                      : '—'}
+                    {rep.hasMarks ? evalRes.grade : '—'}
                   </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
+
+        {/* 3B. Separated Continuous Assessment Section (Subtle Gap; Class 6-8 & 9-10) */}
+        {continuousReports.length > 0 && (
+          <div className="pt-1">
+            <div className="text-[10.5px] font-bold text-slate-800 mb-1 flex items-center justify-between">
+              <span>
+                {isBn
+                  ? 'ধারাবাহিক মূল্যায়ন (সর্বমোট নম্বর ও জিপিএ বহির্ভূত)'
+                  : 'Continuous Assessment (Excluded from Total Marks & GPA)'}
+              </span>
+            </div>
+            <table className="w-full border-collapse border border-slate-800 text-center">
+              <thead>
+                <tr className="bg-amber-50/70 text-slate-900 font-bold border-b border-slate-800">
+                  {settings.showSubjectCode && (
+                    <th className={`border border-slate-800 ${cellPad} w-16`}>
+                      {isBn ? 'কোড / ক্রম' : 'Code / Sl'}
+                    </th>
+                  )}
+                  <th className={`border border-slate-800 ${cellPad} text-left pl-2.5`}>
+                    {isBn ? 'ধারাবাহিক মূল্যায়ন বিষয়' : 'Continuous Assessment Subject'}
+                  </th>
+                  <th className={`border border-slate-800 ${cellPad} w-12`}>MCQ</th>
+                  <th className={`border border-slate-800 ${cellPad} w-12`}>CW</th>
+                  <th className={`border border-slate-800 ${cellPad} w-12`}>Prac</th>
+                  <th className={`border border-slate-800 ${cellPad} w-12`}>CT</th>
+                  <th className={`border border-slate-800 ${cellPad} w-14 bg-amber-100/50`}>
+                    {isBn ? 'মোট' : 'Total'}
+                  </th>
+                  {settings.showHighestMarks && (
+                    <th className={`border border-slate-800 ${cellPad} w-12 text-slate-700`}>
+                      {isBn ? 'সর্বোচ্চ' : 'High'}
+                    </th>
+                  )}
+                  <th className={`border border-slate-800 ${cellPad} w-12`}>GP</th>
+                  <th className={`border border-slate-800 ${cellPad} w-14`}>
+                    {isBn ? 'গ্রেড' : 'Grade'}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {continuousReports.map((rep, cIdx) => {
+                  const sub = rep.subject;
+                  const code = getSubjectCode(sub);
+                  const raw =
+                    studentRawResultMap.get(sub.id) ||
+                    (code ? studentRawResultMap.get(code) : undefined);
+                  const ca = extractContinuousAssessmentBreakdown(rep, raw);
+                  const highest = highestMarksMap[sub.id] || ca.total;
+
+                  return (
+                    <tr key={sub.id} className="border-b border-slate-800 text-center bg-amber-50/15">
+                      {settings.showSubjectCode && (
+                        <td className={`border border-slate-800 ${cellPad} font-mono text-slate-700`}>
+                          {code
+                            ? isBn
+                              ? toBengaliNumber(code)
+                              : code
+                            : isBn
+                            ? toBengaliNumber(cIdx + 1)
+                            : cIdx + 1}
+                        </td>
+                      )}
+                      <td className={`border border-slate-800 ${cellPad} text-left pl-2.5 font-semibold text-slate-900`}>
+                        {isBn ? sub.nameBn || sub.name : sub.name}
+                      </td>
+                      <td className={`border border-slate-800 ${cellPad} font-mono`}>
+                        {ca.hasMarks && ca.mcq !== null ? (isBn ? toBengaliNumber(ca.mcq) : ca.mcq) : '—'}
+                      </td>
+                      <td className={`border border-slate-800 ${cellPad} font-mono`}>
+                        {ca.hasMarks && ca.cw !== null ? (isBn ? toBengaliNumber(ca.cw) : ca.cw) : '—'}
+                      </td>
+                      <td className={`border border-slate-800 ${cellPad} font-mono`}>
+                        {ca.hasMarks && ca.prac !== null ? (isBn ? toBengaliNumber(ca.prac) : ca.prac) : '—'}
+                      </td>
+                      <td className={`border border-slate-800 ${cellPad} font-mono`}>
+                        {ca.hasMarks && ca.ct !== null ? (isBn ? toBengaliNumber(ca.ct) : ca.ct) : '—'}
+                      </td>
+                      <td className={`border border-slate-800 ${cellPad} font-mono font-bold bg-amber-50/40`}>
+                        {ca.hasMarks ? (isBn ? toBengaliNumber(ca.total) : ca.total) : '—'}
+                      </td>
+                      {settings.showHighestMarks && (
+                        <td className={`border border-slate-800 ${cellPad} font-mono text-slate-600`}>
+                          {isBn ? toBengaliNumber(highest) : highest}
+                        </td>
+                      )}
+                      <td className={`border border-slate-800 ${cellPad} font-mono font-bold`}>
+                        {ca.hasMarks ? (isBn ? toBengaliNumber(ca.gp) : ca.gp) : '—'}
+                      </td>
+                      <td className={`border border-slate-800 ${cellPad} font-mono font-bold`}>
+                        {ca.hasMarks ? ca.grade : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         {/* 4. Dynamic Result Policy Note (Strictly derived from actual subjects & calculation rules) */}
         {settings.showPolicyNote && dynamicPolicyNote && (
@@ -898,12 +992,19 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
       const subCode = getSubjectCode(sub);
       examResults.forEach((r) => {
         if (r.examId === exam.id && (r.subjectId === sub.id || (subCode && r.subjectId === subCode))) {
+          const hasSplit = r.cwMarksObtained !== undefined || r.ctMarksObtained !== undefined;
           const tot =
             r.totalMarksObtained ||
-            (r.cqMarksObtained || 0) +
-              (r.mcqMarksObtained || 0) +
-              (r.practicalMarksObtained || 0) +
-              (r.continuousMarksObtained || 0);
+            (hasSplit
+              ? (r.cqMarksObtained || 0) +
+                (r.mcqMarksObtained || 0) +
+                (r.practicalMarksObtained || 0) +
+                (r.cwMarksObtained || 0) +
+                (r.ctMarksObtained || 0)
+              : (r.cqMarksObtained || 0) +
+                (r.mcqMarksObtained || 0) +
+                (r.practicalMarksObtained || 0) +
+                (r.continuousMarksObtained || 0));
           if (tot > maxScore) maxScore = tot;
         }
       });
@@ -1364,6 +1465,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
               groupName={groupName}
               sessionName={sessionName}
               gradingRules={gradingRules}
+              examResults={examResults}
               highestMarksMap={highestMarksMap}
               masterSubjects={masterSubjects || []}
               masterReligions={masterReligions || []}
@@ -1405,6 +1507,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                   groupName={groupName}
                   sessionName={sessionName}
                   gradingRules={gradingRules}
+                  examResults={examResults}
                   highestMarksMap={highestMarksMap}
                   masterSubjects={masterSubjects || []}
                   masterReligions={masterReligions || []}
