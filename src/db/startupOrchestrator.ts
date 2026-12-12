@@ -423,6 +423,10 @@ class Orchestrator {
           if (fromDbAdmit && typeof fromDbAdmit === 'object') {
             patch.admitCardSettings = fromDbAdmit;
           }
+          const fromDbMarksheet = await DatabaseProvider.getSettings('marksheetSettings');
+          if (fromDbMarksheet && typeof fromDbMarksheet === 'object') {
+            patch.marksheetSettings = fromDbMarksheet;
+          }
 
           // 11. Locations Reconcile & National Database Guarantee
           const defaults = [...defaultDivisions, ...defaultDistricts, ...defaultUpazilas, ...defaultUnions];

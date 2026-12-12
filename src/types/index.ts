@@ -1228,10 +1228,14 @@ export interface ExamResult {
  mcqMarksObtained?: number;
  practicalMarksObtained?: number;
  continuousMarksObtained?: number;
+ cwMarksObtained?: number;
+ ctMarksObtained?: number;
  cq?: number;
  mcq?: number;
  practical?: number;
  continuous?: number;
+ cw?: number;
+ ct?: number;
  total?: number;
  totalMarks?: number;
 	totalMarksObtained?: number;
@@ -1374,6 +1378,7 @@ export interface MasterSubject {
  isCustom?: boolean;
  isActive?: boolean;
  isContinuousAssessmentOnly?: boolean;
+ displayOrder?: number;
 }
 
 export interface CurriculumDefinition {
@@ -1461,6 +1466,7 @@ export interface CurriculumSubjectMapping {
  electiveGroupNameBn?: string;
  groupName?: string; // For classes 9-10: 'Science' | 'Humanities' | 'Business' | 'Common'
  isOptional?: boolean;
+ displayOrder?: number;
 }
 
 export interface SubjectItem {
@@ -1493,6 +1499,7 @@ export interface SubjectItem {
  electiveGroupId?: string;
  isOptional?: boolean;
  isActive?: boolean;
+ displayOrder?: number;
  
  // Pass Logic specific to exam evaluations
  passLogic?: PassLogicType;
@@ -1552,6 +1559,26 @@ export interface AdmitCardSettings {
  signatoryTitle?: string;
  signatoryName?: string;
  issueDate: string;
+}
+
+export type MarksheetQrPosition = 'behavior_right' | 'header_right' | 'hidden';
+export type MarksheetFontScale = 'compact' | 'normal' | 'large';
+export type MarksheetRowDensity = 'compact' | 'normal' | 'relaxed';
+
+export interface MarksheetStudioSettings {
+ showLogo: boolean;
+ showStudentPhoto: boolean;
+ showGradingScale: boolean;
+ showBehaviorSection: boolean;
+ showPolicyNote: boolean;
+ showSignatures: boolean;
+ showAutoSignature: boolean;
+ showCombinedPaperTotal: boolean;
+ qrPosition: MarksheetQrPosition;
+ fontSizeScale: MarksheetFontScale;
+ rowDensity: MarksheetRowDensity;
+ showHighestMarks: boolean;
+ showSubjectCode: boolean;
 }
 
 export type AttestationStudentType = 'currently_studying' | 'previously_studied';

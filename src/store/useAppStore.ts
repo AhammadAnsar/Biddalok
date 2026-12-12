@@ -90,7 +90,7 @@ import { create } from 'zustand';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { assertPermission } from '../security/guard';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem, WebsiteConfig, PublicWebsiteBundle, WebsitePublicationSnapshot } from '../types';
+import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MarksheetStudioSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem, WebsiteConfig, PublicWebsiteBundle, WebsitePublicationSnapshot } from '../types';
 import { DEFAULT_AUTHORITY_LOGO_SLOTS, mergeAuthorityLogoSlots } from '../constants/authorityLogos';
 import { createDefaultWebsiteConfig } from '../services/websitePublicProjector';
 import { DEFAULT_DESIGNATION_PERMISSIONS, inferRoleFromDesignation } from '../data/accessControlDefaults';
@@ -133,7 +133,7 @@ import { INITIAL_FINANCE_TRANSACTIONS } from '../data/defaultFinanceData';
 import { defaultStaffDesignations, defaultStaffSubjects, defaultManagingCommittee } from '../data/defaultStaffMaster';
 import { STANDARD_COMMITTEE_PRESETS } from '../data/defaultCommitteeData';
 import { defaultMasterBanks } from '../data/defaultBankMasterData';
-import { defaultExamTerms, defaultSubjects, defaultGradingRules,  defaultAdmitCardSettings } from '../data/defaultExamData';
+import { defaultExamTerms, defaultSubjects, defaultGradingRules, defaultAdmitCardSettings, defaultMarksheetSettings } from '../data/defaultExamData';
 import { defaultMasterSubjects, defaultCurriculums, defaultCurriculumMappings, defaultCurriculumId, ensureNctb2025CurriculumSeed } from '../data/defaultCurriculumData';
 import { asyncNonBlockingStorage, storageQueueManager, StorageStatus, createSafeJsonStorage } from './asyncStorage';
 import { 
@@ -542,6 +542,10 @@ export interface AppState {
 
  admitCardSettings: AdmitCardSettings;
  updateAdmitCardSettings: (settings: Partial<AdmitCardSettings>) => void;
+
+ marksheetSettings: MarksheetStudioSettings;
+ updateMarksheetSettings: (settings: Partial<MarksheetStudioSettings>) => void;
+ resetMarksheetSettings: () => void;
 
  examResults: ExamResult[];
  addExamResult: (result: ExamResult) => void;
@@ -4474,6 +4478,19 @@ export const useAppStore = create<AppState>()(
  safePersist('general', 'saveSettings', DatabaseProvider.saveSettings('admitCardSettings', next));
  return { admitCardSettings: next };
  }),
+
+ marksheetSettings: defaultMarksheetSettings,
+ updateMarksheetSettings: (settings) =>
+ set((state) => {
+ const next = { ...(state.marksheetSettings || defaultMarksheetSettings), ...settings };
+ safePersist('general', 'saveSettings', DatabaseProvider.saveSettings('marksheetSettings', next));
+ return { marksheetSettings: next };
+ }),
+ resetMarksheetSettings: () =>
+ set(() => {
+ safePersist('general', 'saveSettings', DatabaseProvider.saveSettings('marksheetSettings', defaultMarksheetSettings));
+ return { marksheetSettings: defaultMarksheetSettings };
+ }),
  
  examResults: [],
  addExamResult: (result) => {
@@ -4828,6 +4845,7 @@ export const useAppStore = create<AppState>()(
  gradingRules: state.gradingRules || defaultGradingRules,
  examRoutines: state.examRoutines || [],
  admitCardSettings: state.admitCardSettings || defaultAdmitCardSettings,
+ marksheetSettings: state.marksheetSettings || defaultMarksheetSettings,
  staffIdCardSettings: state.staffIdCardSettings || defaultStaffIdCardSettings,
  studentIdCardSettings: state.studentIdCardSettings || defaultStudentIdCardSettings,
  systemFontSettings: state.systemFontSettings,
@@ -5184,6 +5202,9 @@ export const useAppStore = create<AppState>()(
  admitCardSettings: parsed.admitCardSettings && typeof parsed.admitCardSettings === 'object'
  ? { ...defaultAdmitCardSettings, ...parsed.admitCardSettings }
  : defaultAdmitCardSettings,
+ marksheetSettings: parsed.marksheetSettings && typeof parsed.marksheetSettings === 'object'
+ ? { ...defaultMarksheetSettings, ...parsed.marksheetSettings }
+ : defaultMarksheetSettings,
  staffIdCardSettings: parsed.staffIdCardSettings && typeof parsed.staffIdCardSettings === 'object'
  ? { ...defaultStaffIdCardSettings, ...parsed.staffIdCardSettings }
  : defaultStaffIdCardSettings,
@@ -5312,6 +5333,7 @@ export const useAppStore = create<AppState>()(
  gradingRules: defaultGradingRules,
  examRoutines: [],
  admitCardSettings: defaultAdmitCardSettings,
+ marksheetSettings: defaultMarksheetSettings,
  staffIdCardSettings: defaultStaffIdCardSettings,
  studentIdCardSettings: defaultStudentIdCardSettings,
  examResults: [],
@@ -5370,6 +5392,7 @@ export const useAppStore = create<AppState>()(
  gradingRules: state.gradingRules,
  examRoutines: state.examRoutines,
  admitCardSettings: state.admitCardSettings,
+ marksheetSettings: state.marksheetSettings,
  staffIdCardSettings: state.staffIdCardSettings,
  studentIdCardSettings: state.studentIdCardSettings,
  systemFontSettings: state.systemFontSettings,
@@ -5566,6 +5589,10 @@ export const useAppStore = create<AppState>()(
  if (!state.admitCardSettings || !state.admitCardSettings.instructions || state.admitCardSettings.instructions.length === 0) {
  state.admitCardSettings = defaultAdmitCardSettings;
  }
+
+ state.marksheetSettings = state.marksheetSettings && typeof state.marksheetSettings === 'object'
+ ? { ...defaultMarksheetSettings, ...state.marksheetSettings }
+ : defaultMarksheetSettings;
 
  if (state.examRoutines && state.examRoutines.length > 0) {
  state.examRoutines = state.examRoutines.map((rt) => linkExamRoutineIds(rt, { classes, subjects: state.subjects }));

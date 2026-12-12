@@ -258,15 +258,55 @@ export async function downloadBulkCertificatesPDF(
   }
 }
 
+export type PdfPaperFormat = 'a4' | 'legal' | 'a3';
+
+export interface PaperDimensions {
+  widthMm: number;
+  heightMm: number;
+  targetWidthPx: number;
+  targetHeightPx: number;
+}
+
+/**
+ * Exact paper geometry in millimeters and 96-DPI equivalent CSS pixels.
+ * A4: 210 x 297 mm | Legal: 215.9 x 355.6 mm | A3: 297 x 420 mm
+ */
+export function getPaperDimensions(
+  format: PdfPaperFormat = 'a4',
+  orientation: 'portrait' | 'landscape' = 'portrait'
+): PaperDimensions {
+  const isLandscape = orientation === 'landscape';
+  let shortMm = 210;
+  let longMm = 297;
+
+  if (format === 'legal') {
+    shortMm = 215.9;
+    longMm = 355.6;
+  } else if (format === 'a3') {
+    shortMm = 297;
+    longMm = 420;
+  }
+
+  const widthMm = isLandscape ? longMm : shortMm;
+  const heightMm = isLandscape ? shortMm : longMm;
+
+  return {
+    widthMm,
+    heightMm,
+    targetWidthPx: Math.round(widthMm * 3.7795275591),
+    targetHeightPx: Math.round(heightMm * 3.7795275591)
+  };
+}
+
 export interface MultiPageExportOptions {
   orientation?: 'portrait' | 'landscape';
-  format?: 'a4' | 'legal';
+  format?: PdfPaperFormat;
   onProgress?: (current: number, total: number) => void;
 }
 
 /**
  * Generates a high-resolution multi-page PDF where each page element is captured cleanly.
- * Supports A4 and Legal in both Portrait and Landscape orientations,
+ * Supports A4, Legal, and A3 in both Portrait and Landscape orientations,
  * guaranteeing repeating headers across all pages and prompting user for save location.
  */
 export async function downloadMultiPageDocumentPDF(
@@ -278,16 +318,10 @@ export async function downloadMultiPageDocumentPDF(
     throw new Error('No page elements provided for multi-page export.');
   }
 
-  const isLandscape = options?.orientation !== 'portrait';
-  const format = options?.format || 'a4';
-
-  // Exact page dimensions in mm
-  const pageW_mm = format === 'legal' ? (isLandscape ? 355.6 : 215.9) : (isLandscape ? 297 : 210);
-  const pageH_mm = format === 'legal' ? (isLandscape ? 215.9 : 355.6) : (isLandscape ? 210 : 297);
-
-  // High precision staging dimensions in px (scale based on 96dpi base ~ 3.7795 px/mm)
-  const targetW = Math.round(pageW_mm * 3.7795);
-  const targetH = Math.round(pageH_mm * 3.7795);
+  const orientation = options?.orientation === 'portrait' ? 'portrait' : 'landscape';
+  const format: PdfPaperFormat = options?.format || 'a4';
+  const { widthMm: pageW_mm, heightMm: pageH_mm, targetWidthPx: targetW, targetHeightPx: targetH } =
+    getPaperDimensions(format, orientation);
 
   if (document.fonts) {
     try {
@@ -313,15 +347,15 @@ export async function downloadMultiPageDocumentPDF(
 
   try {
     const pdf = new jsPDF({
-      orientation: isLandscape ? 'landscape' : 'portrait',
+      orientation,
       unit: 'mm',
-      format: format,
+      format,
       compress: true,
     });
 
     for (let i = 0; i < pageElements.length; i++) {
       if (i > 0) {
-        pdf.addPage(format, isLandscape ? 'landscape' : 'portrait');
+        pdf.addPage(format, orientation);
       }
       if (options?.onProgress) {
         options.onProgress(i + 1, pageElements.length);
@@ -373,7 +407,7 @@ export async function downloadMultiPageDocumentPDF(
 
 export interface ExamReportPdfOptions {
   orientation?: 'portrait' | 'landscape';
-  format?: 'a4' | 'legal';
+  format?: PdfPaperFormat;
   fitSinglePage?: boolean;
   onProgress?: (current: number, total: number) => void;
 }
@@ -385,9 +419,11 @@ export interface ExamReportPdfOptions {
  * 3. Expanding scrollable containers so full tables and lists are captured without clipping
  * 4. Converting visible <select> inputs into clean text labels
  */
-function prepareCloneForPdfCapture(clone: HTMLElement, targetW: number, removeOuterPadding = false): void {
+function prepareCloneForPdfCapture(clone: HTMLElement, targetW: number, preserveSheetPadding = false): void {
   clone.classList.remove('hidden');
-  clone.style.display = 'block';
+  if (!preserveSheetPadding) {
+    clone.style.display = 'block';
+  }
   clone.style.transform = 'none';
   clone.style.transformOrigin = 'top left';
   clone.style.margin = '0';
@@ -404,7 +440,7 @@ function prepareCloneForPdfCapture(clone: HTMLElement, targetW: number, removeOu
   clone.style.visibility = 'visible';
   clone.style.opacity = '1';
   clone.style.backgroundColor = '#ffffff';
-  if (!removeOuterPadding) {
+  if (!preserveSheetPadding) {
     clone.style.padding = '20px 24px';
   }
 
@@ -458,10 +494,11 @@ function prepareCloneForPdfCapture(clone: HTMLElement, targetW: number, removeOu
 
     // 4. Expand scroll containers & disable sticky positioning so headers/footers don't overlap rows
     if (
-      cls.includes('overflow-auto') ||
-      cls.includes('overflow-y-auto') ||
-      cls.includes('overflow-x-auto') ||
-      cls.includes('overflow-hidden')
+      !el.dataset.keepOverflow &&
+      (cls.includes('overflow-auto') ||
+        cls.includes('overflow-y-auto') ||
+        cls.includes('overflow-x-auto') ||
+        cls.includes('overflow-hidden'))
     ) {
       el.style.overflow = 'visible';
       el.style.overflowX = 'visible';
@@ -491,9 +528,10 @@ function prepareCloneForPdfCapture(clone: HTMLElement, targetW: number, removeOu
 /**
  * Universal high-resolution PDF exporter for Examination Module reports, tables, cards, and registers.
  * Supports:
- * - Explicit page sheets (.pdf-page-sheet) for multi-card A4 layouts (Admit Cards, Desk Stickers, Bulk Marksheets)
- * - Automatic multi-page vertical slicing for long tables (Tabulation, Merit List, Overview, Attendance, Routine)
- * - Single-page fitting (fitSinglePage) for individual Progress Reports & Certificates
+ * - A4, Legal, and A3 paper formats in Portrait or Landscape orientation
+ * - Explicit page sheets (.pdf-page-sheet) for multi-page reports with repeating headers & footers
+ * - Automatic multi-page vertical slicing for long single-container tables
+ * - Single-page proportional fitting (fitSinglePage) for Progress Reports & Certificates
  */
 export async function downloadExamReportPDF(
   element: HTMLElement | null,
@@ -504,13 +542,10 @@ export async function downloadExamReportPDF(
     throw new Error('Report element not found for PDF generation.');
   }
 
-  const isLandscape = options?.orientation === 'landscape';
-  const format = options?.format || 'a4';
-  const pageW_mm = format === 'legal' ? (isLandscape ? 355.6 : 215.9) : (isLandscape ? 297 : 210);
-  const pageH_mm = format === 'legal' ? (isLandscape ? 215.9 : 355.6) : (isLandscape ? 210 : 297);
-
-  const targetW = isLandscape ? 1123 : 794;
-  const targetH = isLandscape ? 794 : 1123;
+  const orientation = options?.orientation === 'landscape' ? 'landscape' : 'portrait';
+  const format: PdfPaperFormat = options?.format || 'a4';
+  const { widthMm: pageW_mm, heightMm: pageH_mm, targetWidthPx: targetW, targetHeightPx: targetH } =
+    getPaperDimensions(format, orientation);
 
   if (typeof document !== 'undefined' && document.fonts) {
     try {
@@ -533,46 +568,66 @@ export async function downloadExamReportPDF(
     staging.style.zIndex = '-99999';
     staging.style.opacity = '0.01';
     staging.style.pointerEvents = 'none';
-    staging.style.overflow = 'hidden';
+    staging.style.overflow = 'visible';
     staging.style.background = '#ffffff';
     document.body.appendChild(staging);
 
     try {
       const pdf = new jsPDF({
-        orientation: isLandscape ? 'landscape' : 'portrait',
+        orientation,
         unit: 'mm',
         format,
         compress: true,
       });
 
+      const pixelRatio = format === 'a3' ? 1.55 : 1.85;
+
       for (let i = 0; i < explicitSheets.length; i++) {
         if (i > 0) {
-          pdf.addPage(format, isLandscape ? 'landscape' : 'portrait');
+          pdf.addPage(format, orientation);
         }
         if (options?.onProgress) {
           options.onProgress(i + 1, explicitSheets.length);
         }
 
         staging.innerHTML = '';
-        const clone = explicitSheets[i].cloneNode(true) as HTMLElement;
-        prepareCloneForPdfCapture(clone, targetW);
-        clone.style.minHeight = `${targetH}px`;
+        const sourceSheet = explicitSheets[i];
+        const isExactSheet = sourceSheet.dataset.exactSheet === 'true';
+        const clone = sourceSheet.cloneNode(true) as HTMLElement;
+        prepareCloneForPdfCapture(clone, targetW, isExactSheet);
+        if (isExactSheet) {
+          clone.style.display = 'flex';
+          clone.style.flexDirection = 'column';
+          clone.style.minHeight = `${targetH}px`;
+          clone.style.boxShadow = 'none';
+          clone.style.borderRadius = '0';
+        } else {
+          clone.style.minHeight = `${targetH}px`;
+        }
         staging.appendChild(clone);
 
         await new Promise((r) => setTimeout(r, 45));
 
+        const capturedHeight = Math.max(targetH, clone.scrollHeight);
         const imgData = await toJpeg(clone, {
           quality: 0.96,
-          pixelRatio: 1.8,
+          pixelRatio,
           backgroundColor: '#ffffff',
           cacheBust: true,
           skipFonts: true,
           fontEmbedCSS: '',
           width: targetW,
-          height: Math.max(targetH, clone.scrollHeight),
+          height: capturedHeight,
         });
 
-        pdf.addImage(imgData, 'JPEG', 0, 0, pageW_mm, pageH_mm, undefined, 'FAST');
+        // Fit proportionally inside the physical page without clipping
+        const aspectScale = Math.min(pageW_mm / targetW, pageH_mm / capturedHeight);
+        const drawW = targetW * aspectScale;
+        const drawH = capturedHeight * aspectScale;
+        const offsetX = (pageW_mm - drawW) / 2;
+        const offsetY = 0;
+
+        pdf.addImage(imgData, 'JPEG', offsetX, offsetY, drawW, drawH, undefined, 'FAST');
       }
 
       return await savePdfWithFilePicker(pdf, filename);
@@ -598,14 +653,15 @@ export async function downloadExamReportPDF(
   document.body.appendChild(staging);
 
   try {
+    const isExactSheet = element.dataset.exactSheet === 'true';
     const clone = element.cloneNode(true) as HTMLElement;
-    prepareCloneForPdfCapture(clone, targetW);
+    prepareCloneForPdfCapture(clone, targetW, isExactSheet);
     staging.appendChild(clone);
 
     await new Promise((r) => setTimeout(r, 60));
 
     const contentHeight = Math.max(clone.scrollHeight, clone.offsetHeight, 400);
-    const pixelRatio = 1.8;
+    const pixelRatio = format === 'a3' ? 1.55 : 1.85;
 
     const fullImgData = await toJpeg(clone, {
       quality: 0.96,
@@ -619,7 +675,7 @@ export async function downloadExamReportPDF(
     });
 
     const pdf = new jsPDF({
-      orientation: isLandscape ? 'landscape' : 'portrait',
+      orientation,
       unit: 'mm',
       format,
       compress: true,
@@ -628,10 +684,11 @@ export async function downloadExamReportPDF(
     // If it fits on a single page (or fitSinglePage is requested)
     if (options?.fitSinglePage || contentHeight <= targetH * 1.08) {
       if (options?.onProgress) options.onProgress(1, 1);
-      const renderedH_mm = options?.fitSinglePage
-        ? Math.min(pageH_mm, (contentHeight / targetW) * pageW_mm)
-        : Math.min(pageH_mm, (contentHeight / targetW) * pageW_mm);
-      pdf.addImage(fullImgData, 'JPEG', 0, 0, pageW_mm, renderedH_mm, undefined, 'FAST');
+      const scale = Math.min(pageW_mm / targetW, pageH_mm / contentHeight);
+      const drawW = targetW * scale;
+      const drawH = contentHeight * scale;
+      const offsetX = (pageW_mm - drawW) / 2;
+      pdf.addImage(fullImgData, 'JPEG', offsetX, 0, drawW, drawH, undefined, 'FAST');
       return await savePdfWithFilePicker(pdf, filename);
     }
 
@@ -653,7 +710,7 @@ export async function downloadExamReportPDF(
 
     for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
       if (pageIdx > 0) {
-        pdf.addPage(format, isLandscape ? 'landscape' : 'portrait');
+        pdf.addPage(format, orientation);
       }
       if (options?.onProgress) {
         options.onProgress(pageIdx + 1, totalPages);
@@ -693,4 +750,5 @@ export async function downloadExamReportPDF(
     }
   }
 }
+
 

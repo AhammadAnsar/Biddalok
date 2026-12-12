@@ -1,4 +1,4 @@
-import { ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings } from '../types';
+import { ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MarksheetStudioSettings } from '../types';
 import { defaultCurriculumMappings } from './defaultCurriculumData';
 
 export const defaultExamTerms: ExamTerm[] = [
@@ -138,7 +138,8 @@ export const defaultSubjects: SubjectItem[] = defaultCurriculumMappings.map(m =>
   combinedPassMarks: m.combinedPassMarks,
   combinedCqTotal: m.combinedCqTotal,
   combinedCqPass: m.combinedCqPass,
-  grossPassNoteBn: m.grossPassNoteBn
+  grossPassNoteBn: m.grossPassNoteBn,
+  displayOrder: m.displayOrder
 }));
 
 export const defaultExamRoutines: ExamRoutineItem[] = [];
@@ -166,3 +167,20 @@ export const defaultAdmitCardSettings: AdmitCardSettings = {
   signatoryName: '',
   issueDate: new Date().toISOString().split('T')[0]
 };
+
+export const defaultMarksheetSettings: MarksheetStudioSettings = {
+  showLogo: true,
+  showStudentPhoto: true,
+  showGradingScale: true,
+  showBehaviorSection: true,
+  showPolicyNote: true,
+  showSignatures: true,
+  showAutoSignature: false,
+  showCombinedPaperTotal: false,
+  qrPosition: 'behavior_right',
+  fontSizeScale: 'normal',
+  rowDensity: 'normal',
+  showHighestMarks: true,
+  showSubjectCode: true
+};
+
