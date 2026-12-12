@@ -13,7 +13,32 @@ import {
   getSavedScholarshipSettings,
 } from '../types/scholarshipSettings';
 import { ScholarshipLogoSettingsModal } from './ScholarshipLogoSettingsModal';
+import { DatabaseProvider } from '../../../db/DatabaseProvider';
+import { get as idbGet } from 'idb-keyval';
 import { toast } from 'react-hot-toast';
+
+function mergeScholarshipListsById(
+  primary: ScholarshipRecord[],
+  secondary: ScholarshipRecord[]
+): ScholarshipRecord[] {
+  const byId = new Map<string, ScholarshipRecord>();
+  for (const rec of [...(secondary || []), ...(primary || [])]) {
+    if (!rec || typeof rec !== 'object' || !rec.id) continue;
+    const prev = byId.get(rec.id);
+    if (!prev) {
+      byId.set(rec.id, rec);
+    } else {
+      const prevTs = prev.updatedAt || prev.createdAt || '';
+      const nextTs = rec.updatedAt || rec.createdAt || '';
+      if (nextTs >= prevTs) {
+        byId.set(rec.id, { ...prev, ...rec });
+      }
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) =>
+    (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '')
+  );
+}
 
 export const RevenueScholarshipTab: React.FC = () => {
   const { scholarships, students, deleteScholarship, language, institution, staff } = useAppStore();
@@ -27,6 +52,42 @@ export const RevenueScholarshipTab: React.FC = () => {
   const [isRegisterModalOpen, setIsRegisterModalOpen] = useState(false);
   const [isLogoSettingsOpen, setIsLogoSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<ScholarshipFormSettings>(getSavedScholarshipSettings());
+
+  // Non-destructive reconciliation on mount: ensures previously entered records stored in
+  // DatabaseProvider (SQLite / localStorage) or IndexedDB ('biddalok-database-v1') are always visible.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const collected: ScholarshipRecord[] = [];
+        const fromDb = await DatabaseProvider.getSettings('scholarships').catch(() => null);
+        if (Array.isArray(fromDb)) collected.push(...fromDb);
+
+        try {
+          const rawIdb = await idbGet('biddalok-database-v1');
+          const parsed = typeof rawIdb === 'string' ? JSON.parse(rawIdb) : rawIdb;
+          const idbSchol = parsed?.state?.scholarships;
+          if (Array.isArray(idbSchol)) collected.push(...idbSchol);
+        } catch {
+          // ignore if IndexedDB is unavailable
+        }
+
+        if (!active || collected.length === 0) return;
+
+        const current = useAppStore.getState().scholarships || [];
+        const merged = mergeScholarshipListsById(current, collected);
+        if (merged.length > current.length) {
+          useAppStore.setState({ scholarships: merged });
+          DatabaseProvider.saveSettings('scholarships', merged).catch(() => {});
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const handleSettingsUpdated = (e: any) => {
@@ -57,25 +118,24 @@ export const RevenueScholarshipTab: React.FC = () => {
       ? principalStaff.signaturePhoto
       : institution.headmasterSignature;
 
+  // Show ALL saved records in `scholarships[]` (never drop legacy/Bengali examType records!)
   const revenueScholarships = useMemo(() => {
-    return (scholarships || []).filter(
-      (s) => s.examType === 'PEC' || s.examType === 'JSC' || s.examType === 'SSC' || s.examType === 'HSC' ||
-             s.examType === 'Ebtedaee' || s.examType === 'JDC' || s.examType === 'Dakhil' || s.examType === 'Alim' ||
-             s.examType === 'Other'
-    );
+    return (scholarships || []).filter((s) => Boolean(s && s.id));
   }, [scholarships]);
 
   const filteredList = useMemo(() => {
-    if (!searchQuery) return revenueScholarships;
-    const q = searchQuery.toLowerCase();
+    if (!searchQuery.trim()) return revenueScholarships;
+    const q = searchQuery.trim().toLowerCase();
     return revenueScholarships.filter((s) => {
       const student = students?.find((st) => st.id === s.studentId);
-      const studentName = student?.nameBn || student?.name || '';
+      const studentName = `${student?.nameBn || ''} ${student?.name || ''} ${s.gazetteStudentNameEn || ''}`.toLowerCase();
       return (
-        studentName.toLowerCase().includes(q) ||
-        s.financialYear?.toLowerCase().includes(q) ||
-        s.enrollmentYear?.toLowerCase().includes(q) ||
-        student?.studentId?.toLowerCase().includes(q)
+        studentName.includes(q) ||
+        (s.financialYear || '').toLowerCase().includes(q) ||
+        (s.enrollmentYear || '').toLowerCase().includes(q) ||
+        (s.examType || '').toLowerCase().includes(q) ||
+        (student?.studentId || '').toLowerCase().includes(q) ||
+        (student?.roll || '').toLowerCase().includes(q)
       );
     });
   }, [revenueScholarships, searchQuery, students]);

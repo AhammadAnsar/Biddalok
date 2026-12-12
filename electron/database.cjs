@@ -540,6 +540,45 @@ function runMigrations(dbInstance) {
       COMMIT;
     `);
   }
+
+  // Always guarantee the documents table exists (fixes legacy v6 DBs where documents was omitted)
+  ensureDocumentsTable(dbInstance);
+
+  if (currentVersion < 7) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (7, datetime('now'));
+      COMMIT;
+    `);
+  }
+}
+
+function ensureDocumentsTable(dbInstance) {
+  if (!dbInstance) return;
+  dbInstance.exec(`
+    CREATE TABLE IF NOT EXISTS documents (
+      id TEXT PRIMARY KEY,
+      ownerType TEXT,
+      ownerId TEXT,
+      mimeType TEXT NOT NULL,
+      byteSize INTEGER NOT NULL DEFAULT 0,
+      sha256 TEXT,
+      storageKey TEXT NOT NULL,
+      source TEXT,
+      createdAt TEXT NOT NULL,
+      version INTEGER DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'active',
+      rawJson TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(ownerType, ownerId);
+    CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status);
+  `);
+  try {
+    const cols = dbInstance.prepare('PRAGMA table_info(documents)').all();
+    if (!cols.some((c) => c.name === 'rawJson')) {
+      dbInstance.exec('ALTER TABLE documents ADD COLUMN rawJson TEXT');
+    }
+  } catch {}
 }
 
 function initDatabase(mainWindow) {
@@ -578,24 +617,66 @@ function initDatabase(mainWindow) {
   if (Database) {
     try {
       db = new Database(currentPath);
+      db.pragma('journal_mode = WAL');
+      db.pragma('synchronous = FULL');
+      db.pragma('busy_timeout = 5000');
       runMigrations(db);
+      checkpointDatabase(db);
       console.log('SQLite Database initialized at:', currentPath);
     } catch (e) {
       console.error('Failed to initialize SQLite database:', e);
     }
   }
 
+  function normalizeAuthDigits(raw) {
+    const bnMap = { '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4', '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9' };
+    return String(raw || '').replace(/[০-৯]/g, (d) => bnMap[d] || d).replace(/\D/g, '');
+  }
+
+  function readInstitutionSettingsFromSqlite() {
+    try {
+      const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('institution');
+      if (row && row.value) return JSON.parse(row.value);
+    } catch {}
+    return null;
+  }
+
   // --- Auth IPC ---
-  ipcMain.handle('auth:login', (event, username, password) => {
+  ipcMain.handle('auth:login', (event, username, password, hintEiin) => {
     try {
       validateSender(event);
       if (!db) return { success: false, error: 'Database not ready' };
       
       const cleanUser = String(username || '').trim();
-      const user = db.prepare('SELECT * FROM auth_users WHERE username = ? AND isActive = 1').get(cleanUser);
-      if (!user) return { success: false, error: 'Invalid credentials' };
+      const rawPass = String(password || '');
+      const trimmedPass = rawPass.trim();
 
-      if (!verifyPasswordHash(String(password || ''), user.salt, user.passHash)) {
+      const verifyUserPass = (candidate) =>
+        candidate &&
+        (verifyPasswordHash(rawPass, candidate.salt, candidate.passHash) ||
+          (trimmedPass !== rawPass && verifyPasswordHash(trimmedPass, candidate.salt, candidate.passHash)));
+
+      let user = db
+        .prepare('SELECT * FROM auth_users WHERE lower(username) = lower(?) AND isActive = 1')
+        .get(cleanUser);
+
+      // Support logging in with Institution EIIN as an alias for an active super_admin account
+      if (!user || !verifyUserPass(user)) {
+        const inst = readInstitutionSettingsFromSqlite();
+        const instEiin = normalizeAuthDigits(inst?.eiin) || normalizeAuthDigits(hintEiin);
+        const inputEiin = normalizeAuthDigits(cleanUser);
+        if (instEiin && inputEiin && instEiin === inputEiin) {
+          const superAdmins = db
+            .prepare("SELECT * FROM auth_users WHERE role = 'super_admin' AND isActive = 1 ORDER BY rowid ASC")
+            .all();
+          const matchedAdmin = superAdmins.find((admin) => verifyUserPass(admin));
+          if (matchedAdmin) {
+            user = matchedAdmin;
+          }
+        }
+      }
+
+      if (!user || !verifyUserPass(user)) {
         return { success: false, error: 'Invalid credentials' };
       }
 
@@ -635,7 +716,7 @@ function initDatabase(mainWindow) {
       }
 
       const salt = generateSalt();
-      const passHash = hashPassword(password, salt);
+      const passHash = hashPassword(String(password).trim(), salt);
 
       const legacyBootstrapAdmin = existingUsers.find((u) => u.role === 'super_admin' && u.mustChangePassword);
       const userId = legacyBootstrapAdmin ? legacyBootstrapAdmin.id : 'usr_admin_001';
@@ -653,6 +734,7 @@ function initDatabase(mainWindow) {
       const token = generateSessionToken();
       const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
       db.prepare('INSERT INTO auth_sessions (token, userId, expiresAt) VALUES (?, ?, ?)').run(token, userId, expiresAt);
+      checkpointDatabase(db);
 
       return {
         success: true,
@@ -671,7 +753,11 @@ function initDatabase(mainWindow) {
       const user = validateSession(token);
       if (!user) return { success: false, error: 'Unauthorized: Valid session required.' };
 
-      if (!verifyPasswordHash(String(currentPassword || ''), user.salt, user.passHash)) {
+      const rawCur = String(currentPassword || '');
+      const curOk =
+        verifyPasswordHash(rawCur, user.salt, user.passHash) ||
+        verifyPasswordHash(rawCur.trim(), user.salt, user.passHash);
+      if (!curOk) {
         return { success: false, error: 'Current password is incorrect.' };
       }
 
@@ -681,14 +767,116 @@ function initDatabase(mainWindow) {
       }
 
       const newSalt = generateSalt();
-      const newHash = hashPassword(String(newPassword), newSalt);
+      const newHash = hashPassword(String(newPassword).trim(), newSalt);
       db.prepare('UPDATE auth_users SET passHash = ?, salt = ?, mustChangePassword = 0 WHERE id = ?')
         .run(newHash, newSalt, user.id);
 
       // Invalidate all other sessions for this user except the current session token
       db.prepare('DELETE FROM auth_sessions WHERE userId = ? AND token != ?').run(user.id, token);
+      checkpointDatabase(db);
 
       return { success: true };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('auth:reset-password', (event, payload) => {
+    try {
+      validateSender(event);
+      if (!db) return { success: false, error: 'Database not ready' };
+
+      const cleanUser = String(payload?.username || '').trim();
+      const inputEiin = normalizeAuthDigits(payload?.eiin);
+      const inputMobile = normalizeAuthDigits(payload?.mobile);
+      const newPassword = String(payload?.newPassword || '').trim();
+
+      const policy = validateDesktopPasswordPolicy(newPassword);
+      if (!policy.valid) {
+        return { success: false, error: policy.error };
+      }
+
+      const inst = readInstitutionSettingsFromSqlite();
+      const storedEiin = normalizeAuthDigits(inst?.eiin);
+
+      if (storedEiin && inputEiin !== storedEiin) {
+        return { success: false, error: 'প্রতিষ্ঠানের EIIN নম্বর সঠিক নয়।' };
+      }
+
+      const validMobiles = new Set();
+      if (inst?.mobile) validMobiles.add(normalizeAuthDigits(inst.mobile));
+      if (inst?.headmasterMobile) validMobiles.add(normalizeAuthDigits(inst.headmasterMobile));
+      try {
+        const staffRows = db.prepare('SELECT mobile, designationId, rawJson FROM staff').all();
+        for (const s of staffRows) {
+          let parsed = null;
+          try { parsed = s.rawJson ? JSON.parse(s.rawJson) : null; } catch {}
+          const isHead =
+            s.designationId === 'des_head_teacher' ||
+            s.designationId === 'des_principal' ||
+            parsed?.designation === 'Head Teacher' ||
+            parsed?.designation === 'Principal' ||
+            parsed?.designationBn === 'প্রধান শিক্ষক';
+          if (isHead && (s.mobile || parsed?.mobile || parsed?.phone)) {
+            validMobiles.add(normalizeAuthDigits(s.mobile || parsed?.mobile || parsed?.phone));
+          }
+        }
+      } catch {}
+      validMobiles.delete('');
+
+      if (validMobiles.size > 0) {
+        const mobileMatched = Array.from(validMobiles).some(
+          (m) => m === inputMobile || (inputMobile.length >= 10 && m.endsWith(inputMobile.slice(-10)))
+        );
+        if (!mobileMatched) {
+          return { success: false, error: 'প্রতিষ্ঠান বা প্রতিষ্ঠান প্রধানের নিবন্ধিত মোবাইল নম্বর মেলেনি।' };
+        }
+      }
+
+      let targetUser = null;
+      if (cleanUser) {
+        targetUser = db
+          .prepare('SELECT * FROM auth_users WHERE lower(username) = lower(?) AND isActive = 1')
+          .get(cleanUser);
+      }
+      if (!targetUser) {
+        targetUser = db
+          .prepare("SELECT * FROM auth_users WHERE role = 'super_admin' AND isActive = 1 ORDER BY rowid ASC LIMIT 1")
+          .get();
+      }
+
+      const newSalt = generateSalt();
+      const newHash = hashPassword(newPassword, newSalt);
+
+      if (targetUser) {
+        db.prepare('UPDATE auth_users SET passHash = ?, salt = ?, mustChangePassword = 0, isActive = 1 WHERE id = ?')
+          .run(newHash, newSalt, targetUser.id);
+        db.prepare('DELETE FROM auth_sessions WHERE userId = ?').run(targetUser.id);
+      } else {
+        const fallbackUsername = cleanUser || 'admin';
+        db.prepare(
+          'INSERT INTO auth_users (id, username, passHash, salt, role, mustChangePassword, isActive) VALUES (?, ?, ?, ?, ?, 0, 1)'
+        ).run('usr_admin_001', fallbackUsername, newHash, newSalt, 'super_admin');
+        targetUser = { id: 'usr_admin_001', username: fallbackUsername };
+      }
+
+      try {
+        db.prepare(
+          'INSERT INTO audit_logs (id, timestamp, actor, command, resource, outcome, revision) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        ).run(
+          `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+          Date.now(),
+          targetUser.username,
+          'auth:reset-password',
+          'auth_users',
+          'SUCCESS',
+          1
+        );
+      } catch {}
+
+      checkpointDatabase(db);
+
+      return { success: true, username: targetUser.username };
     } catch (e) {
       return { success: false, error: e.message };
     }
@@ -805,6 +993,31 @@ function initDatabase(mainWindow) {
             db.prepare(`DELETE FROM ${domain}`).run();
           }
           
+          if (domain === 'documents') {
+            ensureDocumentsTable(db);
+            const insertDocStmt = db.prepare(
+              'INSERT OR REPLACE INTO documents (id, ownerType, ownerId, mimeType, byteSize, sha256, storageKey, source, createdAt, version, status, rawJson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            );
+            for (const item of payload[domain]) {
+              if (item && item.id) {
+                insertDocStmt.run(
+                  item.id,
+                  item.ownerType || '',
+                  item.ownerId || '',
+                  item.mimeType || 'application/octet-stream',
+                  Number(item.byteSize) || 0,
+                  item.sha256 || '',
+                  item.storageKey || '',
+                  item.source || 'restore',
+                  item.createdAt || new Date().toISOString(),
+                  Number(item.version) || 1,
+                  item.status || 'active',
+                  JSON.stringify(item)
+                );
+              }
+            }
+            continue;
+          }
           const insertStmt = db.prepare(`INSERT OR REPLACE INTO ${domain} (id, rawJson) VALUES (?, ?)`);
           for (const item of payload[domain]) {
             if (item && item.id) {
@@ -920,8 +1133,11 @@ function initDatabase(mainWindow) {
     ipcMain.handle('db:store-document', (event, token, docMeta, bufferData) => {
       try {
         validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized.' };
         const user = validateSession(token);
         if (!user) return { success: false, error: 'Unauthorized: Valid session required.' };
+
+        ensureDocumentsTable(db);
 
         const safeDocId = sanitizeSafeId(docMeta?.id);
         if (!safeDocId) return { success: false, error: 'Invalid document identifier.' };
@@ -944,7 +1160,11 @@ function initDatabase(mainWindow) {
           return { success: false, error: 'Security Exception: Path traversal blocked.' };
         }
 
-        const buf = Buffer.isBuffer(bufferData) ? bufferData : Buffer.from(bufferData);
+        const buf = Buffer.isBuffer(bufferData)
+          ? bufferData
+          : ArrayBuffer.isView(bufferData)
+            ? Buffer.from(bufferData.buffer, bufferData.byteOffset, bufferData.byteLength)
+            : Buffer.from(bufferData);
         if (buf.length > 10 * 1024 * 1024) {
           return { success: false, error: 'Document exceeds 10MB size limit.' };
         }
@@ -959,7 +1179,23 @@ function initDatabase(mainWindow) {
 
         fs.writeFileSync(filePath, buf);
 
-        const stmt = db.prepare('INSERT OR REPLACE INTO documents (id, ownerType, ownerId, mimeType, byteSize, sha256, storageKey, source, createdAt, version, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        const createdAt = new Date().toISOString();
+        const version = docMeta.version || 1;
+        const rawJson = JSON.stringify({
+          id: safeDocId,
+          ownerType: docMeta.ownerType || '',
+          ownerId: docMeta.ownerId || '',
+          mimeType: docMeta.mimeType,
+          byteSize: buf.length,
+          sha256,
+          storageKey,
+          source: docMeta.source || 'upload',
+          createdAt,
+          version,
+          status: 'active',
+        });
+
+        const stmt = db.prepare('INSERT OR REPLACE INTO documents (id, ownerType, ownerId, mimeType, byteSize, sha256, storageKey, source, createdAt, version, status, rawJson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
         stmt.run(
           safeDocId,
           docMeta.ownerType || '',
@@ -969,9 +1205,10 @@ function initDatabase(mainWindow) {
           sha256,
           storageKey,
           docMeta.source || 'upload',
-          new Date().toISOString(),
-          docMeta.version || 1,
-          'active'
+          createdAt,
+          version,
+          'active',
+          rawJson
         );
 
         return { success: true, sha256, storageKey, id: safeDocId };
@@ -983,6 +1220,8 @@ function initDatabase(mainWindow) {
     ipcMain.handle('db:read-document', (event, token, documentId) => {
       try {
         validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized.' };
+        ensureDocumentsTable(db);
 
         const stmt = db.prepare('SELECT * FROM documents WHERE id = ? AND status = ?');
         const doc = stmt.get(documentId, 'active');
@@ -1384,4 +1623,24 @@ function initDatabase(mainWindow) {
   ipcMain.handle('db:open-folder', async () => { /* unchanged */ return { success: false }; });
 }
 
-module.exports = { initDatabase };
+function checkpointDatabase(dbInstance) {
+  if (!dbInstance) return;
+  try {
+    dbInstance.pragma('wal_checkpoint(TRUNCATE)');
+  } catch {}
+}
+
+function closeDatabase() {
+  if (db) {
+    try {
+      checkpointDatabase(db);
+      db.close();
+    } catch (e) {
+      console.error('Error closing SQLite database cleanly:', e);
+    } finally {
+      db = null;
+    }
+  }
+}
+
+module.exports = { initDatabase, closeDatabase };

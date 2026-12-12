@@ -7,12 +7,15 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAppStore } from '../store/useAppStore';
+import { useMasterData } from '../hooks/useMasterData';
 import { LocationSelect } from '../components/LocationSelect';
 import { LocationItem } from '../constants/bdLocations';
 import { slugifyLocationId, sanitizeLocationId } from '../utils/locationUtils';
 import { toBengaliNumber } from '../utils/bengaliUtils';
+import { ModulePageHeader } from '../components/common/ModulePageHeader';
+import { InstitutionSubNav } from '../components/institution/InstitutionSubNav';
 
-type GeoCategory = 'divisions' | 'districts' | 'upazilas' | 'unions' | 'postOffices' | 'villages';
+type GeoCategory = 'divisions' | 'districts' | 'upazilas' | 'unions' | 'postOffices' | 'villages' | 'paras' | 'houseNames';
 
 export default function AddressManagement() {
   const {
@@ -27,6 +30,7 @@ export default function AddressManagement() {
     cleanJunkLocations,
     resetLocationsToDefaults,
   } = useAppStore();
+  const masterData = useMasterData();
 
   const isBn = language === 'bn';
 
@@ -108,6 +112,14 @@ export default function AddressManagement() {
   const unions = useMemo(() => learnedLocations?.filter(l => l.id.startsWith('uni_')) || [], [learnedLocations]);
   const postOffices = useMemo(() => learnedLocations?.filter(l => l.id.startsWith('po_')) || [], [learnedLocations]);
   const villages = useMemo(() => learnedLocations?.filter(l => l.id.startsWith('vil_')) || [], [learnedLocations]);
+  const parasList = useMemo<LocationItem[]>(
+    () => (masterData.paras || []).map(p => ({ id: p.id, name: p.name, nameBn: p.nameBn || p.name })),
+    [masterData.paras]
+  );
+  const houseNamesList = useMemo<LocationItem[]>(
+    () => (masterData.houseNames || []).map(h => ({ id: h.id, name: h.name, nameBn: h.nameBn || h.name })),
+    [masterData.houseNames]
+  );
 
   // Filtering for Default Form (Strict Cascading)
   const defaultDistrictsList = useMemo(() => districts.filter(d => defaultForm.defaultDivision ? d.parentId === defaultForm.defaultDivision : false), [districts, defaultForm.defaultDivision]);
@@ -168,18 +180,26 @@ export default function AddressManagement() {
       : activeGeoCategory === 'districts' ? 'dist_' 
       : activeGeoCategory === 'upazilas' ? 'upz_' 
       : activeGeoCategory === 'unions' ? 'uni_' 
-      : activeGeoCategory === 'postOffices' ? 'po_' : 'vil_';
+      : activeGeoCategory === 'postOffices' ? 'po_'
+      : activeGeoCategory === 'paras' ? 'para_'
+      : activeGeoCategory === 'houseNames' ? 'house_' : 'vil_';
   }, [activeGeoCategory]);
 
   // Preview / Suggested Smart ID
   const previewSmartId = useMemo(() => {
+    const poolIds =
+      activeGeoCategory === 'paras'
+        ? parasList.map(p => p.id)
+        : activeGeoCategory === 'houseNames'
+        ? houseNamesList.map(h => h.id)
+        : (learnedLocations || []).map(l => l.id);
     if (editingGeoItem) {
       if (geoCustomId.trim()) return sanitizeLocationId(geoCustomId, currentPrefix);
       return editingGeoItem.id;
     }
     if (geoCustomId.trim()) return sanitizeLocationId(geoCustomId, currentPrefix);
-    return slugifyLocationId(currentPrefix, geoNameEn || geoNameBn, (learnedLocations || []).map(l => l.id));
-  }, [editingGeoItem, geoCustomId, currentPrefix, geoNameEn, geoNameBn, learnedLocations]);
+    return slugifyLocationId(currentPrefix, geoNameEn || geoNameBn, poolIds);
+  }, [editingGeoItem, geoCustomId, currentPrefix, geoNameEn, geoNameBn, learnedLocations, activeGeoCategory, parasList, houseNamesList]);
 
   // Geo List filtered by active category, search, and parent
   const activeGeoList = useMemo(() => {
@@ -190,8 +210,10 @@ export default function AddressManagement() {
     else if (activeGeoCategory === 'unions') list = unions;
     else if (activeGeoCategory === 'postOffices') list = postOffices;
     else if (activeGeoCategory === 'villages') list = villages;
+    else if (activeGeoCategory === 'paras') list = parasList;
+    else if (activeGeoCategory === 'houseNames') list = houseNamesList;
 
-    if (parentFilter !== 'all') {
+    if (parentFilter !== 'all' && activeGeoCategory !== 'paras' && activeGeoCategory !== 'houseNames') {
       list = list.filter(item => item.parentId === parentFilter);
     }
 
@@ -205,7 +227,7 @@ export default function AddressManagement() {
     }
 
     return list;
-  }, [activeGeoCategory, districts, upazilas, unions, postOffices, villages, parentFilter, searchTerm]);
+  }, [activeGeoCategory, divisions, districts, upazilas, unions, postOffices, villages, parasList, houseNamesList, parentFilter, searchTerm]);
 
   // Paginated View Slice
   const totalPages = Math.max(1, Math.ceil(activeGeoList.length / itemsPerPage));
@@ -228,7 +250,7 @@ export default function AddressManagement() {
       setGeoNameBn('');
       setGeoCustomId('');
       // set intelligent default parent
-      if (activeGeoCategory === 'divisions') setGeoParentId('');
+      if (activeGeoCategory === 'divisions' || activeGeoCategory === 'paras' || activeGeoCategory === 'houseNames') setGeoParentId('');
       else if (activeGeoCategory === 'districts') setGeoParentId(parentFilter !== 'all' ? parentFilter : (divisions[0]?.id || ''));
       else if (activeGeoCategory === 'upazilas') setGeoParentId(parentFilter !== 'all' ? parentFilter : (districts[0]?.id || ''));
       else if (activeGeoCategory === 'unions' || activeGeoCategory === 'postOffices') setGeoParentId(parentFilter !== 'all' ? parentFilter : (upazilas[0]?.id || ''));
@@ -242,6 +264,30 @@ export default function AddressManagement() {
     const nameEn = geoNameEn.trim();
     const nameBn = geoNameBn.trim() || nameEn;
     if (!nameEn && !nameBn) return;
+
+    if (activeGeoCategory === 'paras' || activeGeoCategory === 'houseNames') {
+      const catKey = activeGeoCategory === 'paras' ? 'para' : 'houseName';
+      if (editingGeoItem) {
+        masterData.updateItem(catKey, editingGeoItem.id, {
+          name: nameEn || nameBn,
+          nameBn: nameBn || nameEn,
+        });
+        showToast(isBn ? BN_DICT['information_updated_successful'] : EN_DICT['information_updated_successful']);
+      } else {
+        const poolIds = (activeGeoCategory === 'paras' ? parasList : houseNamesList).map(i => i.id);
+        const finalId = geoCustomId.trim()
+          ? sanitizeLocationId(geoCustomId, currentPrefix)
+          : slugifyLocationId(currentPrefix, nameEn || nameBn, poolIds);
+        masterData.addItem(catKey, {
+          id: finalId,
+          name: nameEn || nameBn,
+          nameBn: nameBn || nameEn,
+        });
+        showToast(isBn ? `নতুন তথ্য সফলভাবে যুক্ত হয়েছে (আইডি: ${finalId})` : `New record added successfully (ID: ${finalId})`);
+      }
+      setIsGeoModalOpen(false);
+      return;
+    }
 
     const existingIds = (learnedLocations || []).map(l => l.id);
 
@@ -283,7 +329,13 @@ export default function AddressManagement() {
 
   const handleDeleteGeoItem = (id: string, name: string) => {
     if (window.confirm(isBn ? `আপনি কি নিশ্চিতভাবে "${name}" মুছে ফেলতে চান?` : `Are you sure you want to delete "${name}"?`)) {
-      deleteLocation(id);
+      if (activeGeoCategory === 'paras') {
+        masterData.deleteItem('para', id);
+      } else if (activeGeoCategory === 'houseNames') {
+        masterData.deleteItem('houseName', id);
+      } else {
+        deleteLocation(id);
+      }
       showToast(isBn ? `"${name}" মুছে ফেলা হয়েছে` : `"${name}" deleted`);
     }
   };
@@ -298,52 +350,16 @@ export default function AddressManagement() {
         </div>
       )}
 
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 pb-5">
-        <div className="flex items-center gap-3">
-          <Link 
-            to="/institution" 
-            className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg transition-colors"
-            title={isBn ? BN_DICT['back_to_institution_settings'] : EN_DICT['back_to_institution_settings']}
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </Link>
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
-              <MapPin className="w-6 h-6 text-indigo-600" />
-              {isBn ? BN_DICT['address_location_data'] : EN_DICT['address_location_data']}
-            </h1>
-            <p className="text-sm text-slate-500 mt-0.5">
-              {isBn ? BN_DICT['centralized_database_for_defau'] : EN_DICT['centralized_database_for_defau']}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Sub Navigation Bar for Institution Modules */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
-        <Link
-          to="/institution/settings"
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 hover:text-indigo-600 border border-slate-200 hover:border-indigo-300 transition-colors shadow-2xs"
-        >
-          <Building2 className="w-4 h-4 text-blue-600" />
-          <span>{isBn ? 'প্রতিষ্ঠানের তথ্য' : 'Institute Info'}</span>
-        </Link>
-        <Link
-          to="/institution/address"
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white shadow-sm"
-        >
-          <MapPin className="w-4 h-4" />
-          <span>{isBn ? 'ঠিকানা ও লোকেশন ডাটা' : 'Address & Location'}</span>
-        </Link>
-        <Link
-          to="/institution/master-data"
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 hover:text-indigo-600 border border-slate-200 hover:border-indigo-300 transition-colors shadow-2xs"
-        >
-          <Layers className="w-4 h-4 text-amber-600" />
-          <span>{isBn ? 'মাস্টার ডেটা সেটিংস' : 'Master Data Settings'}</span>
-        </Link>
-      </div>
+      <ModulePageHeader
+        icon={<MapPin className="w-5 h-5 text-emerald-600" />}
+        breadcrumbs={[
+          { label: isBn ? 'প্রতিষ্ঠান' : 'Institution', to: '/institution' },
+          { label: isBn ? BN_DICT['address_location_data'] : EN_DICT['address_location_data'] },
+        ]}
+        title={isBn ? BN_DICT['address_location_data'] : EN_DICT['address_location_data']}
+        subtitle={isBn ? BN_DICT['centralized_database_for_defau'] : EN_DICT['centralized_database_for_defau']}
+        tabs={<InstitutionSubNav />}
+      />
 
       {/* 1. TOP SECTION: Default Address Configuration */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm relative z-30">
@@ -518,6 +534,12 @@ export default function AddressManagement() {
                 <span className="px-2 py-0.5 rounded-md bg-white/10 text-slate-200 border border-white/10">
                   {isBn ? `গ্রাম: ${toBengaliNumber(villages.length)}` : `Vill: ${villages.length}`}
                 </span>
+                <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-200 border border-emerald-400/30 font-medium">
+                  {isBn ? `পাড়া: ${toBengaliNumber(parasList.length)}` : `Para: ${parasList.length}`}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-sky-500/20 text-sky-200 border border-sky-400/30 font-medium">
+                  {isBn ? `বাড়ীর নাম: ${toBengaliNumber(houseNamesList.length)}` : `House: ${houseNamesList.length}`}
+                </span>
               </div>
             </div>
 
@@ -599,6 +621,22 @@ export default function AddressManagement() {
               >
                 {isBn ? `গ্রাম (${toBengaliNumber(villages.length)})` : `Villages (${villages.length})`}
               </button>
+              <button
+                onClick={() => { setActiveGeoCategory('paras'); setParentFilter('all'); }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  activeGeoCategory === 'paras' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {isBn ? `পাড়া (${toBengaliNumber(parasList.length)})` : `Paras (${parasList.length})`}
+              </button>
+              <button
+                onClick={() => { setActiveGeoCategory('houseNames'); setParentFilter('all'); }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  activeGeoCategory === 'houseNames' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {isBn ? `বাড়ীর নাম (${toBengaliNumber(houseNamesList.length)})` : `House Names (${houseNamesList.length})`}
+              </button>
             </div>
 
             {/* Add New Geo Button */}
@@ -615,6 +653,8 @@ export default function AddressManagement() {
                   {activeGeoCategory === 'unions' && 'নতুন ইউনিয়ন'}
                   {activeGeoCategory === 'postOffices' && 'নতুন ডাকঘর'}
                   {activeGeoCategory === 'villages' && 'নতুন গ্রাম'}
+                  {activeGeoCategory === 'paras' && 'নতুন পাড়া'}
+                  {activeGeoCategory === 'houseNames' && 'নতুন বাড়ীর নাম'}
                 </>
               ) : (
                 <>
@@ -624,6 +664,8 @@ export default function AddressManagement() {
                   {activeGeoCategory === 'unions' && 'Add Union'}
                   {activeGeoCategory === 'postOffices' && 'Add Post Office'}
                   {activeGeoCategory === 'villages' && 'Add Village'}
+                  {activeGeoCategory === 'paras' && 'Add Para'}
+                  {activeGeoCategory === 'houseNames' && 'Add House Name'}
                 </>
               )}
             </button>

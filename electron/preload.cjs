@@ -23,7 +23,8 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'auth:login',
   'auth:logout',
   'auth:setup',
-  'auth:change-password'
+  'auth:change-password',
+  'auth:reset-password'
 ]);
 
 function safeInvoke(channel, ...args) {
@@ -52,10 +53,11 @@ contextBridge.exposeInMainWorld('desktopApi', {
     readDocument: (token, id) => safeInvoke('db:read-document', token, id)
   },
   auth: {
-    login: (user, pass) => safeInvoke('auth:login', user, pass),
+    login: (user, pass, eiin) => safeInvoke('auth:login', user, pass, eiin),
     logout: (token) => safeInvoke('auth:logout', token),
     setup: (user, pass) => safeInvoke('auth:setup', user, pass),
-    changePassword: (token, currentPass, newPass) => safeInvoke('auth:change-password', token, currentPass, newPass)
+    changePassword: (token, currentPass, newPass) => safeInvoke('auth:change-password', token, currentPass, newPass),
+    resetPassword: (payload) => safeInvoke('auth:reset-password', payload)
   },
   server: {
     getLanStatus: () => safeInvoke('server:get-lan-status'),

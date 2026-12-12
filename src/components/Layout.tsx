@@ -14,7 +14,6 @@ import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { useUpdateStore } from '../store/useUpdateStore';
 import { translations, TranslationKey } from '../locales';
-import { getSidebarNavigation, AppRole } from '../data/capabilityRegistry';
 import { SupportModal } from './SupportModal';
 import { FloatingSupportWidget } from './FloatingSupportWidget';
 import { UniversalUpdateModal } from './UniversalUpdateModal';
@@ -93,9 +92,16 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
  { id: 'finance', icon: Wallet, path: '/finance', label: 'finance', titleBn: 'অর্থ ও হিসাব', titleEn: 'Finance & Accounts', roles: ['super_admin', 'admin', 'accountant'] },
  { id: 'reports', icon: BarChart3, path: '/reports', label: 'reports', titleBn: 'রিপোর্ট ও বিশ্লেষণ', titleEn: 'Reports & Analytics', roles: ['super_admin', 'admin', 'teacher', 'accountant'] },
  { id: 'institution', icon: School, path: '/institution', label: 'institution', titleBn: 'প্রতিষ্ঠান', titleEn: 'Institution', roles: ['super_admin', 'admin'] },
+ { id: 'website', icon: Globe, path: '/website', label: 'website', titleBn: 'ওয়েবসাইট ম্যানেজমেন্ট', titleEn: 'Website Management', roles: ['super_admin', 'admin'] },
  { id: 'system', icon: Settings, path: '/system', label: 'system', titleBn: 'সিস্টেম অ্যাডমিন', titleEn: 'System Admin', roles: ['super_admin'] },
  { id: 'support', icon: Headphones, path: '/support', label: 'support', titleBn: 'হেল্প ও সাপোর্ট', titleEn: 'Help & Support', roles: ['super_admin', 'admin', 'teacher', 'accountant', 'staff'] },
  ];
+
+ const activeMenuItem = menuItems.find((item) =>
+   item.path === '/'
+     ? location.pathname === '/'
+     : location.pathname === item.path || location.pathname.startsWith(`${item.path}/`)
+ );
 
  const { designationPermissions } = useAppStore();
  const allowedMenuItems = menuItems.filter(item => {
@@ -208,21 +214,29 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
  <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
  {/* Header */}
  <header className="h-16 bg-white border-b border-slate-200/80 flex items-center justify-between px-4 sm:px-6 z-10 shrink-0 print:hidden">
- <div className="flex items-center gap-3">
+ <div className="flex items-center gap-3 min-w-0">
  <button 
  onClick={() => setSidebarOpen(!sidebarOpen)}
- className="p-2 rounded-xl hover:bg-slate-100 text-slate-600 transition-colors focus:outline-none focus:ring-2 focus:ring-slate-300/50"
+ className="p-2 rounded-xl hover:bg-slate-100 text-slate-600 transition-colors focus:outline-none focus:ring-2 focus:ring-slate-300/50 shrink-0"
  aria-label="Toggle menu"
  >
  <Menu className="w-5 h-5" />
  </button>
- <div className="flex flex-col">
- <h2 className="font-bold text-slate-900 leading-tight text-sm sm:text-base truncate max-w-[180px] xs:max-w-[240px] sm:max-w-none">
- {language === 'bn' && institution.nameBn ? institution.nameBn : institution.name}
- </h2>
- {institution.eiin && (
- <p className="text-[11px] text-slate-500 font-medium hidden sm:block">EIIN: {institution.eiin}</p>
- )}
+ <div className="flex items-center gap-2.5 min-w-0">
+   <div className="flex flex-col min-w-0">
+     <h2 className="font-bold text-slate-900 leading-tight text-sm sm:text-base truncate max-w-[180px] xs:max-w-[240px] sm:max-w-xs lg:max-w-md">
+       {language === 'bn' && institution.nameBn ? institution.nameBn : institution.name}
+     </h2>
+     {institution.eiin && (
+       <p className="text-[11px] text-slate-500 font-medium hidden sm:block">EIIN: {institution.eiin}</p>
+     )}
+   </div>
+   {activeMenuItem && (
+     <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200/80 text-[11px] font-semibold text-slate-700 shrink-0">
+       <activeMenuItem.icon className="w-3.5 h-3.5 text-slate-500" />
+       <span>{isBn ? activeMenuItem.titleBn : activeMenuItem.titleEn}</span>
+     </span>
+   )}
  </div>
  </div>
  

@@ -9,6 +9,8 @@ import { toast } from '../utils/toast';
 import { SystemFontSettingsPanel } from '../components/common/SystemFontSettingsPanel';
 import { uploadDocumentSecurely } from '../utils/apiClient';
 import { LanSettingsModal } from '../components/system/LanSettingsModal';
+import { ModulePageHeader } from '../components/common/ModulePageHeader';
+import { InstitutionSubNav } from '../components/institution/InstitutionSubNav';
 
 const InstitutionSettings = () => {
   const { 
@@ -167,46 +169,27 @@ const InstitutionSettings = () => {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{isBn ? BN_DICT['institution_settings'] : EN_DICT['institution_settings']}</h1>
-          <p className="text-slate-500 text-xs sm:text-sm mt-1">{isBn ? BN_DICT['configure_general_details_cont'] : EN_DICT['configure_general_details_cont']}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setIsLanModalOpen(true)}
-          className="inline-flex items-center gap-2 px-3.5 py-2.5 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-semibold transition-colors border border-slate-200 cursor-pointer self-start sm:self-auto"
-        >
-          <Server className="w-4 h-4 text-blue-600" />
-          <span>{isBn ? BN_DICT['network_lan_security'] : EN_DICT['network_lan_security']}</span>
-        </button>
-      </div>
-
-      {/* Sub Navigation Bar for Institution Modules */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
-        <Link
-          to="/institution/settings"
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white shadow-sm"
-        >
-          <Building2 className="w-4 h-4" />
-          <span>{isBn ? 'প্রতিষ্ঠানের তথ্য' : 'Institute Info'}</span>
-        </Link>
-        <Link
-          to="/institution/address"
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 hover:text-indigo-600 border border-slate-200 hover:border-indigo-300 transition-colors shadow-2xs"
-        >
-          <MapPin className="w-4 h-4 text-emerald-600" />
-          <span>{isBn ? 'ঠিকানা ও লোকেশন ডাটা' : 'Address & Location'}</span>
-        </Link>
-        <Link
-          to="/institution/master-data"
-          className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold bg-white text-slate-700 hover:text-indigo-600 border border-slate-200 hover:border-indigo-300 transition-colors shadow-2xs"
-        >
-          <Layers className="w-4 h-4 text-amber-600" />
-          <span>{isBn ? 'মাস্টার ডেটা সেটিংস' : 'Master Data Settings'}</span>
-        </Link>
-      </div>
+    <div className="space-y-5">
+      <ModulePageHeader
+        icon={<Building2 className="w-5 h-5 text-blue-600" />}
+        breadcrumbs={[
+          { label: isBn ? 'প্রতিষ্ঠান' : 'Institution', to: '/institution' },
+          { label: isBn ? BN_DICT['institution_settings'] : EN_DICT['institution_settings'] },
+        ]}
+        title={isBn ? BN_DICT['institution_settings'] : EN_DICT['institution_settings']}
+        subtitle={isBn ? BN_DICT['configure_general_details_cont'] : EN_DICT['configure_general_details_cont']}
+        actions={
+          <button
+            type="button"
+            onClick={() => setIsLanModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-xl text-xs font-semibold transition-colors border border-slate-200 cursor-pointer"
+          >
+            <Server className="w-4 h-4 text-blue-600" />
+            <span>{isBn ? BN_DICT['network_lan_security'] : EN_DICT['network_lan_security']}</span>
+          </button>
+        }
+        tabs={<InstitutionSubNav />}
+      />
 
       <LanSettingsModal isOpen={isLanModalOpen} onClose={() => setIsLanModalOpen(false)} />
 

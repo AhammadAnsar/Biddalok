@@ -13,24 +13,29 @@ import {
  defaultMasterBoards,
  defaultMasterFacilities,
  defaultMasterInstitutions,
- defaultMasterPublicExams,
- defaultMasterCommitteeTypes,
- defaultMasterBankPayments
+  defaultMasterPublicExams,
+  defaultMasterCommitteeTypes,
+  defaultMasterBankPayments,
+  defaultMasterParas,
+  defaultMasterHouseNames
 } from '../constants/masterLookups';
+import { ensureSystemMasterFacilities } from '../utils/specialFacilityUtils';
 import { 
- Heart, 
- Sparkles, 
- Globe, 
- Users, 
- UserCheck, 
- ShieldAlert, 
- Briefcase, 
- HeartHandshake, 
- GraduationCap, 
- Award,
- School,
- Layers,
- Landmark
+  Heart, 
+  Sparkles, 
+  Globe, 
+  Users, 
+  UserCheck, 
+  ShieldAlert, 
+  Briefcase, 
+  HeartHandshake, 
+  GraduationCap, 
+  Award,
+  School,
+  Layers,
+  Landmark,
+  MapPin,
+  Home
 } from 'lucide-react';
 
 export interface MasterCategoryMeta {
@@ -229,6 +234,32 @@ export const MASTER_CATEGORIES: MasterCategoryMeta[] = [
     descriptionEn: 'Recognized banking institutions, payment channels, and mobile financial services for fees and payroll.',
     descriptionBn: 'প্রতিষ্ঠানের হিসাব, ফি আদায়, শিক্ষক-কর্মচারী বেতন ও সরকারি বৃত্তির জন্য অনুমোদিত ব্যাংক ও পেমেন্ট মেথড তালিকা।',
     defaultItems: defaultMasterBankPayments
+  },
+  {
+    key: 'para',
+    nameEn: 'Para / Mahalla',
+    nameBn: 'পাড়া / মহল্লা',
+    prefix: 'para_',
+    icon: MapPin,
+    color: 'from-emerald-600 to-teal-700',
+    badgeBg: 'bg-emerald-50 border-emerald-200 text-emerald-800',
+    badgeText: 'text-emerald-700',
+    descriptionEn: 'Standard para and mahalla names used across student & staff addresses.',
+    descriptionBn: 'শিক্ষার্থী ও স্টাফদের ঠিকানায় ব্যবহৃত পাড়া / মহল্লার মাস্টার তালিকা।',
+    defaultItems: defaultMasterParas
+  },
+  {
+    key: 'houseName',
+    nameEn: 'House Name',
+    nameBn: 'বাড়ীর নাম',
+    prefix: 'house_',
+    icon: Home,
+    color: 'from-indigo-600 to-blue-700',
+    badgeBg: 'bg-indigo-50 border-indigo-200 text-indigo-800',
+    badgeText: 'text-indigo-700',
+    descriptionEn: 'Master database of house / homestead names automatically recorded from student enrollments.',
+    descriptionBn: 'স্টুডেন্ট এনরোলমেন্ট ফরম থেকে স্বয়ংক্রিয়ভাবে সংরক্ষিত ও পরিচালিত বাড়ীর নামের মাস্টার ডাটাবেজ।',
+    defaultItems: defaultMasterHouseNames
   }
 ];
 
@@ -246,10 +277,16 @@ export function useMasterData() {
  const masterRelations = useAppStore(s => s.masterRelations) || defaultMasterRelations;
  const masterInstitutions = useAppStore(s => s.masterInstitutions) || defaultMasterInstitutions;
  const masterBoards = useAppStore(s => s.masterBoards) || defaultMasterBoards;
- const masterFacilities = useAppStore(s => s.masterFacilities) || defaultMasterFacilities;
+ const rawMasterFacilities = useAppStore(s => s.masterFacilities) || defaultMasterFacilities;
+ const masterFacilities = useMemo(
+   () => ensureSystemMasterFacilities(rawMasterFacilities),
+   [rawMasterFacilities]
+ );
  const masterPublicExams = useAppStore(s => s.masterPublicExams) || defaultMasterPublicExams;
  const masterCommitteeTypes = useAppStore(s => s.masterCommitteeTypes) || defaultMasterCommitteeTypes;
  const masterBankPayments = useAppStore(s => s.masterBankPayments) || defaultMasterBankPayments;
+ const masterParas = useAppStore(s => s.masterParas) || defaultMasterParas;
+ const masterHouseNames = useAppStore(s => s.masterHouseNames) || defaultMasterHouseNames;
 
  const addMasterLookupItem = useAppStore(s => s.addMasterLookupItem);
  const updateMasterLookupItem = useAppStore(s => s.updateMasterLookupItem);
@@ -274,6 +311,8 @@ export function useMasterData() {
  publicExamType: masterPublicExams,
  committeeType: masterCommitteeTypes,
  bankPayment: masterBankPayments,
+ para: masterParas,
+ houseName: masterHouseNames,
  } as Record<MasterLookupCategory, MasterLookupItem[]>;
  }, [
  masterReligions,
@@ -289,7 +328,9 @@ export function useMasterData() {
  masterFacilities,
  masterPublicExams,
  masterCommitteeTypes,
- masterBankPayments
+ masterBankPayments,
+ masterParas,
+ masterHouseNames
  ]);
 
  // Lookup Maps by ID and Name for lightning fast resolution
@@ -431,6 +472,8 @@ export function useMasterData() {
  masterPublicExams,
  committeeTypes: masterCommitteeTypes,
  bankPayments: masterBankPayments,
+ paras: masterParas,
+ houseNames: masterHouseNames,
  categoryMap,
 
  // Helpers

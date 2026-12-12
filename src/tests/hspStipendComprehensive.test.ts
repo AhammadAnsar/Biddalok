@@ -8,7 +8,13 @@ import { useAuthStore } from '../store/useAuthStore';
 import { setSecurityBypassForTesting, AuthorizationError } from '../security/guard';
 import { HspStipendService, HspSyncConflictException } from '../services/hspStipendService';
 import { runHspStipendMigration } from '../db/migrations/hspStipendMigration';
-import { resolveHspApplicationFromSources, resolveInstitutionId } from '../pages/scholarships/hsp/hspDataResolver';
+import {
+  MISSING_CLASS_TEACHER_MESSAGE_BN,
+  resolveClassTeacherForStudent,
+  resolveEligibleCommitteeRepresentatives,
+  resolveHspApplicationFromSources,
+  resolveInstitutionId,
+} from '../pages/scholarships/hsp/hspDataResolver';
 import {
   maskSensitiveIdentifier,
   normalizeDigitsPreserveLeadingZeros,
@@ -20,6 +26,14 @@ import {
 import { HspStipendFormDocument } from '../pages/scholarships/components/HspStipendFormDocument';
 import { buildHspFamilyContextPreset } from '../pages/scholarships/hsp/hspFormDefinition';
 import { DEFAULT_AUTHORITY_LOGO_SLOTS } from '../constants/authorityLogos';
+import { defaultMasterBankPayments } from '../constants/masterLookups';
+import { defaultMasterBanks } from '../data/defaultBankMasterData';
+import {
+  getMasterBanksList,
+  getMasterMfsProvidersList,
+  isValidMasterMfsProvider,
+} from '../utils/bankMfsResolver';
+import { clearAuditLogsForTesting, getAuditLogs } from '../security/auditLog';
 import { HspFamilyAnswers, HspStipendApplication } from '../pages/scholarships/hsp/hspTypes';
 import { HspStipendRecord, Institution, Student } from '../types';
 
@@ -904,6 +918,70 @@ describe('HSP PMEAT Stipend — Comprehensive Acceptance & Regression Suite', ()
     expect(await HspStipendService.listApplications(instId)).toHaveLength(0);
   });
 
+  it('9b. preserves Revenue Scholarship (রাজস্ব বৃত্তি) & other special facilities when registering AND removing student from Government Stipend', async () => {
+    const instId = resolveInstitutionId(TEST_INSTITUTION);
+    const { defaultMasterFacilities } = await import('../constants/masterLookups');
+    const dualStudent = createCompleteStudent({
+      id: 'std_dual_rev_stipend',
+      studentId: 'STU-DUAL-01',
+      nameBn: 'রাফিয়া ইসলাম',
+      hasScholarship: true,
+      isScholarship: true,
+      specialFacilityId: 'fac_revenue_scholarship',
+      specialFacility: 'রাজস্ব বৃত্তি',
+      specialFacilityIds: ['fac_revenue_scholarship', 'fac_special_scholarship'],
+      specialFacilities: ['রাজস্ব বৃত্তি', 'বিশেষ বৃত্তি'],
+    });
+
+    useAppStore.setState({
+      institution: TEST_INSTITUTION,
+      students: [dualStudent],
+      masterFacilities: defaultMasterFacilities as any,
+      scholarships: [
+        {
+          id: 'schol_dual_1',
+          studentId: dualStudent.id,
+          enrollmentYear: '2026',
+          financialYear: '২০২৬-২০২৭',
+          examType: 'SSC',
+          scholarshipCategory: 'Merit',
+          status: 'Submitted',
+        } as any,
+      ],
+      hspStipends: [],
+    });
+    await db.students.put(dualStudent);
+
+    // 1. Add student to Government Stipend -> MUST keep Revenue + Special Scholarship intact!
+    const bulkRes = await HspStipendService.bulkRegisterStudents({
+      students: [dualStudent],
+      institution: TEST_INSTITUTION,
+      masterFacilities: defaultMasterFacilities as any,
+    });
+    expect(bulkRes.created).toHaveLength(1);
+    const afterAdd = useAppStore.getState().students.find((s) => s.id === dualStudent.id)!;
+    expect(afterAdd.stipendEligible).toBe(true);
+    expect(afterAdd.hasScholarship).toBe(true);
+    expect(afterAdd.specialFacilityIds).toEqual([
+      'fac_revenue_scholarship',
+      'fac_special_scholarship',
+      'fac_stipend',
+    ]);
+    expect(useAppStore.getState().scholarships).toHaveLength(1);
+
+    // 2. Delete Government Stipend -> MUST remove ONLY fac_stipend and keep Revenue + Special Scholarship intact!
+    await HspStipendService.deleteApplication(bulkRes.created[0].id, instId);
+    const afterDel = useAppStore.getState().students.find((s) => s.id === dualStudent.id)!;
+    expect(afterDel.stipendEligible).toBe(false);
+    expect(afterDel.hasScholarship).toBe(true);
+    expect(afterDel.specialFacilityIds).toEqual([
+      'fac_revenue_scholarship',
+      'fac_special_scholarship',
+    ]);
+    expect(afterDel.specialFacilityId).toBe('fac_revenue_scholarship');
+    expect(useAppStore.getState().scholarships).toHaveLength(1);
+  });
+
   it('10. builds accurate one-click Rural and Urban presets for Q01-Q30 respecting guardian relation, onlyEmpty mode, and V1/V2 schema', () => {
     const rural = buildHspFamilyContextPreset('rural', {
       guardianSelection: 'mother',
@@ -976,6 +1054,256 @@ describe('HSP PMEAT Stipend — Comprehensive Acceptance & Regression Suite', ()
     // Cleanup store authorityLogos after test
     useAppStore.getState().updateAuthorityLogoImage('govt', '');
     useAppStore.getState().updateAuthorityLogoImage('pm_trust', '');
+  });
+
+  it('12. resolves Banks (enriched with branches) and MFS providers strictly from Master Data with zero hardcoded lists', () => {
+    const mfsList = getMasterMfsProvidersList(defaultMasterBankPayments);
+    expect(mfsList.length).toBeGreaterThanOrEqual(5);
+    expect(mfsList.map((m) => m.value)).toEqual(
+      expect.arrayContaining(['bKash', 'Nagad', 'Rocket', 'Upay', 'mCash'])
+    );
+    expect(mfsList.some((m) => m.code === 'CASH')).toBe(false);
+
+    const banksList = getMasterBanksList(defaultMasterBankPayments, defaultMasterBanks);
+    expect(banksList.length).toBeGreaterThan(5);
+    expect(banksList.some((b) => b.code === 'BKASH' || b.code === 'CASH')).toBe(false);
+    const sonali = banksList.find((b) => b.id === 'bank_sonali');
+    expect(sonali).toBeDefined();
+    expect(sonali!.branches.length).toBeGreaterThan(0);
+
+    // Custom MFS added to Master Data becomes valid immediately
+    const customMaster = [
+      ...defaultMasterBankPayments,
+      {
+        id: 'mfs_custom_tap',
+        code: 'TAP',
+        name: 'Trust Axiata Pay (MFS)',
+        nameBn: 'ট্যাপ (MFS)',
+      },
+    ];
+    expect(isValidMasterMfsProvider('TAP', customMaster)).toBe(true);
+    expect(isValidMasterMfsProvider('UNKNOWN_FAKE_MFS', customMaster)).toBe(false);
+  });
+
+  it('13. Section 5 Member Secretary resolves strictly from HR Teacher Allocation (valid / missing exact message / conflict detection, zero arbitrary fallback)', () => {
+    const staff: any[] = [
+      { id: 't_1', name: 'Rahim', nameBn: 'মোঃ রহিম উদ্দিন', designationBn: 'সহকারী শিক্ষক', status: 'active' },
+      { id: 't_2', name: 'Karim', nameBn: 'মোঃ করিম মিয়া', designationBn: 'সিনিয়র শিক্ষক', status: 'active' },
+      { id: 't_ret', name: 'Retired', nameBn: 'অবসরপ্রাপ্ত শিক্ষক', designationBn: 'শিক্ষক', status: 'retired' },
+    ];
+    const classes: any[] = [{ id: 'cls_8', name: 'Eight', nameBn: 'অষ্টম' }];
+    const sections: any[] = [{ id: 'sec_a', name: 'A', nameBn: 'ক' }];
+
+    // A) Valid exact session + class + section match
+    const validRes = resolveClassTeacherForStudent({
+      classId: 'cls_8',
+      sectionId: 'sec_a',
+      sessionName: '2026',
+      classTeacherAssignments: [
+        {
+          id: 'cta_1',
+          academicYear: '2026',
+          classId: 'cls_8',
+          className: 'Eight',
+          sectionId: 'sec_a',
+          sectionName: 'A',
+          teacherId: 't_1',
+          teacherName: 'Rahim',
+          teacherNameBn: 'মোঃ রহিম উদ্দিন',
+          status: 'active',
+        },
+      ],
+      staff,
+      academicClasses: classes,
+      academicSections: sections,
+    });
+    expect(validRes.status).toBe('resolved');
+    expect(validRes.teacher?.id).toBe('t_1');
+
+    // B) Missing / retired teacher -> exact mandated message, NEVER random teacher fallback!
+    const missingRes = resolveClassTeacherForStudent({
+      classId: 'cls_8',
+      sectionId: 'sec_a',
+      sessionName: '2026',
+      classTeacherAssignments: [
+        {
+          id: 'cta_ret',
+          academicYear: '2026',
+          classId: 'cls_8',
+          className: 'Eight',
+          sectionId: 'sec_a',
+          teacherId: 't_ret',
+          teacherName: 'Retired',
+          status: 'active',
+        },
+      ],
+      staff,
+      academicClasses: classes,
+      academicSections: sections,
+    });
+    expect(missingRes.status).toBe('missing');
+    expect(missingRes.teacher).toBeUndefined();
+    expect(missingRes.messageBn).toBe(MISSING_CLASS_TEACHER_MESSAGE_BN);
+
+    // C) Conflict: two active class teachers for same class/section/session
+    const conflictRes = resolveClassTeacherForStudent({
+      classId: 'cls_8',
+      sectionId: 'sec_a',
+      sessionName: '2026',
+      classTeacherAssignments: [
+        {
+          id: 'cta_c1',
+          academicYear: '2026',
+          classId: 'cls_8',
+          className: 'Eight',
+          sectionId: 'sec_a',
+          teacherId: 't_1',
+          teacherName: 'Rahim',
+          status: 'active',
+        },
+        {
+          id: 'cta_c2',
+          academicYear: '2026',
+          classId: 'cls_8',
+          className: 'Eight',
+          sectionId: 'sec_a',
+          teacherId: 't_2',
+          teacherName: 'Karim',
+          status: 'active',
+        },
+      ],
+      staff,
+      academicClasses: classes,
+      academicSections: sections,
+    });
+    expect(conflictRes.status).toBe('conflict');
+    expect(conflictRes.conflictingAssignments).toHaveLength(2);
+  });
+
+  it('14. Section 5 Member fetches eligible active Guardian/Teacher Representatives from Committee Management and excludes expired/resigned/executive roles', () => {
+    const reps = resolveEligibleCommitteeRepresentatives({
+      referenceIsoDate: '2026-06-01',
+      managingCommittee: {
+        id: 'mc_curr',
+        titleBn: 'নিয়মিত ব্যবস্থাপনা কমিটি',
+        year: '2025-2027',
+        endDate: '2027-12-31',
+        status: 'active',
+        members: [
+          {
+            id: 'm_pres',
+            name: 'President',
+            nameBn: 'সভাপতি সাহেব',
+            role: 'president',
+            roleBn: 'সভাপতি',
+            roleTitleBn: 'সভাপতি',
+            status: 'active',
+          },
+          {
+            id: 'm_guard_ok',
+            name: 'Guardian Rep',
+            nameBn: 'মোঃ জসিম উদ্দিন',
+            role: 'guardian_representative',
+            roleBn: '', // tests stale roleBn bug fix -> reads roleTitleBn!
+            roleTitleBn: 'অভিভাবক প্রতিনিধি',
+            status: 'active',
+          },
+          {
+            id: 'm_teach_resigned',
+            name: 'Resigned Teacher Rep',
+            nameBn: 'পদত্যাগী শিক্ষক প্রতিনিধি',
+            role: 'teacher_representative',
+            roleBn: 'শিক্ষক প্রতিনিধি',
+            roleTitleBn: 'শিক্ষক প্রতিনিধি',
+            isResigned: true,
+            status: 'active',
+          },
+        ],
+      },
+      managingCommitteesList: [
+        {
+          id: 'mc_expired',
+          titleBn: 'মেয়াদোত্তীর্ণ কমিটি',
+          endDate: '2024-01-01',
+          status: 'active',
+          members: [
+            {
+              id: 'm_old_guard',
+              name: 'Old Rep',
+              nameBn: 'পুরাতন প্রতিনিধি',
+              role: 'guardian_representative',
+              roleBn: 'অভিভাবক প্রতিনিধি',
+              status: 'active',
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(reps).toHaveLength(1);
+    expect(reps[0].id).toBe('m_guard_ok');
+    expect(reps[0].roleLabelBn).toBe('অভিভাবক প্রতিনিধি');
+  });
+
+  it('15. Official PDF Export service enforces scholarships:view_sensitive, returns verified unmasked DB records, and logs sanitized audit events', async () => {
+    clearAuditLogsForTesting();
+    setSecurityBypassForTesting(false);
+
+    const student = createCompleteStudent();
+    const { draft } = resolveHspApplicationFromSources({
+      institution: TEST_INSTITUTION,
+      student,
+      deviceId: 'dev_pdf_audit',
+    });
+    draft.selectedGuardian.nid = '19801234567890123';
+    draft.payment.serviceType = 'mobile_banking';
+    draft.payment.mfsProvider = 'bKash';
+    draft.payment.mfsAccountNumber = '01711223344';
+
+    // Save under admin
+    useAuthStore.setState({
+      activeRole: 'admin',
+      isAuthenticated: true,
+      currentUser: { id: 'u_admin', username: 'admin', name: 'Headmaster', role: 'admin' } as any,
+    });
+    const saved = await HspStipendService.saveDraft(draft, 0);
+
+    // Teacher role MUST be denied unmasked official PDF export
+    useAuthStore.setState({
+      activeRole: 'teacher',
+      isAuthenticated: true,
+      currentUser: { id: 'u_teacher', username: 'teacher', name: 'Teacher', role: 'teacher' } as any,
+    });
+    await expect(
+      HspStipendService.prepareOfficialPdfExportData({
+        applications: [saved],
+        exportKind: 'register_pdf',
+        requireUnmasked: true,
+      })
+    ).rejects.toThrow(/scholarships:view_sensitive/);
+
+    // Admin role succeeds, gets verified unmasked DB records, and audit log NEVER contains raw NID/account
+    useAuthStore.setState({
+      activeRole: 'admin',
+      isAuthenticated: true,
+      currentUser: { id: 'u_admin', username: 'admin', name: 'Headmaster', role: 'admin' } as any,
+    });
+    const exported = await HspStipendService.prepareOfficialPdfExportData({
+      applications: [saved],
+      exportKind: 'register_pdf',
+      requireUnmasked: true,
+    });
+    expect(exported.allowUnmasked).toBe(true);
+    expect(exported.records[0].selectedGuardian.nid).toBe('19801234567890123');
+    expect(exported.records[0].payment.mfsAccountNumber).toBe('01711223344');
+
+    const logs = getAuditLogs();
+    const exportLog = logs.find((l) => l.eventType === 'HSP_STIPEND_SENSITIVE_EXPORT');
+    expect(exportLog).toBeDefined();
+    expect(JSON.stringify(exportLog)).not.toContain('19801234567890123');
+    expect(JSON.stringify(exportLog)).not.toContain('01711223344');
+
+    setSecurityBypassForTesting(true);
   });
 });
 

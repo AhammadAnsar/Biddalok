@@ -140,13 +140,27 @@ export const CommitteeModule: React.FC = () => {
   };
 
   const handleSaveMember = (member: ManagingCommitteeMember) => {
-    if (editingMember) {
+    const existingMembers = committee.members || [];
+    const nextMembers = editingMember
+      ? existingMembers.map((m) => (m.id === member.id ? { ...m, ...member } : m))
+      : [...existingMembers, member];
+
+    // Update the currently viewed selectedTerm committee directly so term-switched committees stay 100% synced
+    if (committee.id && managingCommittee?.id && committee.id !== managingCommittee.id) {
+      updateManagingCommittee({
+        ...committee,
+        hasCommittee: true,
+        status: !committee.status || committee.status === 'none' ? 'active' : committee.status,
+        members: nextMembers,
+      });
+    } else if (editingMember) {
       updateCommitteeMember(member.id, member);
-      toast.success('সদস্যের তথ্য সফলভাবে আপডেট হয়েছে');
     } else {
       addCommitteeMember(member);
-      toast.success('নতুন সদস্য সফলভাবে যুক্ত হয়েছে');
     }
+    toast.success(
+      editingMember ? 'সদস্যের তথ্য সফলভাবে আপডেট হয়েছে' : 'নতুন সদস্য সফলভাবে যুক্ত হয়েছে'
+    );
     setIsMemberModalOpen(false);
   };
 
@@ -154,21 +168,35 @@ export const CommitteeModule: React.FC = () => {
     const member = members.find(m => m.id === memberId);
     const memberName = member ? (member.nameBn || member.name) : 'এই';
     if (confirm(`আপনি কি নিশ্চিতভাবে "${memberName}" সদস্যকে পরিষদ থেকে অপসারণ করতে চান?`)) {
-      deleteCommitteeMember(memberId);
+      if (committee.id && managingCommittee?.id && committee.id !== managingCommittee.id) {
+        updateManagingCommittee({
+          ...committee,
+          members: members.filter((m) => m.id !== memberId),
+        });
+      } else {
+        deleteCommitteeMember(memberId);
+      }
       toast.success('সদস্যকে সফলভাবে অপসারণ করা হয়েছে');
     }
   };
 
   const handleSaveCommitteeInfo = (updatedInfo: Partial<ManagingCommitteeInfo>) => {
+    const resolvedStatus =
+      updatedInfo.status && updatedInfo.status !== 'none'
+        ? updatedInfo.status
+        : committee.status && committee.status !== 'none'
+        ? committee.status
+        : 'active';
     const merged: ManagingCommitteeInfo = {
       ...committee,
       ...updatedInfo,
       id: committee.id || `comm_${Date.now()}`,
       year: updatedInfo.year || committee.year || selectedTerm,
+      hasCommittee: updatedInfo.hasCommittee ?? true,
+      status: resolvedStatus,
       members: committee.members || []
     };
     updateManagingCommittee(merged);
-    saveManagingCommitteeRecord(merged);
     if (merged.year) {
       setSelectedTerm(merged.year);
     }
@@ -182,7 +210,6 @@ export const CommitteeModule: React.FC = () => {
       ...updatedFields
     };
     updateManagingCommittee(merged);
-    saveManagingCommitteeRecord(merged);
     toast.success('সভার তথ্য ও রেজুলেশন সফলভাবে সংরক্ষিত হয়েছে');
   };
 
@@ -211,9 +238,19 @@ export const CommitteeModule: React.FC = () => {
 
   // Direct Entry Save
   const handleSaveDirectEntry = (newCommittee: Partial<ManagingCommitteeInfo>) => {
-    saveManagingCommitteeRecord(newCommittee as ManagingCommitteeInfo);
-    if (newCommittee.year) {
-      setSelectedTerm(newCommittee.year);
+    const record: ManagingCommitteeInfo = {
+      ...(newCommittee as ManagingCommitteeInfo),
+      hasCommittee: true,
+      status:
+        newCommittee.status && newCommittee.status !== 'none' ? newCommittee.status : 'active',
+    };
+    if (record.approvalResolutionNo && record.approvalDate) {
+      saveManagingCommitteeRecord(record);
+    } else {
+      updateManagingCommittee(record);
+    }
+    if (record.year) {
+      setSelectedTerm(record.year);
     }
     setActiveTab('overview');
   };
@@ -525,12 +562,15 @@ export const CommitteeModule: React.FC = () => {
       />
 
       {/* COMMITTEE INFO & BOARD APPROVAL MODAL */}
-      <CommitteeInfoModal
-        isOpen={isInfoModalOpen}
-        onClose={() => setIsInfoModalOpen(false)}
-        initialData={committee}
-        onSave={handleSaveCommitteeInfo}
-      />
+      {isInfoModalOpen && (
+        <CommitteeInfoModal
+          key={committee.id || selectedTerm || 'info'}
+          isOpen={isInfoModalOpen}
+          onClose={() => setIsInfoModalOpen(false)}
+          initialData={committee}
+          onSave={handleSaveCommitteeInfo}
+        />
+      )}
 
       {/* DIRECT ENTRY FOR NEW COMMITTEE */}
       <CommitteeDirectEntryModal
@@ -541,12 +581,15 @@ export const CommitteeModule: React.FC = () => {
       />
 
       {/* ADD / EDIT COMMITTEE MEMBER (MAIN MC) */}
-      <CommitteeMemberModal
-        isOpen={isMemberModalOpen}
-        onClose={() => setIsMemberModalOpen(false)}
-        initialData={editingMember}
-        onSave={handleSaveMember}
-      />
+      {isMemberModalOpen && (
+        <CommitteeMemberModal
+          key={editingMember?.id || 'new_member'}
+          isOpen={isMemberModalOpen}
+          onClose={() => setIsMemberModalOpen(false)}
+          initialData={editingMember}
+          onSave={handleSaveMember}
+        />
+      )}
 
     </div>
   );

@@ -1,7 +1,6 @@
 import {
   getHspFormDefinition,
   HSP_ALLOWED_OTHER_GUARDIAN_RELATIONS,
-  HSP_MFS_PROVIDERS,
   HspEvidenceType,
   HspTemplateVersion,
 } from './hspFormDefinition';
@@ -12,6 +11,9 @@ import {
   HspPaymentServiceType,
   HspStipendApplication,
 } from './hspTypes';
+import { MasterLookupItem } from '../../../types';
+import { defaultMasterBankPayments } from '../../../constants/masterLookups';
+import { isValidMasterMfsProvider } from '../../../utils/bankMfsResolver';
 
 const BN_TO_EN_DIGITS: Record<string, string> = {
   '০': '0',
@@ -250,6 +252,24 @@ export function getRequiredEvidenceTypes(
     });
   }
 
+  // Page 1: Special Entry (PMEAT Circular 03 Dec 2026) — Institutional Certificate when Father/Mother lacks NID
+  const fatherNidUnavailable = app.father?.nidStatus === 'unavailable';
+  const motherNidUnavailable = app.mother?.nidStatus === 'unavailable';
+  if (fatherNidUnavailable || motherNidUnavailable) {
+    const missingWhoBn =
+      fatherNidUnavailable && motherNidUnavailable
+        ? 'পিতা ও মাতা উভয়ের'
+        : fatherNidUnavailable
+        ? 'পিতার'
+        : 'মাতার';
+    required.push({
+      evidenceType: 'parent_nid_unavailable_cert',
+      labelBn: 'পিতা/মাতার এনআইডি না থাকার প্রাতিষ্ঠানিক প্রত্যয়নপত্র',
+      reasonBn: `${missingWhoBn} এনআইডি নেই — ‘নতুন শিক্ষার্থী এন্ট্রি (বিশেষ)’ এর জন্য প্রতিষ্ঠান প্রধানের প্রত্যয়নপত্র আবশ্যক`,
+      fieldId: 'evidence-parent_nid_unavailable_cert',
+    });
+  }
+
   // Questions Q1–Q30 conditional proofs
   for (const q of def.questions) {
     const rule = q.evidenceRequiredWhen;
@@ -307,7 +327,8 @@ function validateNidDigits(nidRaw: string, labelBn: string): string | null {
  */
 export function validateHspApplicationForFinalization(
   app: HspStipendApplication,
-  evidences: HspEvidenceAttachment[]
+  evidences: HspEvidenceAttachment[],
+  masterBankPayments?: MasterLookupItem[]
 ): {
   isValid: boolean;
   errors: HspValidationIssue[];
@@ -386,10 +407,13 @@ export function validateHspApplicationForFinalization(
     );
   }
 
-  // 2. Page 1 — Father & Mother Information
+  // 2. Page 1 — Father & Mother Information (including PMEAT Special Entry NID availability rules)
   const parentsAlive = app.familyAnswers.q2_parentsAlive;
   const fatherAlive = parentsAlive !== 'only_mother' && parentsAlive !== 'neither_alive';
   const motherAlive = parentsAlive !== 'only_father' && parentsAlive !== 'neither_alive';
+  const fatherNidUnavailable = app.father?.nidStatus === 'unavailable';
+  const motherNidUnavailable = app.mother?.nidStatus === 'unavailable';
+  const bothParentsNidUnavailable = fatherNidUnavailable && motherNidUnavailable;
 
   if (!app.father.nameBn?.trim()) {
     addError('field-fatherNameBn', 'parents_guardian', 'পিতার বাংলা নাম আবশ্যক।');
@@ -397,7 +421,15 @@ export function validateHspApplicationForFinalization(
   if (!app.father.nameEn?.trim()) {
     addError('field-fatherNameEn', 'parents_guardian', 'পিতার ইংরেজি নাম আবশ্যক।');
   }
-  if (fatherAlive) {
+  if (fatherNidUnavailable) {
+    if (!app.father.nidUnavailableReason) {
+      addError(
+        'field-fatherNidUnavailableReason',
+        'parents_guardian',
+        'পিতার এনআইডি না থাকার কারণ নির্বাচন করুন।'
+      );
+    }
+  } else if (fatherAlive) {
     const fNidErr = validateNidDigits(app.father.nid, 'পিতার এনআইডি');
     if (fNidErr) addError('field-fatherNid', 'parents_guardian', fNidErr);
     if (!app.father.dob?.trim()) {
@@ -414,7 +446,15 @@ export function validateHspApplicationForFinalization(
   if (!app.mother.nameEn?.trim()) {
     addError('field-motherNameEn', 'parents_guardian', 'মাতার ইংরেজি নাম আবশ্যক।');
   }
-  if (motherAlive) {
+  if (motherNidUnavailable) {
+    if (!app.mother.nidUnavailableReason) {
+      addError(
+        'field-motherNidUnavailableReason',
+        'parents_guardian',
+        'মাতার এনআইডি না থাকার কারণ নির্বাচন করুন।'
+      );
+    }
+  } else if (motherAlive) {
     const mNidErr = validateNidDigits(app.mother.nid, 'মাতার এনআইডি');
     if (mNidErr) addError('field-motherNid', 'parents_guardian', mNidErr);
     if (!app.mother.dob?.trim()) {
@@ -425,17 +465,18 @@ export function validateHspApplicationForFinalization(
     if (mNidErr) addError('field-motherNid', 'parents_guardian', mNidErr);
   }
 
-  // 3. Page 1–2 — Guardian Selection & Rules
+  // 3. Page 1–2 — Guardian Selection & Rules (Regular + Special Entry 02a / 02b)
   const gSel = app.guardianSelection;
   if (!gSel) {
     addError('field-guardianSelection', 'parents_guardian', 'শিক্ষার্থীর অভিভাবক (পিতা/মাতা/অন্যান্য) নির্বাচন করুন।');
   } else {
     if (gSel === 'other') {
-      if (parentsAlive !== 'neither_alive') {
+      const canUseOtherGuardian = parentsAlive === 'neither_alive' || bothParentsNidUnavailable;
+      if (!canUseOtherGuardian) {
         addError(
           'field-guardianSelection',
           'parents_guardian',
-          'পিতা বা মাতা জীবিত থাকা অবস্থায় ‘অন্যান্য অভিভাবক’ নির্বাচন করা যাবে না (প্রশ্ন ০২-এ ‘কেউ জীবিত নেই’ হতে হবে)।'
+          'পিতা বা মাতার বৈধ এনআইডি থাকা অবস্থায় ‘অন্যান্য অভিভাবক’ নির্বাচন করা যাবে না (উভয় মৃত অথবা উভয়ের এনআইডি না থাকলেই কেবল প্রযোজ্য)।'
         );
       }
       const validRel = HSP_ALLOWED_OTHER_GUARDIAN_RELATIONS.some(
@@ -448,18 +489,34 @@ export function validateHspApplicationForFinalization(
           'অন্যান্য অভিভাবকের সম্পর্ক অবশ্যই আপন ভাই, আপন বোন, দাদা, দাদী, নানা অথবা নানী হতে হবে।'
         );
       }
-    } else if (gSel === 'father' && parentsAlive && !fatherAlive) {
-      addError(
-        'field-guardianSelection',
-        'parents_guardian',
-        'প্রশ্ন ০২ অনুযায়ী পিতা জীবিত নন; জীবিত মাতা অথবা অনুমোদিত অভিভাবক নির্বাচন করুন।'
-      );
-    } else if (gSel === 'mother' && parentsAlive && !motherAlive) {
-      addError(
-        'field-guardianSelection',
-        'parents_guardian',
-        'প্রশ্ন ০২ অনুযায়ী মাতা জীবিত নন; জীবিত পিতা অথবা অনুমোদিত অভিভাবক নির্বাচন করুন।'
-      );
+    } else if (gSel === 'father') {
+      if (fatherNidUnavailable) {
+        addError(
+          'field-guardianSelection',
+          'parents_guardian',
+          'পিতার এনআইডি নেই; অনুচ্ছেদ ০২(ক) অনুযায়ী বৈধ এনআইডি-ধারী মাতা অথবা অনুমোদিত অভিভাবক নির্বাচন করুন।'
+        );
+      } else if (parentsAlive && !fatherAlive) {
+        addError(
+          'field-guardianSelection',
+          'parents_guardian',
+          'প্রশ্ন ০২ অনুযায়ী পিতা জীবিত নন; জীবিত মাতা অথবা অনুমোদিত অভিভাবক নির্বাচন করুন।'
+        );
+      }
+    } else if (gSel === 'mother') {
+      if (motherNidUnavailable) {
+        addError(
+          'field-guardianSelection',
+          'parents_guardian',
+          'মাতার এনআইডি নেই; অনুচ্ছেদ ০২(ক) অনুযায়ী বৈধ এনআইডি-ধারী পিতা অথবা অনুমোদিত অভিভাবক নির্বাচন করুন।'
+        );
+      } else if (parentsAlive && !motherAlive) {
+        addError(
+          'field-guardianSelection',
+          'parents_guardian',
+          'প্রশ্ন ০২ অনুযায়ী মাতা জীবিত নন; জীবিত পিতা অথবা অনুমোদিত অভিভাবক নির্বাচন করুন।'
+        );
+      }
     }
   }
 
@@ -598,9 +655,13 @@ export function validateHspApplicationForFinalization(
           'মোবাইল ব্যাংকিং হিসাব অবশ্যই নির্বাচিত অভিভাবকের (পিতা/মাতা) নামে হতে হবে।'
         );
       }
-      const validProvider = HSP_MFS_PROVIDERS.some((p) => p.value === pay.mfsProvider);
+      const activeMasterPayments =
+        masterBankPayments && masterBankPayments.length > 0
+          ? masterBankPayments
+          : defaultMasterBankPayments;
+      const validProvider = isValidMasterMfsProvider(pay.mfsProvider, activeMasterPayments);
       if (!validProvider) {
-        addError('field-mfsProvider', 'payment', 'মোবাইল ব্যাংকিং সেবার নাম (রকেট/বিকাশ/নগদ/উপায়/এমক্যাশ) নির্বাচন করুন।');
+        addError('field-mfsProvider', 'payment', 'মাস্টার ডাটা থেকে বৈধ মোবাইল ব্যাংকিং (MFS) সেবার নাম নির্বাচন করুন।');
       }
       const mfsAcc = normalizeDigitsPreserveLeadingZeros(pay.mfsAccountNumber);
       if (!mfsAcc || !/^01\d{9}$/.test(mfsAcc)) {
@@ -684,12 +745,18 @@ export function validateHspApplicationForFinalization(
       continue;
     }
 
-    // Q1 consistency check
-    if (q.number === 1 && val === 'other' && parentsAlive && parentsAlive !== 'neither_alive') {
+    // Q1 consistency check (Regular + Special Entry Rule 02b)
+    if (
+      q.number === 1 &&
+      val === 'other' &&
+      parentsAlive &&
+      parentsAlive !== 'neither_alive' &&
+      !bothParentsNidUnavailable
+    ) {
       addError(
         `field-${q.key}`,
         'family',
-        'প্রশ্ন ০১: পিতা-মাতা জীবিত থাকা অবস্থায় খরচ বহনকারী হিসেবে ‘অন্যান্য অভিভাবক’ প্রযোজ্য নয়।'
+        'প্রশ্ন ০১: পিতা-মাতার বৈধ এনআইডি থাকা অবস্থায় খরচ বহনকারী হিসেবে ‘অন্যান্য অভিভাবক’ প্রযোজ্য নয়।'
       );
     }
 

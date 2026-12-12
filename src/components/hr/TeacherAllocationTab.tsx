@@ -86,10 +86,15 @@ export const TeacherAllocationTab: React.FC = () => {
     const cls = (academicClasses || []).find(c => c.id === classFormData.classId);
     const sec = (academicSections || []).find(s => s.id === classFormData.sectionId);
     const teacher = (staff || []).find(t => t.id === classFormData.teacherId);
+    const matchedSess = (academicSessions || []).find(
+      s => s.name === selectedSession || s.nameBn === selectedSession || s.id === selectedSession
+    );
 
     const newAssignment: ClassTeacherAssignment = {
       id: `cta_${Date.now()}`,
       academicYear: selectedSession,
+      sessionId: matchedSess?.id,
+      sessionName: matchedSess?.name || selectedSession,
       classId: classFormData.classId,
       className: cls?.name || '',
       classNameBn: cls?.nameBn || cls?.name || '',

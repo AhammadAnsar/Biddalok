@@ -9,6 +9,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { Student } from '../../types';
 import { isClassMatch, isSectionMatch, getPrincipalSignature, filterSubjectsForStudent } from '../../utils/academicRelations';
+import { isActiveStudent } from '../../utils/studentStatus';
 import { QRCodeSVG } from 'qrcode.react';
 import { downloadExamReportPDF } from '../../utils/pdfGenerator';
 
@@ -59,9 +60,10 @@ export const AdmitCard: React.FC<AdmitCardProps> = ({
 
   const selectedExam = (examTerms || []).find(t => t.id === selectedExamId);
 
-  // Filter students using relational ID/name matching
+  // Filter active students using relational ID/name matching
   const filteredStudents = useMemo(() => {
     return (students || []).filter(student => {
+      if (!isActiveStudent(student)) return false;
       const matchesClass = selectedClass === 'all' || isClassMatch(student, selectedClass, academicClasses || []);
       const matchesSection = selectedSection === 'all' || isSectionMatch(student, selectedSection, academicSections || []);
       const matchesSearch = !searchQuery || 

@@ -1,39 +1,36 @@
 # Biddalok (বিদ্যালোক)
 
-**Offline-First Education Management & School ERP System for Educational Institutions in Bangladesh**
+**Offline-first school and educational institution management system built for secondary schools, madrasahs, and colleges in Bangladesh.**
 
-[বাংলা সংস্করণ (Bengali README)](./README.bn.md) · [Technical Documentation](./docs/TECHNICAL_DOCUMENTATION.md) · [Final OSS Readiness Report](./docs/FINAL_OSS_READINESS_REPORT.md) · [License Decision Report](./docs/LICENSE_DECISION_REPORT.md) · [Roadmap](./ROADMAP.md) · [Contributing](./CONTRIBUTING.md) · [Security](./SECURITY.md) · [Privacy](./PRIVACY.md) · [Educational Impact](./IMPACT.md)
+[বাংলা সংস্করণ (README.bn.md)](./README.bn.md) · [Technical Architecture](./docs/TECHNICAL_DOCUMENTATION.md) · [Website Deployment Guide](./docs/WEBSITE_DEPLOYMENT_GUIDE.md) · [Readiness Report](./docs/FINAL_OSS_READINESS_REPORT.md) · [License Review](./docs/LICENSE_DECISION_REPORT.md) · [Roadmap](./ROADMAP.md) · [Security](./SECURITY.md) · [Privacy](./PRIVACY.md)
 
 [![CI](https://github.com/AhammadAnsar/Biddalok/actions/workflows/ci.yml/badge.svg)](https://github.com/AhammadAnsar/Biddalok/actions/workflows/ci.yml)
 [![CodeQL Static Analysis](https://github.com/AhammadAnsar/Biddalok/actions/workflows/codeql.yml/badge.svg)](https://github.com/AhammadAnsar/Biddalok/actions/workflows/codeql.yml)
 [![Secret Detection](https://github.com/AhammadAnsar/Biddalok/actions/workflows/secret-scan.yml/badge.svg)](https://github.com/AhammadAnsar/Biddalok/actions/workflows/secret-scan.yml)
-![Version](https://img.shields.io/badge/version-1.1.0-blue)
-![Runtime](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen)
-![Offline First](https://img.shields.io/badge/architecture-offline--first-teal)
-![License Status](https://img.shields.io/badge/license-pending%20owner%20selection-orange)
 
 ---
 
 ## Overview
 
-**Biddalok (বিদ্যালোক)** is an offline-first school and educational institution management ERP designed for secondary schools, madrasahs, and colleges in Bangladesh. It runs locally as a Windows desktop application (Electron + SQLite) or in a local web browser/PWA (React + IndexedDB/Dexie) without requiring continuous internet connectivity or paid cloud infrastructure.
+Biddalok is a local-first education ERP designed to operate without continuous internet access or paid cloud hosting. Institutions can run it as a Windows desktop application (Electron + SQLite) or in a local browser/PWA (React + IndexedDB) while keeping student, guardian, academic, financial, and administrative records under direct institutional custody.
 
-Core design principles verified in the codebase:
-- **Offline-First Local Persistence:** Operates without external internet dependency using SQLite (`better-sqlite3`, schema v6) in Electron Desktop and IndexedDB (`Dexie.js`, schema v17) in browser/PWA mode. Student records never leave the local device unless an administrator explicitly opts into self-hosted synchronization.
-- **Bengali & English Localization:** Native Bengali numerals (`toBengaliNumber`), bundled offline Bengali fonts (`Noto Serif Bengali`, `Noto Sans Bengali`, `Kalpurush`, `SolaimanLipi`), and Bangladesh education conventions (EIIN, MPO, NCTB curriculum, Board Roll, Registration, PMEAT HSP Stipends, DSHE Co-Curricular Activities).
-- **Relational Data Model:** Normalized references across students, classes, sections, groups, sessions, enrollments, staff, designations, exams, scholarships, and committees.
-- **Print-Precision Institutional Documents:** ISO/IEC 7810 ID-1 (CR-80: `54mm × 85.6mm`) student and staff ID cards, A4 mark sheets, tabulation sheets, admit cards, seat plans, testimonials with QR verification, stipend forms/registers, and co-curricular registers.
-- **Zero Default Passwords & Encrypted Backups:** Fresh installations start with zero default users and enforce interactive first-run administrator setup (`>= 10` characters), salted PBKDF2 authentication, and user-passphrase AES-256-GCM encrypted backups.
+Key engineering properties verified in this codebase:
 
-> **Open-Source Licensing Notice:** The repository does not yet contain a finalized root `LICENSE` file; `package.json` retains `"private": true` and existing files carry mixed copyright/SPDX headers. Open-source license adoption (`Apache-2.0` vs. `AGPL-3.0-or-later`) is **pending explicit owner approval** — see [docs/LICENSE_DECISION_REPORT.md](./docs/LICENSE_DECISION_REPORT.md).
+- **Offline-First Storage:** Canonical local persistence via SQLite (`better-sqlite3`, schema `v7`) on Windows desktop and IndexedDB (`Dexie.js`, schema `v18`) + `idb-keyval` in browser/PWA mode, with Workbox service-worker asset precaching.
+- **Bangladesh Education Standards:** Dual Bengali/English interface, native Bengali numerals (`toBengaliNumber`), offline-bundled Bengali fonts, EIIN/MPO/School Code metadata, NCTB curriculum mappings, Bangladesh Division-to-Union address hierarchy, Bangladesh secondary GPA 5.00 grading logic, PMEAT Harmonized Stipend Program (HSP) 30-question workflows, and DSHE 36-activity co-curricular registers.
+- **Relational Data Integrity:** Entities resolve dynamically by normalized IDs (`classId`, `sectionId`, `groupId`, `sessionId`, `designationId`, `authorityLogoCode`) across students, staff, committees, exams, stipends, transfer certificates, and institutional documents.
+- **Print-Ready Institutional Outputs:** ISO/IEC 7810 ID-1 (CR-80: `54mm × 85.6mm`) student and staff ID cards, A4 mark sheets, tabulation sheets, admit cards, seat plans, testimonials, transfer certificates, paginated stipend/withdrawal registers, and committee inspection kits.
+- **Security by Default:** Fresh installations ship with zero default or hardcoded passwords, enforce interactive first-run administrator setup (`>= 10` characters), hash credentials with salted PBKDF2, require user-supplied passphrases (`>= 8` characters) for AES-256-GCM backups, and keep external cloud sync disabled by default.
+
+> **Licensing Status:** No root `LICENSE` file has been finalized yet; `package.json` retains `"private": true`. Final open-source license selection (`Apache-2.0` vs. `AGPL-3.0-or-later`) and third-party Bengali font notice cleanup (`Kalpurush.woff2`, `SolaimanLipi.woff2`) are pending explicit owner approval. See [docs/LICENSE_DECISION_REPORT.md](./docs/LICENSE_DECISION_REPORT.md).
 
 ---
 
-## Application Screenshots (Synthetic Demo Data Only)
+## Application Preview
 
-All screenshots below were captured directly from the running `v1.1.0` production build using **100% synthetic demo data** (`Adarsha Model High School (Synthetic Demo)`, EIIN `000000`, fictional students — zero real personal or institutional records).
+All screenshots below were captured from the production build using synthetic demo data (`Adarsha Model High School (Synthetic Demo)`, EIIN `000000`, fictional students — zero real personal or school records).
 
-| First-Run Institution Onboarding | Executive Dashboard (Offline & Secure) |
+| First-Run Institution Onboarding | Executive Dashboard |
 | :---: | :---: |
 | ![First-Run Onboarding Wizard](./docs/screenshots/01-onboarding.png) | ![Executive Dashboard](./docs/screenshots/03-dashboard.png) |
 
@@ -41,11 +38,82 @@ All screenshots below were captured directly from the running `v1.1.0` productio
 | :---: | :---: |
 | ![Student Directory](./docs/screenshots/04-students.png) | ![CR-80 Student ID Card Studio](./docs/screenshots/05-id-card.png) |
 
-| Examination & GPA Overview | Co-Curricular Activities Management (DSHE 36 Items) |
+| Examination & GPA Overview | Co-Curricular Activities (DSHE 36-Item Catalog) |
 | :---: | :---: |
 | ![Examination Overview](./docs/screenshots/06-exam.png) | ![Co-Curricular Activities Management](./docs/screenshots/08-activities.png) |
 
-*Additional verified screenshots ([Login](./docs/screenshots/02-login.png), [Scholarships & HSP Stipends](./docs/screenshots/07-scholarships.png)) and privacy-safe capture rules are documented in [docs/screenshots/README.md](./docs/screenshots/README.md).*
+Additional screenshots ([Login](./docs/screenshots/02-login.png), [Scholarships & Stipends](./docs/screenshots/07-scholarships.png)) and privacy rules are in [docs/screenshots/README.md](./docs/screenshots/README.md).
+
+---
+
+## Core Modules & Implementation Status
+
+Status reflects verified code in `src/data/capabilityRegistry.ts` and automated tests (`43` test files, `298` tests).
+
+| Module | Status | Verified Capabilities |
+| :--- | :--- | :--- |
+| **Student Management** | Implemented | Admission & enrollment, virtualized directory & profile modal, bulk edit, guardian workspace, daily attendance, CR-80 ID cards, follow-up campaigns & home visits, Excel/CSV import/export, student report PDFs |
+| **Student Withdrawal & Transfer Certificate (TC)** | Implemented | Office and public (`#/public/tc-apply`) TC application intake, review & financial clearance, atomic sequence numbering, printable Transfer Certificate, Acknowledgement Receipt, Official Letter, paginated Distribution Register, delivery confirmation, certificate archive, QR verification (`#/verify/tc/:token`) |
+| **Academic & Curriculum** | Implemented | Classes, sections, groups, sessions, admission years, NCTB subject & curriculum mappings, Bangladesh Division → District → Upazila → Union address dataset |
+| **Examination & Results** | Implemented | Internal and public exam workspaces, exam terms, routines, admit cards, seat planning, examinee attendance, CQ/MCQ/Practical/Continuous mark entry, Bangladesh secondary GPA/grade calculation, tabulation sheets, merit lists, mark sheets, certificates |
+| **Scholarships & Stipends** | Implemented | PMEAT Harmonized Stipend Program (HSP) 30-question form, Parent NID Certificate issuance, evidence attachments, validation, committee approval trail, paginated HSP registers, DSHE revenue & other scholarships, Bank/MFS resolution, Relational Authority Logo Manager |
+| **Institutional Website Management** | Implemented | CMS for institutional pages, notices, and gallery projected directly from authoritative ERP data with automated `verifyNoPrivateDataLeakage()` privacy gate; Mode A static build (ZIP download + GitHub → Cloudflare Pages deployer); Mode B integrated Node.js public site (`#/site`, `/api/public/website`) |
+| **Human Resources & Payroll** | Implemented | Teacher and staff profiles, designations, Bangladesh pay scale grades, class/subject teacher allocation, staff attendance, leave management, monthly payroll calculation & pay slips, staff ID cards |
+| **Managing Committee Governance** | Implemented | Governing body roster, committee election workflow, meetings & digital resolutions, sub-committees, printable inspection kit |
+| **Co-Curricular Activities (CCAM)** | Implemented | Official DSHE 36-activity catalog, clubs & scouts, event calendar, competition groups, transactional chest numbers, multi-judge scoring, sports jersey tracking, daily assembly logs |
+| **Finance & Accounting** | Implemented | Chart of accounts, fiscal periods, fee heads, student invoices, receipts, double-entry journal postings, concessions, refunds |
+| **Testimonials & QR Verification** | Implemented | Official testimonial generation with serial tracking and unauthenticated public QR verification (`#/verify/testimonial/:token`) |
+| **Encrypted Backup & Recovery** | Implemented (Desktop) | AES-256-GCM + PBKDF2-SHA-256 encrypted archives (`.bdlk`) requiring user passphrases (`>= 8` chars), SHA-256 checksum verification, dry-run inspection, restore, and pre-restore emergency snapshot |
+| **PostgreSQL Multi-Device Sync** | Partial (Disabled by Default) | Local `sync_outbox` / `syncQueue` and hardened `/api/pg/*` enrollment & push endpoints exist; pull sync and multi-domain conflict resolution remain incomplete (`BIDDALOK_ENABLE_PG_SYNC=false`, `ENABLE_CLOUD_SYNC=false`) |
+| **SMS Gateway Integration** | Partial (Simulated) | Notice drafts, invitation wizard, and offline `messageQueue` exist; `src/services/messagingAdapter.ts` currently uses `TestMessagingAdapter` |
+| **Planned Domain Modules** | Planned (`v1.2+`) | Batch student promotion, inter-class/section transfer workflow, student discipline log, alumni registry, hostel/dormitory management |
+
+---
+
+## Core Operational Workflows
+
+### 1. First-Run Setup & Daily Access
+1. On an empty database (`0` users), Biddalok opens the **3-step Onboarding Wizard** (`Institution Identity → Address & Head of Institution → Administrator Account`).
+2. The initial administrator sets a strong password (`>= 10` characters; weak/common passwords rejected). Once a `super_admin` account exists, unauthenticated onboarding (`auth:setup`) is locked permanently.
+3. Subsequent staff accounts receive role-based and designation-based module permissions (`super_admin`, `admin`, `teacher`, `accountant`, `staff`) enforced by default-deny guards.
+
+### 2. Student Withdrawal & Transfer Certificate (TC) Workflow
+Withdrawal transitions a student's lifecycle state while preserving historical enrollment, attendance, exam, and financial records (never hard-deleting institutional history).
+
+```mermaid
+flowchart LR
+  A["Intake: Office Modal or Public Form (#/public/tc-apply)"] --> B["Application Review & Auto Financial Clearance"]
+  B --> C["Approve & Atomic Sequence Allocation"]
+  C --> D["Issue Official TC + Snapshot Hash + QR Token"]
+  D --> E["Print TC, Acknowledgement, Official Letter & Register"]
+  E --> F["Confirm Delivery & Archive"]
+  D -.-> G["Public QR Verification (#/verify/tc/:token)"]
+```
+
+### 3. Examination & Result Processing Workflow
+1. **Configure:** Define exam term, grading rules, and class-subject NCTB mappings (`Curriculum` → `Exam Settings`).
+2. **Prepare:** Generate exam routines, printable Admit Cards, room-wise Seat Plans, and Examinee Attendance sheets.
+3. **Evaluate:** Enter CQ, MCQ, Practical, and Continuous Assessment marks in `MarkEntryGrid`. Component pass rules, rounding, letter grades, and GPA (5.00 scale) compute deterministically via `examCalculations.ts`.
+4. **Publish:** Export A4 Tabulation Sheets, Merit Lists, individual Mark Sheets, and Exam Overview PDFs.
+
+### 4. PMEAT HSP Stipend & Authority Document Workflow
+1. **Configure Authority Logos (Once):** Upload official authority logos (Government of Bangladesh, PMEAT, DSHE, Education Boards, Ministry of Education) in **System Settings → Authority Logos** (`AuthorityLogoManager`). Forms resolve them relationally by code.
+2. **Collect & Validate:** Complete the 30-question HSP stipend form (`hspFormDefinition.ts`) with separate admission/current session tracking, Bank/MFS validation (`bankMfsResolver.ts`), and conditional evidence checks.
+3. **Committee Review & Printing:** Record committee decisions with masked audit logs; print 5-page HSP application forms, Parent NID Certificates, and paginated Stipend Registers.
+
+### 5. Institutional Website Publishing & Privacy Gate
+Biddalok generates public institutional websites from the same authoritative ERP data without exposing private records:
+
+```mermaid
+flowchart LR
+  DB["Authoritative ERP Stores (Institution, HR, Committee, Academic, Exam, CCA)"] --> Proj["projectPublicWebsiteBundle()"]
+  Proj --> Gate{"verifyNoPrivateDataLeakage()"}
+  Gate -->|Violation Detected| Block["Publication Blocked"]
+  Gate -->|Verified Clean| ModeA["Mode A: Static HTML/CSS/JS ZIP or GitHub -> Cloudflare Pages"]
+  Gate -->|Verified Clean| ModeB["Mode B: Integrated Node.js Public Site (#/site + /api/public/website)"]
+```
+
+Private fields (student/guardian NIDs, BRNs, bank/MFS numbers, stipend records, payroll, credentials, sessions, and unapproved drafts) are excluded by default and verified by automated leakage tests (`websiteManagement.test.ts`). See [docs/WEBSITE_DEPLOYMENT_GUIDE.md](./docs/WEBSITE_DEPLOYMENT_GUIDE.md).
 
 ---
 
@@ -53,163 +121,132 @@ All screenshots below were captured directly from the running `v1.1.0` productio
 
 ```mermaid
 flowchart TB
-  subgraph Client["Presentation Layer (React 19 + TypeScript + Tailwind CSS v4)"]
-    UI["Modules: Students, Academic, Exam, Scholarships, HR, Committee, Finance, CCAM, Reports"]
-    Store["In-Memory View Cache (Zustand 5)"]
-    PDF["Offline Print & Export Engine (jsPDF, docx, xlsx, QRCode)"]
+  subgraph Client["Client Application (React 19 + TypeScript 5.8 + Tailwind CSS v4)"]
+    UI["ERP Workspaces & Public Routes (#/site, #/verify/testimonial, #/verify/tc, #/public/tc-apply)"]
+    Store["Zustand 5 State & Domain Registry"]
+    Export["Offline Document & PDF Engine (jsPDF, docx, xlsx, QRCode)"]
   end
 
-  subgraph Persistence["Offline-First Local Storage Layer"]
-    Dexie["Browser/PWA Store: Dexie.js (IndexedDB, Schema v17)"]
-    Keyval["Settings & Audit Store: idb-keyval"]
-    SQLite["Electron Desktop Canonical Store: better-sqlite3 (SQLite, Schema v6)"]
-    Media["Local Media Storage (/Media or Desktop AppData)"]
+  subgraph LocalStorage["Offline-First Local Persistence"]
+    Dexie["Browser/PWA: Dexie.js (IndexedDB, Schema v18)"]
+    Keyval["Settings & Audit Ledger: idb-keyval"]
+    SQLite["Electron Desktop: better-sqlite3 (SQLite, Schema v7)"]
+    Media["Local Media Vault (AppData or /Media)"]
   end
 
-  subgraph OptionalServer["Optional Local / Self-Hosted Server (Express 4)"]
-    API["Local Media & Security Middleware (server.ts, 127.0.0.1 default)"]
-    PG["Optional PostgreSQL Sync API (/api/pg/*, Disabled by Default)"]
+  subgraph Server["Optional Local / Self-Hosted Express 4 Server (server.ts)"]
+    LocalAPI["Loopback Default (127.0.0.1) — Media Upload Guard & /api/public/website"]
+    PGSync["Optional PostgreSQL Sync (/api/pg/*, Disabled by Default)"]
   end
 
   UI --> Store
   Store --> Dexie
   Store --> Keyval
-  Store -->|Authenticated Electron IPC Bridge| SQLite
-  UI --> PDF
+  Store -->|Authenticated Electron IPC| SQLite
+  UI --> Export
   SQLite --> Media
-  API --> Media
-  API -.->|Opt-in: BIDDALOK_ENABLE_PG_SYNC=true| PG
+  LocalAPI --> Media
+  LocalAPI -.->|Opt-in: BIDDALOK_ENABLE_PG_SYNC=true| PGSync
 ```
-
----
-
-## Feature Implementation Matrix (Verified from Codebase)
-
-Biddalok explicitly distinguishes between implemented modules, partially implemented components, and planned roadmap features (see `src/data/capabilityRegistry.ts` and [Technical Documentation](./docs/TECHNICAL_DOCUMENTATION.md)).
-
-| Domain | Status | Verified Capabilities |
-| :--- | :--- | :--- |
-| **Student Management** | Implemented | Admission & enrollment, student directory/profiles, guardian workspace, daily attendance, CR-80 ID cards, student follow-up campaigns/visits, Excel/CSV import/export |
-| **Academic Structure** | Implemented | Classes, sections, groups, sessions, admission years, NCTB curriculum & subject mappings, Bangladesh administrative address hierarchy (Division → Union) |
-| **Examination & Results** | Implemented | Exam settings, routines, admit cards, seat planning, mark entry grid (CQ/MCQ/Practical/Continuous), Bangladesh secondary GPA/grade calculation, tabulation sheets, merit lists, mark sheets, certificates |
-| **Scholarships & Stipends** | Implemented | PMEAT Harmonized Stipend Program (HSP) 30-question form workflow, evidence attachments, validation, committee decision tracking, DSHE revenue scholarship registers & PDF exports |
-| **Teacher, Staff & Payroll** | Implemented | Staff profiles, designations, Bangladesh pay scale grades, class/subject teacher assignments, staff attendance, leave management, monthly payroll calculation & slips, staff ID cards |
-| **Managing Committee** | Implemented | Governing body roster, committee election workflow, meetings & digital resolutions, sub-committees, inspection print kit |
-| **Co-Curricular Activities (CCAM)** | Implemented | DSHE 36-activity master catalog, clubs/scouts, event calendar, competition groups, transactional chest numbers, multi-judge scoring, sports jersey tracking, daily assembly logs |
-| **Finance & Accounting** | Implemented | Chart of accounts, fiscal periods, fee heads, student invoices, receipts, double-entry journals, concessions, refunds |
-| **Testimonials & Verification** | Implemented | Official testimonial generation, serial tracking, QR verification route (`#/verify/testimonial/:token`) |
-| **Encrypted Backup & Recovery** | Implemented (Desktop) | AES-256-GCM + PBKDF2-SHA-256 encrypted archive export (mandatory user passphrase `>= 8` chars), dry-run validation, conflict detection, restore & emergency rollback |
-| **Cloud / PostgreSQL Sync** | Partially Implemented (Disabled by Default) | Local `sync_outbox` / `syncQueue` and hardened `/api/pg/*` enrollment/push endpoints exist, but pull sync and multi-domain sync remain incomplete (`BIDDALOK_ENABLE_PG_SYNC=false` and `ENABLE_CLOUD_SYNC=false` by default) |
-| **SMS / Live Messaging Gateway** | Partially Implemented | Drafts, notices, invitation wizard, and `messageQueue` exist; `messagingAdapter.ts` currently uses a simulated test adapter (`TestMessagingAdapter`) rather than a live SMS provider |
-| **Planned Student & Campus Modules** | Planned (`v1.2+`) | Student promotion, transfer, withdrawal, discipline, standalone student document vault, alumni registry, hostel/dormitory management |
 
 ---
 
 ## Technology Stack
 
-| Layer | Verified Technology & Version (`package.json`) |
+| Layer | Technologies (`package.json`) |
 | :--- | :--- |
-| **Runtime** | Node.js `>= 20.0.0`, Electron `^43.4.0` (Windows x64 desktop) |
+| **Runtime & Desktop** | Node.js `>= 20.0.0`, Electron `^43.4.0` (Windows x64 NSIS) |
 | **Frontend** | React `19.x`, TypeScript `~5.8.2`, Vite `6.x`, React Router `7.x`, Tailwind CSS `4.x` |
-| **State & Local DB** | Zustand `5.x`, Dexie.js `4.4.x` (IndexedDB), `idb-keyval`, `better-sqlite3` `13.x` |
-| **Server & Optional DB** | Express `4.21.x`, Multer `2.x`, PostgreSQL (`pg` `8.x`, disabled by default) |
-| **Printing & Exports** | `jsPDF`, `jspdf-autotable`, `html-to-image`, `html2canvas`, `docx`, `xlsx` (`@e965/xlsx`), `qrcode.react` |
-| **Testing & Quality** | Vitest `5.x`, ESLint `10.x`, TypeScript (`tsc --noEmit`), `fake-indexeddb` |
+| **State & Local Databases** | Zustand `5.x`, Dexie.js `4.4.x` (IndexedDB v18), `idb-keyval`, `better-sqlite3` `13.x` (SQLite v7) |
+| **Optional Server** | Express `4.21.x`, Multer `2.x`, PostgreSQL (`pg` `8.x`, gated off by default) |
+| **Document & Print Generation** | `jsPDF`, `jspdf-autotable`, `html-to-image`, `html2canvas`, `docx`, `xlsx` (`@e965/xlsx`), `qrcode.react` |
+| **Verification Tooling** | Vitest `5.x`, ESLint `10.x`, TypeScript (`tsc --noEmit`), `fake-indexeddb`, Gitleaks, GitHub CodeQL |
 
 ---
 
-## Installation & Quick Start
+## Security & Privacy Summary
+
+- **Electron Hardening:** `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, allowlisted preload bridge (`electron/preload.cjs`), main-frame origin checks, and session-authenticated database/document IPC handlers (`electron/database.cjs`).
+- **Authentication:** PBKDF2-SHA-512 with `crypto.timingSafeEqual` and 512-bit session tokens on desktop; salted WebCrypto PBKDF2-SHA-256 in browser mode (with transparent one-time migration from legacy Base64 browser records).
+- **Backup Protection:** AES-256-GCM authenticated encryption with PBKDF2-SHA-256 key derivation (`100,000` iterations) and mandatory user passphrases (`>= 8` characters).
+- **File Upload Guard (`src/security/uploadGuard.ts`):** Extension allowlist, MIME-to-extension matching, JPEG/PNG/PDF/WebP magic-byte verification, polyglot payload scanning, 10 MB limit, and path containment.
+- **No Unsolicited Data Transmission:** Student records remain strictly on the local machine unless an administrator explicitly configures opt-in sync or initiates a manual export. Report security issues privately via [SECURITY.md](./SECURITY.md).
+
+---
+
+## Installation & Development
 
 ### Prerequisites
-- **Node.js** `20.x` or later (`node --version`)
-- **npm** (canonical lockfile: `package-lock.json`)
-- **Windows 10/11 (x64)** if building the Electron NSIS installer
+- **Node.js** `20.x` or later
+- **npm** (lockfile: `package-lock.json`)
+- **Windows 10/11 (x64)** for building the Electron NSIS installer
 
-### 1. Clone and Install Dependencies
+### 1. Clone and Install
 ```bash
 git clone https://github.com/AhammadAnsar/Biddalok.git
 cd Biddalok
 npm ci
 ```
 
-### 2. Configure Local Environment (Optional)
-For local browser/desktop development, zero external database configuration is required. If running the Express server with custom ports, LAN opt-in, or experimental PostgreSQL sync:
+### 2. Optional Environment File
+Local web and desktop operation requires no `.env` file. For custom server ports, LAN binding (`BIDDALOK_ENABLE_LAN=true`), or opt-in PostgreSQL sync:
 ```bash
 cp .env.example .env
-# Edit .env with your local settings — never commit .env
 ```
 
 ### 3. Run Locally
 ```bash
-# Local Web & Express Server (default loopback: http://127.0.0.1:3000)
+# Local Web & Express server (loopback default: http://127.0.0.1:3000)
 npm run dev
 
-# Electron Desktop Development Mode
+# Electron desktop development mode
 npm run electron:dev
 ```
-On first launch, Biddalok opens the **Onboarding Wizard** so the institution administrator can configure the school profile and create a strong administrator password (`>= 10` characters). No default or hardcoded admin password exists.
 
-### 4. Verify Code Quality, Tests & Production Build
+### 4. Quality Gates & Production Build
 ```bash
-# TypeScript static type check
-npm run typecheck
-
-# ESLint check (0 errors, 0 warnings)
-npm run lint
-
-# Automated Vitest suite (38 test files, 214 tests)
-npm test
-
-# Production web client + Express server bundle
-npm run build
+npm run typecheck   # TypeScript static check (0 errors)
+npm run lint        # ESLint check (0 errors, 0 warnings)
+npm test            # Vitest suite (43 test files, 298 tests)
+npm run build       # Production web bundle + dist/server.cjs
 ```
 
-### 5. Build Windows Desktop Installer & Checksums
+### 5. Build Windows NSIS Installer & Release Checksums
 ```bash
 npm run electron:build:win
 node scripts/generate-release-artifacts.cjs
 ```
-Installers, `CHECKSUMS.sha256`, `release-manifest.json`, `SBOM.json`, and `BUILD_PROVENANCE.json` are written to `release/`. See [docs/RELEASE_NOTES_v1.1.0.md](./docs/RELEASE_NOTES_v1.1.0.md) for signing status and SHA-256 verification instructions.
+Outputs are written to `release/` (`Setup .exe`, `CHECKSUMS.sha256`, `release-manifest.json`, `SBOM.json`, `BUILD_PROVENANCE.json`). Community Windows builds are currently **unsigned** (no Authenticode certificate configured); verify SHA-256 checksums before installation. See [docs/RELEASE_NOTES_v1.1.0.md](./docs/RELEASE_NOTES_v1.1.0.md).
 
 ---
 
-## Known Limitations (Transparent Disclosure)
+## Known Limitations
 
-- **Unsigned Community Windows Binaries:** Windows NSIS installers are currently unsigned (no Authenticode certificate configured); verify SHA-256 checksums before installation.
-- **Pending Open-Source License Selection:** No root `LICENSE` file is attached yet pending owner choice between `Apache-2.0` and `AGPL-3.0-or-later` (and resolution of `Kalpurush.woff2` / `SolaimanLipi.woff2` font notices).
-- **Incomplete Multi-Device Cloud Sync & Live SMS:** PostgreSQL sync (`/api/pg/*`) and live SMS gateways remain disabled/simulated by default until `v1.2`.
-- **Linux / macOS Desktop Packaging:** Currently built and verified on Windows x64 (`win32`); Linux/macOS desktop packaging is planned for `v1.3+`.
-
----
-
-## Documentation Map
-
-- **English Overview:** [README.md](./README.md)
-- **বাংলা পরিচিতি (Bengali Overview):** [README.bn.md](./README.bn.md)
-- **Technical Architecture & Module Reference:** [docs/TECHNICAL_DOCUMENTATION.md](./docs/TECHNICAL_DOCUMENTATION.md)
-- **Final OSS Readiness & Remediation Report:** [docs/FINAL_OSS_READINESS_REPORT.md](./docs/FINAL_OSS_READINESS_REPORT.md)
-- **License Compliance & Decision Report:** [docs/LICENSE_DECISION_REPORT.md](./docs/LICENSE_DECISION_REPORT.md)
-- **Release Notes & Verification (`v1.1.0`):** [docs/RELEASE_NOTES_v1.1.0.md](./docs/RELEASE_NOTES_v1.1.0.md)
-- **Institutional Pilot & Feedback Framework:** [docs/PILOT_FEEDBACK_FRAMEWORK.md](./docs/PILOT_FEEDBACK_FRAMEWORK.md)
-- **Initial Audit & Remediation Report:** [docs/AUDIT_AND_REMEDIATION_REPORT.md](./docs/AUDIT_AND_REMEDIATION_REPORT.md)
-- **Canonical Storage ADR:** [docs/architecture/adr-001-canonical-storage.md](./docs/architecture/adr-001-canonical-storage.md)
-- **Roadmap & Impact:** [ROADMAP.md](./ROADMAP.md) · [IMPACT.md](./IMPACT.md)
-- **Contributing Guide & Good First Issues:** [CONTRIBUTING.md](./CONTRIBUTING.md) · [docs/GOOD_FIRST_ISSUES.md](./docs/GOOD_FIRST_ISSUES.md)
-- **Governance & Maintainers:** [GOVERNANCE.md](./GOVERNANCE.md) · [MAINTAINERS.md](./MAINTAINERS.md)
-- **Security & Privacy Policies:** [SECURITY.md](./SECURITY.md) · [PRIVACY.md](./PRIVACY.md)
-- **Support & Changelog:** [SUPPORT.md](./SUPPORT.md) · [CHANGELOG.md](./CHANGELOG.md)
+- **Pending License Selection:** Root `LICENSE` file awaits owner decision between `Apache-2.0` and `AGPL-3.0-or-later`, alongside bundled font notice cleanup for `Kalpurush.woff2` and `SolaimanLipi.woff2`.
+- **Unsigned Windows Binaries:** Windows SmartScreen may warn on unsigned community installers; SHA-256 verification is documented in release notes.
+- **Desktop Packaging Scope:** Verified on Windows x64 (`win32`); Linux and macOS desktop installers are planned for `v1.3+`.
+- **Incomplete Sync & SMS:** Multi-device PostgreSQL pull sync and live SMS gateway adapters remain disabled/simulated until `v1.2`.
 
 ---
 
-## Security & Privacy Summary
+## Documentation Index
 
-Educational software handles sensitive data belonging to minors and guardians.
-- Never commit `.env` files, local databases (`*.sqlite`, `*.db`), backup archives, or real student/staff photos.
-- Report vulnerabilities privately following [SECURITY.md](./SECURITY.md).
-- Review data handling guarantees and remediation evidence in [PRIVACY.md](./PRIVACY.md) and [docs/FINAL_OSS_READINESS_REPORT.md](./docs/FINAL_OSS_READINESS_REPORT.md).
+| Document | Scope |
+| :--- | :--- |
+| [README.bn.md](./README.bn.md) | Bengali overview, workflows, and setup instructions |
+| [docs/TECHNICAL_DOCUMENTATION.md](./docs/TECHNICAL_DOCUMENTATION.md) | Detailed architecture, database schemas, and module internals |
+| [docs/WEBSITE_DEPLOYMENT_GUIDE.md](./docs/WEBSITE_DEPLOYMENT_GUIDE.md) | Dual-mode institutional website publishing (GitHub/Cloudflare Pages & Node.js) |
+| [docs/FINAL_OSS_READINESS_REPORT.md](./docs/FINAL_OSS_READINESS_REPORT.md) | Security remediation evidence, CI/CD & Dependabot PR review, verification gates |
+| [docs/LICENSE_DECISION_REPORT.md](./docs/LICENSE_DECISION_REPORT.md) | Full dependency/asset license audit and `Apache-2.0` vs. `AGPL-3.0-or-later` comparison |
+| [docs/RELEASE_NOTES_v1.1.0.md](./docs/RELEASE_NOTES_v1.1.0.md) | Verified installer checksums, signing status, upgrade notes, release steps |
+| [docs/PILOT_FEEDBACK_FRAMEWORK.md](./docs/PILOT_FEEDBACK_FRAMEWORK.md) | Privacy-preserving institutional pilot & outcome evaluation protocol |
+| [CONTRIBUTING.md](./CONTRIBUTING.md) · [docs/GOOD_FIRST_ISSUES.md](./docs/GOOD_FIRST_ISSUES.md) | Contribution workflow, coding conventions, and verified open issues |
+| [SECURITY.md](./SECURITY.md) · [PRIVACY.md](./PRIVACY.md) | Vulnerability reporting, security controls, and student data protection |
+| [GOVERNANCE.md](./GOVERNANCE.md) · [MAINTAINERS.md](./MAINTAINERS.md) | Project stewardship and maintainer responsibilities |
+| [ROADMAP.md](./ROADMAP.md) · [IMPACT.md](./IMPACT.md) · [CHANGELOG.md](./CHANGELOG.md) | Milestones, evidence-based impact assessment, and release history |
 
 ---
 
-## Credits & Maintainer
+## Maintainer
 
-Initiated and developed by **Ansar Ahammad** (**SoftDows**). See [MAINTAINERS.md](./MAINTAINERS.md) for maintainer details and [GOVERNANCE.md](./GOVERNANCE.md) for community stewardship.
+Initiated and maintained by **Ansar Ahammad** (**SoftDows**). See [MAINTAINERS.md](./MAINTAINERS.md) and [SUPPORT.md](./SUPPORT.md).

@@ -19,6 +19,7 @@ import {
   normalizeText 
 } from './academicRelations';
 import { calculateStudentExamSummary } from './examCalculations';
+import { isActiveStudent } from './studentStatus';
 
 export interface GroupOverviewStatRow {
   groupId?: string;
@@ -235,11 +236,22 @@ export function calculateExamOverviewStatistics(params: {
     return aOrder - bOrder;
   });
 
+  const examParticipantIds = new Set<string>();
+  const targetExamId = selectedExam?.id || selectedExamId;
+  (examResults || []).forEach(r => {
+    if (!targetExamId || r.examId === targetExamId) {
+      if (r.studentId) examParticipantIds.add(r.studentId);
+      if (r.studentDbId) examParticipantIds.add(r.studentDbId);
+    }
+  });
+
   for (const cls of sortedClasses) {
     const classStudents = (students || []).filter(st => {
       const matchCls = isClassMatch(st, cls.nameBn || cls.name, academicClasses);
       const matchSes = isSessionMatch(st, selectedSession);
-      return matchCls && matchSes && st.status !== 'Inactive';
+      const hasExamHistory =
+        examParticipantIds.has(st.id) || (st.studentId ? examParticipantIds.has(st.studentId) : false);
+      return matchCls && matchSes && (isActiveStudent(st) || hasExamHistory);
     });
 
     // Check if this class has groups (usually Class 9, 10 or whenever students have groups assigned)

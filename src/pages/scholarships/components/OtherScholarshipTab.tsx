@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Search, 
   Plus, 
@@ -13,6 +13,8 @@ import {
 import { useAppStore } from '../../../store/useAppStore';
 import { OtherScholarshipRecord, Student } from '../../../types';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
+import { DatabaseProvider } from '../../../db/DatabaseProvider';
+import { get as idbGet } from 'idb-keyval';
 import { toast } from 'react-hot-toast';
 
 export const OtherScholarshipTab: React.FC = () => {
@@ -23,9 +25,60 @@ export const OtherScholarshipTab: React.FC = () => {
     updateOtherScholarship, 
     deleteOtherScholarship, 
     language,
-    academicClasses 
+    academicClasses,
+    admissionYears,
+    academicSessions,
   } = useAppStore();
   const isBn = language === 'bn';
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const collected: OtherScholarshipRecord[] = [];
+        const fromDb = await DatabaseProvider.getSettings('otherScholarships').catch(() => null);
+        if (Array.isArray(fromDb)) collected.push(...fromDb);
+
+        try {
+          const rawIdb = await idbGet('biddalok-database-v1');
+          const parsed = typeof rawIdb === 'string' ? JSON.parse(rawIdb) : rawIdb;
+          if (Array.isArray(parsed?.state?.otherScholarships)) {
+            collected.push(...parsed.state.otherScholarships);
+          }
+        } catch {
+          // ignore
+        }
+
+        if (!active || collected.length === 0) return;
+
+        const current = useAppStore.getState().otherScholarships || [];
+        const byId = new Map<string, OtherScholarshipRecord>();
+        for (const r of [...collected, ...current]) {
+          if (r && typeof r === 'object' && r.id) byId.set(r.id, r);
+        }
+        const merged = Array.from(byId.values());
+        if (merged.length > current.length) {
+          useAppStore.setState({ otherScholarships: merged });
+          DatabaseProvider.saveSettings('otherScholarships', merged).catch(() => {});
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const defaultDbYear = useMemo(
+    () =>
+      (admissionYears || []).find((y) => y.isDefault)?.year ||
+      (academicSessions || []).find((s) => s.isDefault)?.name ||
+      admissionYears?.[0]?.year ||
+      academicSessions?.[0]?.name ||
+      '',
+    [admissionYears, academicSessions]
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [filterProvider, setFilterProvider] = useState<string>('all');
@@ -40,7 +93,7 @@ export const OtherScholarshipTab: React.FC = () => {
     provider: 'Institution',
     amount: 500,
     frequency: 'Monthly',
-    year: '2026',
+    year: defaultDbYear,
     status: 'Active',
   });
   const [selectedStudentId, setSelectedStudentId] = useState('');
@@ -70,7 +123,7 @@ export const OtherScholarshipTab: React.FC = () => {
       provider: 'Institution',
       amount: 500,
       frequency: 'Monthly',
-      year: '2026',
+      year: defaultDbYear,
       status: 'Active',
     });
     setIsModalOpen(true);
@@ -107,7 +160,7 @@ export const OtherScholarshipTab: React.FC = () => {
       provider: formData.provider || 'Institution',
       amount: Number(formData.amount) || 0,
       frequency: formData.frequency || 'Monthly',
-      year: formData.year || '2026',
+      year: formData.year || defaultDbYear,
       status: formData.status || 'Active',
       notes: formData.notes || '',
       createdAt: editingRecord?.createdAt || new Date().toISOString(),

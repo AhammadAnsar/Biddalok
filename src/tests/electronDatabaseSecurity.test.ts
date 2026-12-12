@@ -224,16 +224,93 @@ describe('Electron SQLite & IPC Security Integration (electron/database.cjs)', (
     expect(studentsRes.data).toHaveLength(1);
     expect(studentsRes.data[0].name).toBe('Preserved Student');
 
-    // Verify schema upgraded to v6 and studentId column was added cleanly
+    // Verify schema upgraded to v7, studentId column added, and documents table exists cleanly
     const checkDb = new Database(dbPath, { readonly: true });
     const latestVer = checkDb.prepare('SELECT MAX(version) as v FROM schema_version').get() as { v: number };
     const cols = checkDb.prepare('PRAGMA table_info(students)').all() as Array<{ name: string }>;
     const hspTable = checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='hsp_stipend_applications'").get();
+    const docsTable = checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='documents'").get();
     checkDb.close();
 
-    expect(latestVer.v).toBe(6);
+    expect(latestVer.v).toBe(7);
     expect(cols.some((c) => c.name === 'studentId')).toBe(true);
     expect(hspTable).toBeTruthy();
+    expect(docsTable).toBeTruthy();
+
+    // Verify db:store-document & db:read-document succeed on upgraded DB (no 'no such table: documents')
+    const storeDocument = upgradeHandlers.get('db:store-document')!;
+    const readDocument = upgradeHandlers.get('db:read-document')!;
+    const samplePdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]); // %PDF-1.4
+    const storedRes = storeDocument(
+      validEvent,
+      loginRes.token,
+      {
+        id: 'doc_hsp_parent_nid_cert_001',
+        ownerType: 'hsp_stipend_application',
+        ownerId: 'hsp_app_001',
+        mimeType: 'application/pdf',
+        byteSize: samplePdfBytes.byteLength,
+        source: 'hsp_stipend_evidence',
+      },
+      samplePdfBytes
+    );
+    expect(storedRes.success).toBe(true);
+    expect(storedRes.sha256).toBeTruthy();
+
+    const readRes = readDocument(validEvent, loginRes.token, 'doc_hsp_parent_nid_cert_001');
+    expect(readRes.success).toBe(true);
+    expect(readRes.mimeType).toBe('application/pdf');
+    expect(readRes.sha256).toBe(storedRes.sha256);
+
+    // Simulate password reset -> full shutdown (closeDatabase) -> fresh reboot (re-initDatabase)
+    const resetPassword = upgradeHandlers.get('auth:reset-password')!;
+    const resetRes = resetPassword(validEvent, {
+      username: 'headmaster',
+      eiin: '',
+      mobile: '',
+      newPassword: 'Reboot-Safe-Password-2026!',
+    });
+    expect(resetRes.success).toBe(true);
+    expect(resetRes.username).toBe('headmaster');
+
+    // Close DB cleanly as Electron does on PC shutdown/reboot
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { closeDatabase } = require(dbModulePath);
+    closeDatabase();
+
+    // Re-open DB fresh after simulated computer restart
+    const rebootHandlers = new Map<string, (...args: any[]) => any>();
+    const rebootElectronStub = {
+      ipcMain: {
+        handle: (channel: string, handler: (...args: any[]) => any) => {
+          rebootHandlers.set(channel, handler);
+        },
+      },
+      dialog: {},
+      shell: {},
+      app: { getPath: () => upgradeTempDir },
+    };
+    delete require.cache[dbModulePath];
+    (Module as any)._load = function (request: string, parent: any, isMain: boolean) {
+      if (request === 'electron') return rebootElectronStub;
+      return originalLoad.apply(this, [request, parent, isMain]);
+    };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { initDatabase: reinitDb, closeDatabase: closeRebootDb } = require(dbModulePath);
+    reinitDb({});
+
+    const rebootLogin = rebootHandlers.get('auth:login')!;
+    // Username login works immediately after reboot
+    const afterRebootUserLogin = rebootLogin(validEvent, 'headmaster', 'Reboot-Safe-Password-2026!', '108452');
+    expect(afterRebootUserLogin.success).toBe(true);
+    // Institution EIIN alias login also works immediately after reboot even if system_settings.institution wasn't synced yet
+    const afterRebootEiinLogin = rebootLogin(validEvent, '108452', 'Reboot-Safe-Password-2026!', '108452');
+    expect(afterRebootEiinLogin.success).toBe(true);
+    // Old password remains rejected after reboot
+    const afterRebootOldPass = rebootLogin(validEvent, 'headmaster', 'Legacy-School-Pass-2025', '108452');
+    expect(afterRebootOldPass.success).toBe(false);
+
+    closeRebootDb();
 
     try {
       fs.rmSync(upgradeTempDir, { recursive: true, force: true });

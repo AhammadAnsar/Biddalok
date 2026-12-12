@@ -3,6 +3,9 @@ import {
   HspMfsProviderValue,
   HspTemplateVersion,
 } from './hspFormDefinition';
+import { ParentNidStatus, ParentNidUnavailableReason } from '../../../types';
+
+export type HspEntryMode = 'regular' | 'special';
 
 export type HspAccountOwnerType = 'father' | 'mother' | 'student';
 
@@ -42,6 +45,10 @@ export interface HspPersonBlock {
   nameBn: string;
   nameEn: string;
   nid: string; // Preserves leading zeros; 10 or 17 digits
+  nidStatus?: ParentNidStatus; // 'available' (default) | 'unavailable' (triggers HSP Special Entry)
+  nidUnavailableReason?: ParentNidUnavailableReason | '';
+  birthRegistrationNo?: string; // Optional 17-digit online birth registration when living/other parent lacks NID
+  deathRegistrationNo?: string; // Optional online death registration number when parent is deceased
   dob: string; // YYYY-MM-DD
   mobile?: string; // Preserves leading zeros
   occupation?: string;
@@ -172,9 +179,13 @@ export interface HspCommitteeReview {
   presidentStaffId?: string;
   presidentNameBn: string;
   memberSourceType?: 'managing_committee' | 'sub_committee' | 'staff' | 'manual';
+  memberCommitteeId?: string;
   memberRefId?: string;
+  memberRoleLabelBn?: string;
   memberNameBn: string;
+  memberSecretaryAssignmentId?: string;
   memberSecretaryStaffId?: string;
+  memberSecretaryDesignationBn?: string;
   memberSecretaryNameBn: string;
   decidedAt?: string;
   decidedByUserId?: string;
@@ -239,6 +250,7 @@ export interface HspInstitutionInfoBlock {
  */
 export interface HspFinalizedSnapshot {
   templateVersion: HspTemplateVersion;
+  entryMode?: HspEntryMode;
   capturedAt: string;
   capturedByUserId?: string;
   capturedByName?: string;
@@ -272,6 +284,8 @@ export interface HspStipendApplication {
   admissionSession: string; // Part of unique key: [institutionId+studentId+admissionSession]
   currentSessionId?: string;
   templateVersion: HspTemplateVersion;
+  /** 'special' whenever father or mother NID is unavailable (PMEAT Special Entry workflow) */
+  entryMode?: HspEntryMode;
 
   // Structured form data (editable while draft; snapshot frozen upon finalize)
   studentInfo: HspStudentInfoBlock;

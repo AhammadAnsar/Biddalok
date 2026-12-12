@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { isClassMatch } from '../../utils/academicRelations';
+import { isActiveStudent } from '../../utils/studentStatus';
 import { downloadExamReportPDF } from '../../utils/pdfGenerator';
 
 interface SeatAllocation {
@@ -69,10 +70,10 @@ export const SeatPlanning: React.FC<SeatPlanningProps> = ({
 
   const selectedExam = (examTerms || []).find(t => t.id === selectedExamId);
 
-  // Generate seat allocation supporting 1, 2, or 3 seats per bench
+  // Generate seat allocation supporting 1, 2, or 3 seats per bench (active students only)
   const seatPlan: SeatAllocation[] = useMemo(() => {
-    const class1Students = (students || []).filter(s => isClassMatch(s, selectedClass1, academicClasses || []));
-    const class2Students = (students || []).filter(s => isClassMatch(s, selectedClass2, academicClasses || []));
+    const class1Students = (students || []).filter(s => isActiveStudent(s) && isClassMatch(s, selectedClass1, academicClasses || []));
+    const class2Students = (students || []).filter(s => isActiveStudent(s) && isClassMatch(s, selectedClass2, academicClasses || []));
 
     const allocations: SeatAllocation[] = [];
     let c1Index = 0;

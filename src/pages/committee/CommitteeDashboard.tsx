@@ -95,43 +95,20 @@ export const CommitteeDashboard: React.FC<CommitteeDashboardProps> = ({
   }, [allMeetings]);
 
   return (
-    <div id="committee-command-dashboard" className="space-y-6 font-['Noto_Serif_Bengali']">
-      
-      {/* 1. Header & Navigation Controls */}
-      <div className="bg-white p-6 rounded-3xl border border-slate-200/90 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold text-slate-400">কমিটি ব্যবস্থাপনা</span>
-            <span className="text-xs text-slate-300">›</span>
-            <span className="text-xs font-bold text-emerald-800">কমান্ড ড্যাশবোর্ড</span>
-          </div>
-          <h2 className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
-            বিদ্যালয় কমিটি গভর্ন্যান্স কমান্ড সেন্টার
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            শিক্ষা মন্ত্রণালয় ও মাউশি নির্দেশিত কার্যকরী পরিষদ ও উপ-কমিটি মনিটরিং হাব ({academicYear} সেশন)
-          </p>
+    <div id="committee-command-dashboard" className="space-y-5 font-['Noto_Serif_Bengali']">
+      {/* Compact Contextual Actions Bar (Module title & Policy Guide live in CommitteeModule header) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-xs font-semibold text-slate-600">
+          কার্যকরী পরিষদ ও উপ-কমিটি মনিটরিং সারসংক্ষেপ ({academicYear} সেশন)
         </div>
-
-        <div className="flex items-center gap-2.5 flex-wrap">
-          {onOpenPolicyGuide && (
-            <button
-              type="button"
-              onClick={() => onOpenPolicyGuide('overview')}
-              className="px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm group"
-            >
-              <BookOpen className="w-4 h-4 text-emerald-600" />
-              <span>পরিচালনা বিধিমালা</span>
-            </button>
-          )}
-
+        <div className="flex items-center gap-2 flex-wrap">
           {onPrintChart && (
             <button
               type="button"
               onClick={onPrintChart}
-              className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs"
+              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <Printer className="w-4 h-4 text-slate-600" />
+              <Printer className="w-3.5 h-3.5 text-slate-600" />
               <span>পরিদর্শন চার্ট প্রিন্ট</span>
             </button>
           )}
@@ -139,9 +116,9 @@ export const CommitteeDashboard: React.FC<CommitteeDashboardProps> = ({
           <button
             type="button"
             onClick={onOpenQuickMeeting}
-            className="px-4 py-2 text-xs font-black text-white bg-emerald-800 hover:bg-emerald-900 rounded-xl transition-all shadow-md shadow-emerald-900/20 cursor-pointer flex items-center gap-1.5"
+            className="px-3.5 py-1.5 text-xs font-bold text-white bg-emerald-800 hover:bg-emerald-900 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5" />
             <span>নতুন সভা আহ্বান</span>
           </button>
         </div>

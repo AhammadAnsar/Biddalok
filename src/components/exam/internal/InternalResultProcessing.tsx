@@ -18,6 +18,7 @@ import {
   Minimize2
 } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
+import { isActiveStudent } from '../../../utils/studentStatus';
 import { 
   Student, 
   SubjectItem, 
@@ -194,22 +195,31 @@ export const InternalResultProcessing: React.FC<InternalResultProcessingProps> =
     return availableSubjects.find(s => s.id === selectedSubjectId || ((s.code || (s as any).subjectCode) === selectedSubjectId)) || availableSubjects[0];
   }, [availableSubjects, selectedSubjectId]);
 
-  // Cohort students filtered for this class, group, section & session
+  // Cohort students filtered for this class, group, section & session (active or historically recorded for this exam)
   const cohortStudents = useMemo<Student[]>(() => {
+    const resultStudentIds = new Set<string>();
+    (examResults || []).forEach(r => {
+      if (r.examId === selectedExamId) {
+        if (r.studentId) resultStudentIds.add(r.studentId);
+        if (r.studentDbId) resultStudentIds.add(r.studentDbId);
+      }
+    });
     return (students || [])
       .filter(st => {
         const matchCls = isClassMatch(st, selectedClass, academicClasses);
         const matchSec = selectedSection === 'all' || isSectionMatch(st, selectedSection, academicSections);
         const matchGrp = selectedGroup === 'all' || isGroupMatch(st, selectedGroup, academicGroups);
         const matchSes = isSessionMatch(st, selectedSession);
-        return matchCls && matchSec && matchGrp && matchSes && st.status !== 'Inactive';
+        const hasExamHistory =
+          resultStudentIds.has(st.id) || (st.studentId ? resultStudentIds.has(st.studentId) : false);
+        return matchCls && matchSec && matchGrp && matchSes && (isActiveStudent(st) || hasExamHistory);
       })
       .sort((a, b) => {
         const rollA = parseInt(a.roll || '999999') || 999999;
         const rollB = parseInt(b.roll || '999999') || 999999;
         return rollA - rollB;
       });
-  }, [students, selectedClass, selectedSection, selectedGroup, selectedSession, academicClasses, academicSections, academicGroups]);
+  }, [students, examResults, selectedExamId, selectedClass, selectedSection, selectedGroup, selectedSession, academicClasses, academicSections, academicGroups]);
 
   // Students specifically eligible for mark entry of this active subject (Religion & Group matched)
   const markEntryStudents = useMemo<Student[]>(() => {

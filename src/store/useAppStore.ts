@@ -90,8 +90,9 @@ import { create } from 'zustand';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { assertPermission } from '../security/guard';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem } from '../types';
+import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem, WebsiteConfig, PublicWebsiteBundle, WebsitePublicationSnapshot } from '../types';
 import { DEFAULT_AUTHORITY_LOGO_SLOTS, mergeAuthorityLogoSlots } from '../constants/authorityLogos';
+import { createDefaultWebsiteConfig } from '../services/websitePublicProjector';
 import { DEFAULT_DESIGNATION_PERMISSIONS, inferRoleFromDesignation } from '../data/accessControlDefaults';
 import { defaultDivisions, defaultDistricts, defaultUpazilas, defaultUnions, LocationItem } from '../constants/bdLocations';
 import {
@@ -108,8 +109,24 @@ import {
  defaultMasterInstitutions,
  defaultMasterPublicExams,
  defaultMasterCommitteeTypes,
- defaultMasterBankPayments
+ defaultMasterBankPayments,
+ defaultMasterParas,
+ defaultMasterHouseNames
 } from '../constants/masterLookups';
+import {
+ addFacilityToStudent,
+ buildStudentFacilitiesPatch,
+ ensureSystemMasterFacilities,
+ findOtherScholarshipFacilityItem,
+ findRevenueScholarshipFacilityItem,
+ findStipendFacilityItem,
+ getStudentFacilityIds,
+ isOtherScholarshipFacilityItem,
+ isRevenueScholarshipFacilityItem,
+ isStipendFacilityItem,
+ removeFacilityFromStudent,
+} from '../utils/specialFacilityUtils';
+import { applyReciprocalSiblings, removeReciprocalSiblingsOnDelete } from '../utils/enrollmentHelpers';
 import { initialSampleStudents } from '../data/sampleStudents';
 import { initialSampleStaff, initialClassTeacherAssignments, initialSubjectTeacherAssignments, initialSamplePayroll } from '../data/sampleStaff';
 import { INITIAL_FINANCE_TRANSACTIONS } from '../data/defaultFinanceData';
@@ -199,7 +216,9 @@ export type MasterLookupCategory =
  | 'facility'
  | 'publicExamType'
  | 'committeeType'
- | 'bankPayment';
+ | 'bankPayment'
+ | 'para'
+ | 'houseName';
 
 export interface JunkScanReport {
  duplicateLookupsCount: number;
@@ -281,6 +300,8 @@ export interface AppState {
  masterPublicExams: MasterLookupItem[];
  masterCommitteeTypes: MasterLookupItem[];
  masterBankPayments: MasterLookupItem[];
+ masterParas: MasterLookupItem[];
+ masterHouseNames: MasterLookupItem[];
   rooms: Room[];
   addRoom: (room: Room) => void;
   updateRoom: (id: string, room: Partial<Room>) => void;
@@ -310,6 +331,11 @@ export interface AppState {
   upsertAuthorityLogo: (item: AuthorityLogoItem) => void;
   updateAuthorityLogoImage: (idOrCode: string, logoDataUrl: string) => void;
   deleteAuthorityLogo: (id: string) => void;
+  websiteConfig: WebsiteConfig;
+  updateWebsiteConfig: (updater: Partial<WebsiteConfig> | ((prev: WebsiteConfig) => WebsiteConfig)) => void;
+  publishWebsiteSnapshot: (bundle: PublicWebsiteBundle, publishedByName: string) => WebsitePublicationSnapshot;
+  unpublishWebsite: () => void;
+  rollbackWebsiteSnapshot: (snapshotId: string) => boolean;
  addScholarship: (record: import('../types').ScholarshipRecord) => void;
  updateScholarship: (id: string, record: Partial<import('../types').ScholarshipRecord>) => void;
  deleteScholarship: (id: string) => void;
@@ -1599,6 +1625,8 @@ export const useAppStore = create<AppState>()(
  masterPublicExams: defaultMasterPublicExams,
  masterCommitteeTypes: defaultMasterCommitteeTypes,
  masterBankPayments: defaultMasterBankPayments,
+ masterParas: defaultMasterParas,
+ masterHouseNames: defaultMasterHouseNames,
 
  addMasterLookupItem: (category, item) => {
  const prefixMap: Record<MasterLookupCategory, string> = {
@@ -1616,6 +1644,8 @@ export const useAppStore = create<AppState>()(
  publicExamType: 'pexam_',
  committeeType: 'comm_type_',
  bankPayment: 'bank_',
+ para: 'para_',
+ houseName: 'house_',
  };
  const prefix = prefixMap[category] || 'mst_';
  const cleanSlug = item.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'item';
@@ -1646,21 +1676,27 @@ export const useAppStore = create<AppState>()(
  publicExamType: 'masterPublicExams',
  committeeType: 'masterCommitteeTypes',
  bankPayment: 'masterBankPayments',
+ para: 'masterParas',
+ houseName: 'masterHouseNames',
  };
 
  const stateKey = keyMap[category];
  set((state) => {
  const list = (state[stateKey] as MasterLookupItem[]) || [];
- // If already exists by id, update it or do not duplicate
- const existingIdx = list.findIndex(i => i.id === newItem.id);
+ const existingIdx = list.findIndex(i =>
+ i.id === newItem.id ||
+ i.name.trim().toLowerCase() === newItem.name.toLowerCase() ||
+ (i.nameBn && i.nameBn.trim().toLowerCase() === newItem.nameBn.toLowerCase())
+ );
+ let nextList: MasterLookupItem[];
  if (existingIdx >= 0) {
- const updated = [...list];
- updated[existingIdx] = { ...updated[existingIdx], ...newItem };
- return { [stateKey]: updated } as any;
+ nextList = [...list];
+ nextList[existingIdx] = { ...nextList[existingIdx], ...newItem, id: nextList[existingIdx].id };
+ } else {
+ nextList = [...list, newItem];
  }
- return {
- [stateKey]: [...list, newItem]
- } as any;
+ DatabaseProvider.saveSettings(String(stateKey), nextList).catch(() => {});
+ return { [stateKey]: nextList } as any;
  });
 
  return newItem;
@@ -1682,6 +1718,8 @@ export const useAppStore = create<AppState>()(
  publicExamType: 'masterPublicExams',
  committeeType: 'masterCommitteeTypes',
  bankPayment: 'masterBankPayments',
+ para: 'masterParas',
+ houseName: 'masterHouseNames',
  };
  const stateKey = keyMap[category];
 
@@ -1762,16 +1800,40 @@ export const useAppStore = create<AppState>()(
  });
  } else if (category === 'facility') {
  updatedStudents = updatedStudents.map(s => {
- if (s.specialFacilityId === id) {
+ const facIds = getStudentFacilityIds(s, updatedList);
+ if (s.specialFacilityId === id || facIds.includes(id)) {
  studentsChanged = true;
- return { ...s, specialFacility: newName };
+ return {
+ ...s,
+ ...buildStudentFacilitiesPatch(facIds.length > 0 ? facIds : [id], updatedList, true),
+ };
  }
+ return s;
+ });
+ } else if (category === 'para') {
+ updatedStudents = updatedStudents.map(s => {
+ let m = false;
+ const n = { ...s };
+ if (s.paraId === id) { n.para = newNameBn || newName; m = true; }
+ if (s.presentParaId === id) { n.presentPara = newNameBn || newName; m = true; }
+ if (m) { studentsChanged = true; return n; }
+ return s;
+ });
+ } else if (category === 'houseName') {
+ updatedStudents = updatedStudents.map(s => {
+ let m = false;
+ const n = { ...s };
+ if (s.houseNameId === id) { n.houseNo = newNameBn || newName; m = true; }
+ if (s.presentHouseNameId === id) { n.presentHouseNo = newNameBn || newName; m = true; }
+ if (m) { studentsChanged = true; return n; }
  return s;
  });
  }
 
+ DatabaseProvider.saveSettings(String(stateKey), updatedList).catch(() => {});
  if (studentsChanged) {
  safePersist('students', 'sync', syncStudentsToDexie(updatedStudents));
+ DatabaseProvider.bulkInsertOrReplace('students', updatedStudents).catch(() => {});
  }
 
  return {
@@ -1797,13 +1859,17 @@ export const useAppStore = create<AppState>()(
  publicExamType: 'masterPublicExams',
  committeeType: 'masterCommitteeTypes',
  bankPayment: 'masterBankPayments',
+ para: 'masterParas',
+ houseName: 'masterHouseNames',
  };
  const stateKey = keyMap[category];
 
  set((state) => {
  const currentList = (state[stateKey] as MasterLookupItem[]) || [];
+ const nextList = currentList.filter(item => item.id !== id);
+ DatabaseProvider.saveSettings(String(stateKey), nextList).catch(() => {});
  return {
- [stateKey]: currentList.filter(item => item.id !== id)
+ [stateKey]: nextList
  } as any;
  });
  },
@@ -1824,6 +1890,8 @@ export const useAppStore = create<AppState>()(
  publicExamType: 'masterPublicExams',
  committeeType: 'masterCommitteeTypes',
  bankPayment: 'masterBankPayments',
+ para: 'masterParas',
+ houseName: 'masterHouseNames',
  };
  const stateKey = keyMap[category];
 
@@ -1831,8 +1899,10 @@ export const useAppStore = create<AppState>()(
  const currentList = (state[stateKey] as MasterLookupItem[]) || [];
  const currentIds = new Set(currentList.map(i => i.id));
  const toAdd = items.filter(i => i.id && !currentIds.has(i.id));
+ const nextList = [...currentList, ...toAdd];
+ DatabaseProvider.saveSettings(String(stateKey), nextList).catch(() => {});
  return {
- [stateKey]: [...currentList, ...toAdd]
+ [stateKey]: nextList
  } as any;
  });
  },
@@ -1853,10 +1923,13 @@ export const useAppStore = create<AppState>()(
  publicExamType: { key: 'masterPublicExams', defaults: defaultMasterPublicExams },
  committeeType: { key: 'masterCommitteeTypes', defaults: defaultMasterCommitteeTypes },
  bankPayment: { key: 'masterBankPayments', defaults: defaultMasterBankPayments },
+ para: { key: 'masterParas', defaults: defaultMasterParas },
+ houseName: { key: 'masterHouseNames', defaults: defaultMasterHouseNames },
  };
 
  const target = defaultsMap[category];
  if (target) {
+ DatabaseProvider.saveSettings(String(target.key), target.defaults).catch(() => {});
  set({ [target.key]: target.defaults } as any);
  }
  },
@@ -1886,6 +1959,8 @@ export const useAppStore = create<AppState>()(
  { key: 'publicExamType', nameBn: 'পাবলিক পরীক্ষার তথ্য', nameEn: 'Public Exam Info', list: state.masterPublicExams || [] },
  { key: 'committeeType', nameBn: 'কমিটির ধরণ', nameEn: 'Committee Types', list: state.masterCommitteeTypes || [] },
  { key: 'bankPayment', nameBn: 'ব্যাংক ও পেমেন্ট', nameEn: 'Bank & Payment', list: state.masterBankPayments || [] },
+ { key: 'para', nameBn: 'পাড়া / মহল্লা', nameEn: 'Para / Mahalla', list: state.masterParas || [] },
+ { key: 'houseName', nameBn: 'বাড়ীর নাম', nameEn: 'House Name', list: state.masterHouseNames || [] },
  ];
 
  categories.forEach(cat => {
@@ -2058,6 +2133,8 @@ export const useAppStore = create<AppState>()(
  const newPublicExams = cleanLookupList(state.masterPublicExams || defaultMasterPublicExams);
  const newCommitteeTypes = cleanLookupList(state.masterCommitteeTypes || defaultMasterCommitteeTypes);
  const newBankPayments = cleanLookupList(state.masterBankPayments || defaultMasterBankPayments);
+ const newParas = cleanLookupList(state.masterParas || defaultMasterParas);
+ const newHouseNames = cleanLookupList(state.masterHouseNames || defaultMasterHouseNames);
 
   // 2. Deduplicate Locations & Reconcile National Defaults
   const defaults = [...defaultDivisions, ...defaultDistricts, ...defaultUpazilas, ...defaultUnions];
@@ -2139,6 +2216,9 @@ export const useAppStore = create<AppState>()(
  institutions: newInstitutions,
  boards: newBoards,
  facilities: newFacilities,
+ paras: newParas,
+ houseNames: newHouseNames,
+ locations: newLocations,
  });
  studentReferencesRepaired++;
  return linked;
@@ -2172,6 +2252,8 @@ export const useAppStore = create<AppState>()(
  masterPublicExams: newPublicExams,
  masterCommitteeTypes: newCommitteeTypes,
  masterBankPayments: newBankPayments,
+ masterParas: newParas,
+ masterHouseNames: newHouseNames,
  learnedLocations: newLocations,
  savedProfessions: newSavedProfessions,
  savedInstitutions: newSavedInstitutions,
@@ -2199,6 +2281,52 @@ export const useAppStore = create<AppState>()(
  students: [],
  addStudent: (student) => {
  set((state) => {
+ const mergeMasterEntries = (
+ existing: MasterLookupItem[],
+ values: Array<string | undefined>,
+ prefix: string
+ ): { list: MasterLookupItem[]; changed: boolean } => {
+ let list = existing;
+ let changed = false;
+ for (const raw of values) {
+ const trimmed = (raw || '').trim();
+ if (!trimmed) continue;
+ const lower = trimmed.toLowerCase();
+ const already = list.some(
+ i => i.name.trim().toLowerCase() === lower || (i.nameBn && i.nameBn.trim().toLowerCase() === lower)
+ );
+ if (!already) {
+ if (!changed) list = [...list];
+ const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || Date.now().toString(36);
+ list.push({
+ id: `${prefix}${slug}_${Math.random().toString(36).slice(2, 6)}`,
+ name: trimmed,
+ nameBn: trimmed,
+ isSystem: false,
+ });
+ changed = true;
+ }
+ }
+ return { list, changed };
+ };
+
+ const paraSync = mergeMasterEntries(
+ state.masterParas || defaultMasterParas,
+ [student.para, student.presentPara],
+ 'para_'
+ );
+ const houseSync = mergeMasterEntries(
+ state.masterHouseNames || defaultMasterHouseNames,
+ [student.houseNo, student.presentHouseNo],
+ 'house_'
+ );
+ if (paraSync.changed) {
+ DatabaseProvider.saveSettings('masterParas', paraSync.list).catch(() => {});
+ }
+ if (houseSync.changed) {
+ DatabaseProvider.saveSettings('masterHouseNames', houseSync.list).catch(() => {});
+ }
+
  const linked = linkStudentIds(student, {
  classes: state.academicClasses,
  sections: state.academicSections,
@@ -2215,16 +2343,81 @@ export const useAppStore = create<AppState>()(
  institutions: state.masterInstitutions,
  boards: state.masterBoards,
  facilities: state.masterFacilities,
+ paras: paraSync.list,
+ houseNames: houseSync.list,
+ locations: state.learnedLocations,
  });
  safePersist('students', 'sync', syncStudentToDexie(linked));
  DatabaseProvider.insertOrReplace('students', linked).catch(e => console.warn('Desktop student sync error:', e));
- return { students: [linked, ...(state.students || [])] };
+
+ const isBnLang = state.language !== 'en';
+ const reciprocal = applyReciprocalSiblings(
+ [linked, ...(state.students || [])],
+ linked,
+ undefined,
+ isBnLang
+ );
+ reciprocal.touchedSiblings.forEach((sib) => {
+ safePersist('students', 'sync', syncStudentToDexie(sib));
+ DatabaseProvider.insertOrReplace('students', sib).catch(e => console.warn('Desktop reciprocal sibling sync error:', e));
+ });
+
+ return {
+ students: reciprocal.students,
+ ...(paraSync.changed ? { masterParas: paraSync.list } : {}),
+ ...(houseSync.changed ? { masterHouseNames: houseSync.list } : {}),
+ };
  });
  },
  updateStudent: (id, data) => {
  set((state) => {
+ let nextParas = state.masterParas || defaultMasterParas;
+ let parasChanged = false;
+ let nextHouseNames = state.masterHouseNames || defaultMasterHouseNames;
+ let housesChanged = false;
+
+ const ensureMaster = (
+ list: MasterLookupItem[],
+ val: string | undefined,
+ prefix: string
+ ): { list: MasterLookupItem[]; changed: boolean } => {
+ const trimmed = (val || '').trim();
+ if (!trimmed) return { list, changed: false };
+ const lower = trimmed.toLowerCase();
+ if (list.some(i => i.name.trim().toLowerCase() === lower || (i.nameBn && i.nameBn.trim().toLowerCase() === lower))) {
+ return { list, changed: false };
+ }
+ const slug = trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || Date.now().toString(36);
+ return {
+ list: [
+ ...list,
+ {
+ id: `${prefix}${slug}_${Math.random().toString(36).slice(2, 6)}`,
+ name: trimmed,
+ nameBn: trimmed,
+ isSystem: false,
+ },
+ ],
+ changed: true,
+ };
+ };
+
+ for (const pVal of [data.para, data.presentPara]) {
+ const r = ensureMaster(nextParas, pVal, 'para_');
+ if (r.changed) { nextParas = r.list; parasChanged = true; }
+ }
+ for (const hVal of [data.houseNo, data.presentHouseNo]) {
+ const r = ensureMaster(nextHouseNames, hVal, 'house_');
+ if (r.changed) { nextHouseNames = r.list; housesChanged = true; }
+ }
+ if (parasChanged) DatabaseProvider.saveSettings('masterParas', nextParas).catch(() => {});
+ if (housesChanged) DatabaseProvider.saveSettings('masterHouseNames', nextHouseNames).catch(() => {});
+
+ let previousTarget: Student | undefined;
+ let updatedTarget: Student | undefined;
  const updatedStudents = (state.students || []).map((s) => {
  if (s.id === id) {
+ previousTarget = s;
  const merged = { ...s, ...data };
  const linked = linkStudentIds(merged, {
  classes: state.academicClasses,
@@ -2242,14 +2435,34 @@ export const useAppStore = create<AppState>()(
  institutions: state.masterInstitutions,
  boards: state.masterBoards,
  facilities: state.masterFacilities,
+ paras: nextParas,
+ houseNames: nextHouseNames,
+ locations: state.learnedLocations,
  });
+ updatedTarget = linked;
  safePersist('students', 'sync', syncStudentToDexie(linked));
  DatabaseProvider.insertOrReplace('students', linked).catch(e => console.warn('Desktop student sync error:', e));
  return linked;
  }
  return s;
  });
- return { students: updatedStudents };
+
+ let finalStudents = updatedStudents;
+ if (updatedTarget) {
+ const isBnLang = state.language !== 'en';
+ const reciprocal = applyReciprocalSiblings(updatedStudents, updatedTarget, previousTarget, isBnLang);
+ finalStudents = reciprocal.students;
+ reciprocal.touchedSiblings.forEach((sib) => {
+ safePersist('students', 'sync', syncStudentToDexie(sib));
+ DatabaseProvider.insertOrReplace('students', sib).catch(e => console.warn('Desktop reciprocal sibling sync error:', e));
+ });
+ }
+
+ return {
+ students: finalStudents,
+ ...(parasChanged ? { masterParas: nextParas } : {}),
+ ...(housesChanged ? { masterHouseNames: nextHouseNames } : {}),
+ };
  });
  },
  deleteStudent: (id) => {
@@ -2262,8 +2475,16 @@ export const useAppStore = create<AppState>()(
  const nextFollowupAssignments = (state.followupAssignments || []).filter((a) => a.studentId !== id);
  const nextFollowupVisits = (state.followupVisits || []).filter((v) => v.studentId !== id);
  DatabaseProvider.saveSettings('scholarships', nextScholarships).catch(() => {});
+
+ const isBnLang = state.language !== 'en';
+ const cleaned = removeReciprocalSiblingsOnDelete(state.students || [], id, isBnLang);
+ cleaned.touchedSiblings.forEach((sib) => {
+ safePersist('students', 'sync', syncStudentToDexie(sib));
+ DatabaseProvider.insertOrReplace('students', sib).catch(e => console.warn('Desktop reciprocal sibling cleanup error:', e));
+ });
+
  return {
- students: (state.students || []).filter((s) => s.id !== id),
+ students: cleaned.students,
  scholarships: nextScholarships,
  examResults: nextExamResults,
  followupAssignments: nextFollowupAssignments,
@@ -2289,6 +2510,9 @@ export const useAppStore = create<AppState>()(
  institutions: state.masterInstitutions,
  boards: state.masterBoards,
  facilities: state.masterFacilities,
+ paras: state.masterParas,
+ houseNames: state.masterHouseNames,
+ locations: state.learnedLocations,
  }));
  safePersist('students', 'sync', syncStudentsToDexie(linked));
  DatabaseProvider.bulkInsertOrReplace('students', linked).catch(e => console.warn('Desktop bulk student sync error:', e));
@@ -2318,6 +2542,9 @@ export const useAppStore = create<AppState>()(
  institutions: state.masterInstitutions,
  boards: state.masterBoards,
  facilities: state.masterFacilities,
+ paras: state.masterParas,
+ houseNames: state.masterHouseNames,
+ locations: state.learnedLocations,
  });
  }
  return s;
@@ -2373,6 +2600,96 @@ export const useAppStore = create<AppState>()(
         DatabaseProvider.saveSettings('authorityLogos', next).catch(e => console.warn('Desktop authorityLogos delete sync error:', e));
         return { authorityLogos: next };
       }),
+      websiteConfig: createDefaultWebsiteConfig(),
+      updateWebsiteConfig: (updater) => set((state) => {
+        const current = state.websiteConfig || createDefaultWebsiteConfig();
+        const rawNext = typeof updater === 'function' ? updater(current) : { ...current, ...updater };
+        const next: WebsiteConfig = {
+          ...rawNext,
+          updatedAt: new Date().toISOString(),
+        };
+        DatabaseProvider.saveSettings('websiteConfig', next).catch((e) =>
+          console.warn('Website config persistence sync error:', e)
+        );
+        return { websiteConfig: next };
+      }),
+      publishWebsiteSnapshot: (bundle, publishedByName) => {
+        const current = get().websiteConfig || createDefaultWebsiteConfig();
+        const prevMaxVersion = (current.snapshots || []).reduce(
+          (max, snap) => Math.max(max, snap.version || 0),
+          0
+        );
+        const now = new Date().toISOString();
+        const snapshot: WebsitePublicationSnapshot = {
+          id: `web_snap_${Date.now()}`,
+          version: prevMaxVersion + 1,
+          publishedAt: now,
+          publishedByName: publishedByName || 'Administrator',
+          contentHash: bundle.contentHash,
+          bundle,
+        };
+        const next: WebsiteConfig = {
+          ...current,
+          publicationStatus: 'published',
+          lastPublishedAt: now,
+          lastPublishedHash: bundle.contentHash,
+          lastPublishedBy: snapshot.publishedByName,
+          snapshots: [snapshot, ...(current.snapshots || [])].slice(0, 5),
+          updatedAt: now,
+        };
+        set({ websiteConfig: next });
+        DatabaseProvider.saveSettings('websiteConfig', next).catch((e) =>
+          console.warn('Website publish persistence sync error:', e)
+        );
+        try {
+          localStorage.setItem('biddalok_public_website_snapshot', JSON.stringify(bundle));
+        } catch {
+          // ignore storage quota errors
+        }
+        return snapshot;
+      },
+      unpublishWebsite: () => set((state) => {
+        const current = state.websiteConfig || createDefaultWebsiteConfig();
+        const next: WebsiteConfig = {
+          ...current,
+          publicationStatus: 'unpublished',
+          updatedAt: new Date().toISOString(),
+        };
+        DatabaseProvider.saveSettings('websiteConfig', next).catch((e) =>
+          console.warn('Website unpublish persistence sync error:', e)
+        );
+        try {
+          localStorage.removeItem('biddalok_public_website_snapshot');
+        } catch {
+          // ignore
+        }
+        return { websiteConfig: next };
+      }),
+      rollbackWebsiteSnapshot: (snapshotId) => {
+        const current = get().websiteConfig || createDefaultWebsiteConfig();
+        const target = (current.snapshots || []).find((s) => s.id === snapshotId);
+        if (!target) return false;
+        const now = new Date().toISOString();
+        const next: WebsiteConfig = {
+          ...current,
+          publicationStatus: 'published',
+          lastPublishedAt: now,
+          lastPublishedHash: target.contentHash,
+          lastPublishedBy: `${target.publishedByName} (Rollback v${target.version})`,
+          snapshots: [target, ...(current.snapshots || []).filter((s) => s.id !== snapshotId)].slice(0, 5),
+          updatedAt: now,
+        };
+        set({ websiteConfig: next });
+        DatabaseProvider.saveSettings('websiteConfig', next).catch((e) =>
+          console.warn('Website rollback persistence sync error:', e)
+        );
+        try {
+          localStorage.setItem('biddalok_public_website_snapshot', JSON.stringify(target.bundle));
+        } catch {
+          // ignore
+        }
+        return true;
+      },
  addScholarship: (record) => set((state) => {
    const getAwardKey = (type: string) => {
      if (type === 'PEC' || type === 'Ebtedaee') return 'primary';
@@ -2400,8 +2717,21 @@ export const useAppStore = create<AppState>()(
    } else {
      next = [record, ...(state.scholarships || [])];
    }
+   const facilitiesList = ensureSystemMasterFacilities(state.masterFacilities);
+   const revFac = findRevenueScholarshipFacilityItem(facilitiesList);
+   const updatedStudents = (state.students || []).map(st =>
+     st.id === record.studentId
+       ? {
+           ...st,
+           hasScholarship: true,
+           isScholarship: true,
+           scholarship: true,
+           ...addFacilityToStudent(st, revFac.id, facilitiesList, true),
+         }
+       : st
+   );
    DatabaseProvider.saveSettings('scholarships', next).catch(e => console.warn('Desktop scholarship sync error:', e));
-   return { scholarships: next };
+   return { scholarships: next, students: updatedStudents };
  }),
  updateScholarship: (id, record) => set((state) => {
    const next = (state.scholarships || []).map(r => r.id === id ? { ...r, ...record } : r);
@@ -2416,8 +2746,24 @@ export const useAppStore = create<AppState>()(
     if (target) {
       const remainingForStudent = next.some(r => r.studentId === target.studentId);
       if (!remainingForStudent) {
+        const facilitiesList = ensureSystemMasterFacilities(state.masterFacilities);
         nextStudents = (state.students || []).map(st =>
-          st.id === target.studentId ? { ...st, hasScholarship: false, isScholarship: false, scholarship: false } : st
+          st.id === target.studentId
+            ? {
+                ...st,
+                hasScholarship: false,
+                isScholarship: false,
+                scholarship: false,
+                ...removeFacilityFromStudent(
+                  st,
+                  (facId, item) =>
+                    facId === 'fac_revenue_scholarship' ||
+                    Boolean(item && isRevenueScholarshipFacilityItem(item)),
+                  facilitiesList,
+                  true
+                ),
+              }
+            : st
         );
       }
     }
@@ -2439,8 +2785,18 @@ export const useAppStore = create<AppState>()(
     } else {
       next = [record, ...(state.hspStipends || [])];
     }
+    const facilitiesList = ensureSystemMasterFacilities(state.masterFacilities);
+    const stipendFac = findStipendFacilityItem(facilitiesList);
     const updatedStudents = (state.students || []).map(st =>
-      st.id === record.studentId ? { ...st, stipendEligible: true, isStipend: true, stipend: true } : st
+      st.id === record.studentId
+        ? {
+            ...st,
+            stipendEligible: true,
+            isStipend: true,
+            stipend: true,
+            ...addFacilityToStudent(st, stipendFac.id, facilitiesList, true),
+          }
+        : st
     );
     DatabaseProvider.saveSettings('hspStipends', next).catch(e => console.warn('Desktop hspStipends sync error:', e));
     return { hspStipends: next, students: updatedStudents };
@@ -2458,8 +2814,23 @@ export const useAppStore = create<AppState>()(
     if (target) {
       const remainingForStudent = next.some(r => r.studentId === target.studentId);
       if (!remainingForStudent) {
+        const facilitiesList = ensureSystemMasterFacilities(state.masterFacilities);
         nextStudents = (state.students || []).map(st =>
-          st.id === target.studentId ? { ...st, stipendEligible: false, isStipend: false, stipend: false } : st
+          st.id === target.studentId
+            ? {
+                ...st,
+                stipendEligible: false,
+                isStipend: false,
+                stipend: false,
+                ...removeFacilityFromStudent(
+                  st,
+                  (facId, item) =>
+                    facId === 'fac_stipend' || Boolean(item && isStipendFacilityItem(item)),
+                  facilitiesList,
+                  true
+                ),
+              }
+            : st
         );
       }
     }
@@ -2470,8 +2841,18 @@ export const useAppStore = create<AppState>()(
   otherScholarships: [],
   addOtherScholarship: (record) => set((state) => {
     const next = [record, ...(state.otherScholarships || [])];
+    const facilitiesList = ensureSystemMasterFacilities(state.masterFacilities);
+    const otherFac = findOtherScholarshipFacilityItem(facilitiesList);
+    const updatedStudents = (state.students || []).map(st =>
+      st.id === record.studentId
+        ? {
+            ...st,
+            ...addFacilityToStudent(st, otherFac.id, facilitiesList, true),
+          }
+        : st
+    );
     DatabaseProvider.saveSettings('otherScholarships', next).catch(e => console.warn('Desktop otherScholarships sync error:', e));
-    return { otherScholarships: next };
+    return { otherScholarships: next, students: updatedStudents };
   }),
   updateOtherScholarship: (id, record) => set((state) => {
     const next = (state.otherScholarships || []).map(r => r.id === id ? { ...r, ...record, updatedAt: new Date().toISOString() } : r);
@@ -2479,9 +2860,32 @@ export const useAppStore = create<AppState>()(
     return { otherScholarships: next };
   }),
   deleteOtherScholarship: (id) => set((state) => {
+    const target = (state.otherScholarships || []).find(r => r.id === id);
     const next = (state.otherScholarships || []).filter(r => r.id !== id);
     DatabaseProvider.saveSettings('otherScholarships', next).catch(e => console.warn('Desktop otherScholarships sync error:', e));
-    return { otherScholarships: next };
+    let nextStudents = state.students;
+    if (target) {
+      const remainingForStudent = next.some(r => r.studentId === target.studentId);
+      if (!remainingForStudent) {
+        const facilitiesList = ensureSystemMasterFacilities(state.masterFacilities);
+        nextStudents = (state.students || []).map(st =>
+          st.id === target.studentId
+            ? {
+                ...st,
+                ...removeFacilityFromStudent(
+                  st,
+                  (facId, item) =>
+                    facId === 'fac_other_scholarship' ||
+                    Boolean(item && isOtherScholarshipFacilityItem(item)),
+                  facilitiesList,
+                  true
+                ),
+              }
+            : st
+        );
+      }
+    }
+    return { otherScholarships: next, students: nextStudents };
   }),
 
  bulkDeleteStudents: (ids: string[]) => {
@@ -2631,86 +3035,146 @@ export const useAppStore = create<AppState>()(
 
  managingCommittee: defaultManagingCommittee,
  managingCommitteesList: [],
- updateManagingCommittee: (committee) =>
- set((state) => {
- const updated = { ...(state.managingCommittee || defaultManagingCommittee), ...committee };
- const existingList = state.managingCommitteesList || [state.managingCommittee || defaultManagingCommittee];
- const foundIdx = existingList.findIndex(c => c.id === updated.id || (c.year && updated.year && c.year === updated.year));
- let newList: ManagingCommitteeInfo[];
- if (foundIdx >= 0) {
- newList = [...existingList];
- newList[foundIdx] = updated;
- } else {
- newList = [...existingList, updated];
- }
- DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
- return {
- managingCommittee: updated,
- managingCommitteesList: newList,
- };
- }),
- addCommitteeMember: (member) =>
- set((state) => {
- const currentComm = state.managingCommittee || defaultManagingCommittee;
- const members = [...(currentComm.members || []), member];
- const updated = { ...currentComm, members };
- const existingList = state.managingCommitteesList || [currentComm];
- const foundIdx = existingList.findIndex(c => c.id === updated.id || (c.year && updated.year && c.year === updated.year));
- let newList: ManagingCommitteeInfo[];
- if (foundIdx >= 0) {
- newList = [...existingList];
- newList[foundIdx] = updated;
- } else {
- newList = [...existingList, updated];
- }
- DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
- return {
- managingCommittee: updated,
- managingCommitteesList: newList,
- };
- }),
- updateCommitteeMember: (id, data) =>
- set((state) => {
- const currentComm = state.managingCommittee || defaultManagingCommittee;
- const members = ((currentComm.members || []).map(m =>
- m.id === id ? { ...m, ...data } : m
- ));
- const updated = { ...currentComm, members };
- const existingList = state.managingCommitteesList || [currentComm];
- const foundIdx = existingList.findIndex(c => c.id === updated.id || (c.year && updated.year && c.year === updated.year));
- let newList: ManagingCommitteeInfo[];
- if (foundIdx >= 0) {
- newList = [...existingList];
- newList[foundIdx] = updated;
- } else {
- newList = [...existingList, updated];
- }
- DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
- return {
- managingCommittee: updated,
- managingCommitteesList: newList,
- };
- }),
- deleteCommitteeMember: (id) =>
- set((state) => {
- const currentComm = state.managingCommittee || defaultManagingCommittee;
- const members = ((currentComm.members || []).filter(m => m.id !== id));
- const updated = { ...currentComm, members };
- const existingList = state.managingCommitteesList || [currentComm];
- const foundIdx = existingList.findIndex(c => c.id === updated.id || (c.year && updated.year && c.year === updated.year));
- let newList: ManagingCommitteeInfo[];
- if (foundIdx >= 0) {
- newList = [...existingList];
- newList[foundIdx] = updated;
- } else {
- newList = [...existingList, updated];
- }
- DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
- return {
- managingCommittee: updated,
- managingCommitteesList: newList,
- };
- }),
+  updateManagingCommittee: (committee) =>
+    set((state) => {
+      const base = state.managingCommittee || defaultManagingCommittee;
+      const mergedMembers = committee.members ?? base.members ?? [];
+      const rawStatus = committee.status ?? base.status;
+      const resolvedHasCommittee =
+        committee.hasCommittee ?? (base.hasCommittee || mergedMembers.length > 0 || Boolean(committee.titleBn || committee.title || committee.nameBn || committee.name));
+      const resolvedStatus =
+        rawStatus && rawStatus !== 'none'
+          ? rawStatus
+          : resolvedHasCommittee
+          ? 'active'
+          : 'none';
+      const resolvedYear = committee.year || base.year || String(new Date().getFullYear());
+      const resolvedId =
+        committee.id || base.id || `comm_${resolvedYear.replace(/[^\w]+/g, '_')}_${Date.now().toString().slice(-4)}`;
+
+      const updated: ManagingCommitteeInfo = {
+        ...base,
+        ...committee,
+        id: resolvedId,
+        year: resolvedYear,
+        hasCommittee: resolvedHasCommittee,
+        status: resolvedStatus,
+        members: mergedMembers,
+      };
+
+      const existingList = (state.managingCommitteesList || []).filter((c) => Boolean(c && (c.id || (c.members && c.members.length > 0))));
+      const foundIdx = existingList.findIndex(
+        (c) => (c.id && c.id === updated.id) || (c.year && updated.year && c.year === updated.year)
+      );
+      let newList: ManagingCommitteeInfo[];
+      if (foundIdx >= 0) {
+        newList = [...existingList];
+        newList[foundIdx] = updated;
+      } else {
+        newList = [...existingList, updated];
+      }
+      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      return {
+        managingCommittee: updated,
+        managingCommitteesList: newList,
+      };
+    }),
+  addCommitteeMember: (member) =>
+    set((state) => {
+      const currentComm = state.managingCommittee || defaultManagingCommittee;
+      const resolvedYear = currentComm.year || String(new Date().getFullYear());
+      const resolvedId =
+        currentComm.id || `comm_${resolvedYear.replace(/[^\w]+/g, '_')}_${Date.now().toString().slice(-4)}`;
+      const normalizedStatus =
+        !currentComm.status || currentComm.status === 'none' ? 'active' : currentComm.status;
+      const normalizedMember: ManagingCommitteeMember = {
+        ...member,
+        status: member.isResigned ? 'resigned' : member.status || 'active',
+      };
+      const members = [...(currentComm.members || []), normalizedMember];
+      const updated: ManagingCommitteeInfo = {
+        ...currentComm,
+        id: resolvedId,
+        year: resolvedYear,
+        hasCommittee: true,
+        status: normalizedStatus,
+        members,
+      };
+      const existingList = (state.managingCommitteesList || []).filter((c) => Boolean(c && (c.id || (c.members && c.members.length > 0))));
+      const foundIdx = existingList.findIndex(
+        (c) => (c.id && c.id === updated.id) || (c.year && updated.year && c.year === updated.year)
+      );
+      let newList: ManagingCommitteeInfo[];
+      if (foundIdx >= 0) {
+        newList = [...existingList];
+        newList[foundIdx] = updated;
+      } else {
+        newList = [...existingList, updated];
+      }
+      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      return {
+        managingCommittee: updated,
+        managingCommitteesList: newList,
+      };
+    }),
+  updateCommitteeMember: (id, data) =>
+    set((state) => {
+      const currentComm = state.managingCommittee || defaultManagingCommittee;
+      const resolvedYear = currentComm.year || String(new Date().getFullYear());
+      const resolvedId =
+        currentComm.id || `comm_${resolvedYear.replace(/[^\w]+/g, '_')}_${Date.now().toString().slice(-4)}`;
+      const normalizedStatus =
+        !currentComm.status || currentComm.status === 'none' ? 'active' : currentComm.status;
+      const members = (currentComm.members || []).map((m) =>
+        m.id === id ? { ...m, ...data } : m
+      );
+      const updated: ManagingCommitteeInfo = {
+        ...currentComm,
+        id: resolvedId,
+        year: resolvedYear,
+        hasCommittee: true,
+        status: normalizedStatus,
+        members,
+      };
+      const existingList = (state.managingCommitteesList || []).filter((c) => Boolean(c && (c.id || (c.members && c.members.length > 0))));
+      const foundIdx = existingList.findIndex(
+        (c) => (c.id && c.id === updated.id) || (c.year && updated.year && c.year === updated.year)
+      );
+      let newList: ManagingCommitteeInfo[];
+      if (foundIdx >= 0) {
+        newList = [...existingList];
+        newList[foundIdx] = updated;
+      } else {
+        newList = [...existingList, updated];
+      }
+      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      return {
+        managingCommittee: updated,
+        managingCommitteesList: newList,
+      };
+    }),
+  deleteCommitteeMember: (id) =>
+    set((state) => {
+      const currentComm = state.managingCommittee || defaultManagingCommittee;
+      const members = (currentComm.members || []).filter((m) => m.id !== id);
+      const updated = { ...currentComm, members };
+      const existingList = (state.managingCommitteesList || []).filter((c) => Boolean(c && (c.id || (c.members && c.members.length > 0))));
+      const foundIdx = existingList.findIndex(
+        (c) => (c.id && c.id === updated.id) || (c.year && updated.year && c.year === updated.year)
+      );
+      let newList: ManagingCommitteeInfo[];
+      if (foundIdx >= 0) {
+        newList = [...existingList];
+        newList[foundIdx] = updated;
+      } else {
+        newList = [...existingList, updated];
+      }
+      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      return {
+        managingCommittee: updated,
+        managingCommitteesList: newList,
+      };
+    }),
   saveManagingCommitteeRecord: (committeeRecord) =>
     set((state) => {
       // PHASE 13: Enforce activation rules
@@ -2727,19 +3191,20 @@ export const useAppStore = create<AppState>()(
       }
 
       const existingList = state.managingCommitteesList || [state.managingCommittee || defaultManagingCommittee];
- const foundIdx = existingList.findIndex(c => c.id === committeeRecord.id);
- let newList: ManagingCommitteeInfo[];
- if (foundIdx >= 0) {
- newList = [...existingList];
- newList[foundIdx] = committeeRecord;
- } else {
- newList = [...existingList, committeeRecord];
- }
- return {
- managingCommittee: committeeRecord, // Optionally update current if needed
- managingCommitteesList: newList,
- };
- }),
+      const foundIdx = existingList.findIndex((c) => c.id === committeeRecord.id);
+      let newList: ManagingCommitteeInfo[];
+      if (foundIdx >= 0) {
+        newList = [...existingList];
+        newList[foundIdx] = committeeRecord;
+      } else {
+        newList = [...existingList, committeeRecord];
+      }
+      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      return {
+        managingCommittee: committeeRecord,
+        managingCommitteesList: newList,
+      };
+    }),
  deleteManagingCommitteeRecord: (id) =>
  set((state) => {
  const existingList = state.managingCommitteesList || [];
@@ -4270,12 +4735,64 @@ export const useAppStore = create<AppState>()(
  }
  });
 
+ // Ensure masterParas & masterHouseNames sync with student para / houseNo
+ const currentMasterParas = [...(state.masterParas || defaultMasterParas)];
+ const existingParaNames = new Set(
+ currentMasterParas.flatMap(i => [
+ i.id.toLowerCase().trim(),
+ i.name.toLowerCase().trim(),
+ (i.nameBn || '').toLowerCase().trim()
+ ])
+ );
+ const currentMasterHouseNames = [...(state.masterHouseNames || defaultMasterHouseNames)];
+ const existingHouseNames = new Set(
+ currentMasterHouseNames.flatMap(i => [
+ i.id.toLowerCase().trim(),
+ i.name.toLowerCase().trim(),
+ (i.nameBn || '').toLowerCase().trim()
+ ])
+ );
+
+ students.forEach((s) => {
+ for (const pRaw of [s.para, s.presentPara]) {
+ const clean = (pRaw || '').trim();
+ if (clean && !existingParaNames.has(clean.toLowerCase())) {
+ existingParaNames.add(clean.toLowerCase());
+ const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || Date.now().toString(36);
+ currentMasterParas.push({
+ id: `para_${slug}_${Math.random().toString(36).slice(2, 6)}`,
+ name: clean,
+ nameBn: clean,
+ isSystem: false,
+ });
+ }
+ }
+ for (const hRaw of [s.houseNo, s.presentHouseNo]) {
+ const clean = (hRaw || '').trim();
+ if (clean && !existingHouseNames.has(clean.toLowerCase())) {
+ existingHouseNames.add(clean.toLowerCase());
+ const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || Date.now().toString(36);
+ currentMasterHouseNames.push({
+ id: `house_${slug}_${Math.random().toString(36).slice(2, 6)}`,
+ name: clean,
+ nameBn: clean,
+ isSystem: false,
+ });
+ }
+ }
+ });
+
+ DatabaseProvider.saveSettings('masterParas', currentMasterParas).catch(() => {});
+ DatabaseProvider.saveSettings('masterHouseNames', currentMasterHouseNames).catch(() => {});
+
  return {
  learnedLocations: currentLocs,
  savedProfessions: Array.from(currentProfessions),
  savedInstitutions: Array.from(currentInstitutions),
  savedBoards: Array.from(currentBoards),
  masterInstitutions: currentMasterInsts,
+ masterParas: currentMasterParas,
+ masterHouseNames: currentMasterHouseNames,
  };
  }),
 
@@ -4292,6 +4809,7 @@ export const useAppStore = create<AppState>()(
  scholarships: state.scholarships || [],
   scholarshipSettings: state.scholarshipSettings || { pmeatLogo: '', dsheLogo: '' },
   authorityLogos: mergeAuthorityLogoSlots(state.authorityLogos),
+  websiteConfig: state.websiteConfig || createDefaultWebsiteConfig(),
   hspStipends: state.hspStipends || [],
   otherScholarships: state.otherScholarships || [],
  academicSessions: state.academicSessions || defaultSessions,
@@ -4337,6 +4855,8 @@ export const useAppStore = create<AppState>()(
  masterFacilities: state.masterFacilities || [],
  masterCommitteeTypes: state.masterCommitteeTypes || [],
  masterBankPayments: state.masterBankPayments || defaultMasterBankPayments,
+ masterParas: state.masterParas || defaultMasterParas,
+ masterHouseNames: state.masterHouseNames || defaultMasterHouseNames,
       rooms: state.rooms || [],
  staffDesignations: state.staffDesignations || [],
  staffSubjects: state.staffSubjects || [],
@@ -4602,21 +5122,35 @@ export const useAppStore = create<AppState>()(
    db.followupVisits.bulkPut(cleanFollowupVisits).catch(() => {});
  }
 
- set({
- institution: parsed.institution && typeof parsed.institution === 'object' 
- ? { ...defaultInstitution, ...parsed.institution } 
- : defaultInstitution,
- students: Array.isArray(parsed.students) ? cleanStudents : (get().students || []),
- staff: Array.isArray(parsed.staff) ? cleanStaff : (get().staff || []),
- scholarships: cleanScholarships,
-  hspStipends: Array.isArray(parsed.hspStipends) ? parsed.hspStipends : (get().hspStipends || []),
-  otherScholarships: Array.isArray(parsed.otherScholarships) ? parsed.otherScholarships : (get().otherScholarships || []),
+  const importedOtherScholarships = Array.isArray(parsed.otherScholarships)
+    ? parsed.otherScholarships.filter((s: any) => s && typeof s === 'object' && s.id)
+    : (get().otherScholarships || []);
+
+  if (cleanScholarships.length > 0) {
+    DatabaseProvider.saveSettings('scholarships', cleanScholarships).catch(() => {});
+  }
+  if (importedOtherScholarships.length > 0) {
+    DatabaseProvider.saveSettings('otherScholarships', importedOtherScholarships).catch(() => {});
+  }
+
+  set({
+  institution: parsed.institution && typeof parsed.institution === 'object' 
+  ? { ...defaultInstitution, ...parsed.institution } 
+  : defaultInstitution,
+  students: Array.isArray(parsed.students) ? cleanStudents : (get().students || []),
+  staff: Array.isArray(parsed.staff) ? cleanStaff : (get().staff || []),
+  scholarships: cleanScholarships,
+   hspStipends: Array.isArray(parsed.hspStipends) ? parsed.hspStipends : (get().hspStipends || []),
+   otherScholarships: importedOtherScholarships,
  scholarshipSettings: parsed.scholarshipSettings && typeof parsed.scholarshipSettings === 'object'
  ? { ...get().scholarshipSettings, ...parsed.scholarshipSettings }
  : get().scholarshipSettings,
  authorityLogos: Array.isArray(parsed.authorityLogos)
  ? mergeAuthorityLogoSlots(parsed.authorityLogos)
  : mergeAuthorityLogoSlots(get().authorityLogos),
+ websiteConfig: parsed.websiteConfig && typeof parsed.websiteConfig === 'object'
+ ? { ...createDefaultWebsiteConfig(), ...parsed.websiteConfig }
+ : (get().websiteConfig || createDefaultWebsiteConfig()),
  financialTransactions: Array.isArray(parsed.financialTransactions) ? cleanFinancialTransactions : (get().financialTransactions || []),
  followupCampaigns: Array.isArray(parsed.followupCampaigns) ? cleanFollowupCampaigns : (get().followupCampaigns || []),
  followupTeams: Array.isArray(parsed.followupTeams) ? cleanFollowupTeams : (get().followupTeams || []),
@@ -4668,6 +5202,8 @@ export const useAppStore = create<AppState>()(
  rooms: Array.isArray(parsed.rooms) ? parsed.rooms : (get().rooms || []),
  masterBanks: Array.isArray(parsed.masterBanks) && parsed.masterBanks.length > 0 ? parsed.masterBanks : (get().masterBanks || defaultMasterBanks),
  masterBankPayments: Array.isArray(parsed.masterBankPayments) && parsed.masterBankPayments.length > 0 ? parsed.masterBankPayments : (get().masterBankPayments || defaultMasterBankPayments),
+ masterParas: Array.isArray(parsed.masterParas) && parsed.masterParas.length > 0 ? parsed.masterParas : (get().masterParas || defaultMasterParas),
+ masterHouseNames: Array.isArray(parsed.masterHouseNames) ? parsed.masterHouseNames : (get().masterHouseNames || defaultMasterHouseNames),
  classTeacherAssignments: cleanClassTeacherAssignments,
  subjectTeacherAssignments: cleanSubjectTeacherAssignments,
  payrollMonthlySheets: cleanPayrollMonthlySheets,
@@ -4729,9 +5265,11 @@ export const useAppStore = create<AppState>()(
  masterPublicExams: Array.isArray(parsed.masterPublicExams) && parsed.masterPublicExams.length > 0
  ? parsed.masterPublicExams
  : get().masterPublicExams,
- masterFacilities: Array.isArray(parsed.masterFacilities) && parsed.masterFacilities.length > 0
+ masterFacilities: ensureSystemMasterFacilities(
+ Array.isArray(parsed.masterFacilities) && parsed.masterFacilities.length > 0
  ? parsed.masterFacilities
- : get().masterFacilities,
+ : get().masterFacilities
+ ),
  masterCommitteeTypes: Array.isArray(parsed.masterCommitteeTypes) && parsed.masterCommitteeTypes.length > 0
  ? parsed.masterCommitteeTypes
  : get().masterCommitteeTypes,
@@ -4813,6 +5351,7 @@ export const useAppStore = create<AppState>()(
  scholarships: state.scholarships,
   scholarshipSettings: state.scholarshipSettings,
   authorityLogos: state.authorityLogos,
+  websiteConfig: state.websiteConfig,
   hspStipends: state.hspStipends,
   otherScholarships: state.otherScholarships,
  
@@ -4860,6 +5399,8 @@ export const useAppStore = create<AppState>()(
  masterFacilities: state.masterFacilities,
  masterCommitteeTypes: state.masterCommitteeTypes,
  masterBankPayments: state.masterBankPayments,
+ masterParas: state.masterParas,
+ masterHouseNames: state.masterHouseNames,
  rooms: state.rooms,
  staffDesignations: state.staffDesignations,
  staffSubjects: state.staffSubjects,
@@ -4889,7 +5430,33 @@ export const useAppStore = create<AppState>()(
  if (!state.academicSections || state.academicSections.length === 0) {
  state.academicSections = defaultSections;
  }
+ // Ensure 5 default paras are always present
+ if (!Array.isArray(state.masterParas) || state.masterParas.length === 0) {
+ state.masterParas = defaultMasterParas;
+ } else {
+ const existingParaIds = new Set(state.masterParas.map(p => p.id));
+ const missingParas = defaultMasterParas.filter(p => !existingParaIds.has(p.id));
+ if (missingParas.length > 0) {
+ state.masterParas = [...state.masterParas, ...missingParas];
+ }
+ }
+ if (!Array.isArray(state.masterHouseNames)) {
+ state.masterHouseNames = defaultMasterHouseNames;
+ }
  state.authorityLogos = mergeAuthorityLogoSlots(state.authorityLogos);
+ const defWeb = createDefaultWebsiteConfig();
+ state.websiteConfig = state.websiteConfig
+   ? {
+       ...defWeb,
+       ...state.websiteConfig,
+       appearance: { ...defWeb.appearance, ...(state.websiteConfig.appearance || {}) },
+       seo: { ...defWeb.seo, ...(state.websiteConfig.seo || {}) },
+       enabledPages: { ...defWeb.enabledPages, ...(state.websiteConfig.enabledPages || {}) },
+       narratives: { ...defWeb.narratives, ...(state.websiteConfig.narratives || {}) },
+       entityVisibility: { ...defWeb.entityVisibility, ...(state.websiteConfig.entityVisibility || {}) },
+       githubDeploy: { ...defWeb.githubDeploy, ...(state.websiteConfig.githubDeploy || {}) },
+     }
+   : defWeb;
 
  // Auto-heal relational IDs for any legacy students, subjects, routines, and exam results
  const classes = state.academicClasses || defaultClasses;
@@ -4902,11 +5469,18 @@ export const useAppStore = create<AppState>()(
  const nationalities = state.masterNationalities || defaultMasterNationalities;
  const maritalStatuses = state.masterMaritalStatuses || defaultMasterMaritalStatuses;
  const disabilities = state.masterDisabilities || defaultMasterDisabilities;
- const professions = state.masterProfessions || defaultMasterProfessions;
+ const rawProfessions = state.masterProfessions || defaultMasterProfessions;
+ const professions = rawProfessions.some((p) => p.id === 'prof_na')
+   ? rawProfessions
+   : [...rawProfessions, ...defaultMasterProfessions.filter((p) => p.id === 'prof_na')];
+ state.masterProfessions = professions;
  const relations = state.masterRelations || defaultMasterRelations;
  const institutions = state.masterInstitutions || defaultMasterInstitutions;
  const boards = state.masterBoards || defaultMasterBoards;
  const facilities = state.masterFacilities || defaultMasterFacilities;
+ const paras = state.masterParas || defaultMasterParas;
+ const houseNames = state.masterHouseNames || defaultMasterHouseNames;
+ const locations = state.learnedLocations || [];
 
  if (state.students && state.students.length > 0) {
  let changed = false;
@@ -4926,7 +5500,10 @@ export const useAppStore = create<AppState>()(
  relations,
  institutions,
  boards,
- facilities
+ facilities,
+ paras,
+ houseNames,
+ locations
  });
  if (
  linked.classId !== s.classId ||
@@ -4945,7 +5522,9 @@ export const useAppStore = create<AppState>()(
  linked.guardianRelationId !== s.guardianRelationId ||
  linked.prevSchoolId !== s.prevSchoolId ||
  linked.prevBoardId !== s.prevBoardId ||
- linked.specialFacilityId !== s.specialFacilityId
+ linked.specialFacilityId !== s.specialFacilityId ||
+ linked.paraId !== s.paraId ||
+ linked.houseNameId !== s.houseNameId
  ) {
  changed = true;
  return linked;

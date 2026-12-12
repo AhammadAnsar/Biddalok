@@ -100,6 +100,302 @@ app.get('/api/health', (req: Request, res: Response) => {
   });
 });
 
+// 1b. Mode B Public Institutional Website Snapshot (Unauthenticated Read-Only, Sanitized Allowlist Only)
+const websitePublicDir = path.join(mediaDir, 'Website');
+const websitePublicFile = path.join(websitePublicDir, 'public-site.json');
+
+app.get('/api/public/website', (_req: Request, res: Response) => {
+  try {
+    if (!fs.existsSync(websitePublicFile)) {
+      return res.status(404).json({ error: 'Public website has not been published yet.' });
+    }
+    const raw = fs.readFileSync(websitePublicFile, 'utf-8');
+    const parsed = JSON.parse(raw);
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    return res.json(parsed);
+  } catch (err) {
+    console.error('Public Website Read Error:', err);
+    return res.status(500).json({ error: 'Failed to load published website snapshot.' });
+  }
+});
+
+app.put(
+  '/api/website/public-snapshot',
+  requireApiPermission('website:publish'),
+  async (req: Request, res: Response) => {
+    try {
+      const bundle = req.body;
+      if (!bundle || bundle.schemaVersion !== '1.0' || !bundle.institution) {
+        return res.status(400).json({ success: false, message: 'Invalid public website bundle schema.' });
+      }
+      const { verifyNoPrivateDataLeakage } = await import('./src/services/websitePublicProjector');
+      const scan = verifyNoPrivateDataLeakage(bundle);
+      if (!scan.safe) {
+        recordSecurityEvent({
+          eventType: 'PERMISSION_DENIED_MUTATION',
+          severity: 'CRITICAL',
+          action: 'WEBSITE_PUBLIC_SNAPSHOT_PRIVACY_VIOLATION',
+          details: { violationsCount: scan.violations.length },
+        });
+        return res.status(422).json({
+          success: false,
+          message: 'Public website publication rejected due to privacy boundary violation.',
+          violations: scan.violations,
+        });
+      }
+      if (!fs.existsSync(websitePublicDir)) {
+        fs.mkdirSync(websitePublicDir, { recursive: true });
+      }
+      fs.writeFileSync(websitePublicFile, JSON.stringify(bundle, null, 2), 'utf-8');
+      return res.json({ success: true, contentHash: bundle.contentHash });
+    } catch (err) {
+      console.error('Public Website Publish Error:', err);
+      return res.status(500).json({ success: false, message: 'Failed to persist public website snapshot.' });
+    }
+  }
+);
+
+// 1c. Student Withdrawal / Transfer Certificate Public Verification & Intake APIs
+const withdrawalMediaDir = path.join(mediaDir, 'Withdrawal');
+const tcVerifyIndexFile = path.join(withdrawalMediaDir, 'tc-verify-index.json');
+const tcPublicIntakeFile = path.join(withdrawalMediaDir, 'tc-public-intake.json');
+
+const readJsonSafe = <T,>(filePath: string, fallback: T): T => {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
+  } catch {
+    return fallback;
+  }
+};
+
+const writeJsonAtomic = (filePath: string, data: unknown) => {
+  if (!fs.existsSync(withdrawalMediaDir)) {
+    fs.mkdirSync(withdrawalMediaDir, { recursive: true });
+  }
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+  fs.renameSync(tmpPath, filePath);
+};
+
+// Public read-only TC verification lookup (strictly minimal allowlisted fields, zero PII)
+app.get('/api/public/verify/tc/:token', (req: Request, res: Response) => {
+  try {
+    const rawToken = String(req.params.token || '').trim();
+    if (!/^[A-Za-z0-9_-]{6,128}$/.test(rawToken)) {
+      return res.status(400).json({ found: false, message: 'Invalid verification token format.' });
+    }
+    const indexMap = readJsonSafe<Record<string, any>>(tcVerifyIndexFile, {});
+    const record = indexMap[rawToken];
+    if (!record) {
+      return res.status(404).json({ found: false, message: 'Transfer certificate record not found.' });
+    }
+    res.setHeader('Cache-Control', 'public, max-age=30');
+    return res.json({ found: true, record });
+  } catch (err) {
+    console.error('Public TC Verify Read Error:', err);
+    return res.status(500).json({ found: false, message: 'Verification service error.' });
+  }
+});
+
+// Internal index synchronization (guarded by withdrawal:issue RBAC + strict privacy allowlist)
+app.put(
+  '/api/withdrawal/public-verify-index',
+  requireApiPermission('withdrawal:issue'),
+  (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const token = String(body.verificationToken || '').trim();
+      const tcNumber = String(body.tcNumber || '').trim();
+      const status = body.status;
+      if (!/^[A-Za-z0-9_-]{6,128}$/.test(token) || !tcNumber) {
+        return res.status(400).json({ success: false, message: 'Invalid verification record payload.' });
+      }
+      if (!['valid', 'revoked', 'superseded'].includes(status)) {
+        return res.status(400).json({ success: false, message: 'Invalid verification status.' });
+      }
+      // Strictly allowlist public fields ONLY (never store DOB, address, mobile, financials, or notes)
+      const sanitized = {
+        verificationToken: token,
+        tcNumber,
+        status,
+        issueDate: String(body.issueDate || ''),
+        institutionNameBn: String(body.institutionNameBn || ''),
+        institutionEiin: String(body.institutionEiin || ''),
+        studentNameBn: String(body.studentNameBn || ''),
+        classNameBn: String(body.classNameBn || ''),
+        sessionName: String(body.sessionName || ''),
+        ...(body.revokedAt ? { revokedAt: String(body.revokedAt) } : {}),
+      };
+      const indexMap = readJsonSafe<Record<string, any>>(tcVerifyIndexFile, {});
+      indexMap[token] = sanitized;
+      writeJsonAtomic(tcVerifyIndexFile, indexMap);
+      return res.json({ success: true, verificationToken: token });
+    } catch (err) {
+      console.error('TC Verify Index Write Error:', err);
+      return res.status(500).json({ success: false, message: 'Failed to update verification index.' });
+    }
+  }
+);
+
+// Public Website Channel A: Submit transfer application intake (rate-limited, validated, duplicate-guarded)
+app.post('/api/public/tc-intake', (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const studentNameInput = String(body.studentNameInput || '').trim().slice(0, 120);
+    const studentIdInput = String(body.studentIdInput || '').trim().slice(0, 40);
+    const classInput = String(body.classInput || '').trim().slice(0, 60);
+    const rollInput = String(body.rollInput || '').trim().slice(0, 20);
+    const applicantName = String(body.applicantName || '').trim().slice(0, 120);
+    const applicantRelation = String(body.applicantRelation || 'guardian').trim();
+    const applicantMobile = String(body.applicantMobile || '').replace(/[^\d+]/g, '').slice(0, 20);
+    const reasonId = String(body.reasonId || '').trim().slice(0, 60);
+    const reasonNote = String(body.reasonNote || '').trim().slice(0, 400);
+
+    if (!studentNameInput || !classInput || !applicantName || !applicantMobile || !reasonId) {
+      return res.status(400).json({
+        success: false,
+        message: 'শিক্ষার্থীর নাম, শ্রেণি, আবেদনকারীর নাম, মোবাইল নম্বর এবং কারণ আবশ্যক।',
+      });
+    }
+    if (applicantMobile.length < 10) {
+      return res.status(400).json({
+        success: false,
+        message: 'সঠিক মোবাইল নম্বর প্রদান করুন।',
+      });
+    }
+    if (!['father', 'mother', 'guardian', 'self', 'authorized_representative'].includes(applicantRelation)) {
+      return res.status(400).json({ success: false, message: 'Invalid applicant relation.' });
+    }
+
+    const items = readJsonSafe<any[]>(tcPublicIntakeFile, []);
+    const duplicate = items.find(
+      (i) =>
+        i.status === 'pending_verification' &&
+        i.applicantMobile === applicantMobile &&
+        String(i.studentNameInput || '').toLowerCase() === studentNameInput.toLowerCase()
+    );
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: 'এই শিক্ষার্থীর জন্য ইতিমধ্যে একটি আবেদন যাচাইয়ের অপেক্ষায় রয়েছে।',
+        trackingRef: duplicate.trackingRef,
+      });
+    }
+
+    const year = new Date().getFullYear();
+    const seq = items.length + 1;
+    const trackingRef = `TC-PUB-${year}-${String(seq).padStart(4, '0')}`;
+    const now = new Date().toISOString();
+    const entry = {
+      id: `tc_pub_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      trackingRef,
+      submittedAt: now,
+      studentNameInput,
+      ...(studentIdInput ? { studentIdInput } : {}),
+      classInput,
+      ...(rollInput ? { rollInput } : {}),
+      applicantName,
+      applicantRelation,
+      applicantMobile,
+      reasonId,
+      ...(reasonNote ? { reasonNote } : {}),
+      status: 'pending_verification',
+      publicStatusMessageBn: 'আপনার আবেদন গৃহীত হয়েছে এবং প্রতিষ্ঠান কর্তৃক যাচাইয়ের অপেক্ষায় রয়েছে।',
+      updatedAt: now,
+    };
+
+    items.push(entry);
+    writeJsonAtomic(tcPublicIntakeFile, items);
+
+    return res.status(201).json({
+      success: true,
+      trackingRef: entry.trackingRef,
+      submittedAt: entry.submittedAt,
+      publicStatusMessageBn: entry.publicStatusMessageBn,
+    });
+  } catch (err) {
+    console.error('Public TC Intake Submit Error:', err);
+    return res.status(500).json({ success: false, message: 'আবেদন জমা দেওয়া যায়নি।' });
+  }
+});
+
+// Public status tracking by trackingRef + matching applicant mobile (zero sensitive data exposure)
+app.get('/api/public/tc-intake/status/:trackingRef', (req: Request, res: Response) => {
+  try {
+    const ref = String(req.params.trackingRef || '').trim();
+    const mobile = String(req.query.mobile || '').replace(/[^\d+]/g, '');
+    if (!ref || mobile.length < 10) {
+      return res.status(400).json({ found: false, message: 'ট্র্যাকিং নম্বর এবং নিবন্ধিত মোবাইল নম্বর দিন।' });
+    }
+    const items = readJsonSafe<any[]>(tcPublicIntakeFile, []);
+    const match = items.find((i) => i.trackingRef === ref && i.applicantMobile === mobile);
+    if (!match) {
+      return res.status(404).json({ found: false, message: 'কোনো মিল পাওয়া যায়নি।' });
+    }
+    return res.json({
+      found: true,
+      trackingRef: match.trackingRef,
+      status: match.status,
+      linkedApplicationNo: match.linkedApplicationNo || undefined,
+      publicStatusMessageBn: match.publicStatusMessageBn,
+      submittedAt: match.submittedAt,
+      updatedAt: match.updatedAt,
+    });
+  } catch (err) {
+    console.error('Public TC Intake Status Error:', err);
+    return res.status(500).json({ found: false, message: 'স্ট্যাটাস যাচাই ব্যর্থ হয়েছে।' });
+  }
+});
+
+// Internal review queue fetch for Channel A submissions
+app.get(
+  '/api/withdrawal/public-intake',
+  requireApiPermission('withdrawal:view'),
+  (_req: Request, res: Response) => {
+    try {
+      const items = readJsonSafe<any[]>(tcPublicIntakeFile, []);
+      return res.json({ success: true, items });
+    } catch (err) {
+      console.error('Withdrawal Public Intake Read Error:', err);
+      return res.status(500).json({ success: false, items: [] });
+    }
+  }
+);
+
+// Internal acknowledgement after importing a public intake submission into unified tcApplications
+app.patch(
+  '/api/withdrawal/public-intake/:id',
+  requireApiPermission('withdrawal:create'),
+  (req: Request, res: Response) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const { status, linkedApplicationId, linkedApplicationNo, publicStatusMessageBn } = req.body || {};
+      if (!['pending_verification', 'imported', 'rejected'].includes(status)) {
+        return res.status(400).json({ success: false, message: 'Invalid intake status.' });
+      }
+      const items = readJsonSafe<any[]>(tcPublicIntakeFile, []);
+      const idx = items.findIndex((i) => i.id === id);
+      if (idx < 0) {
+        return res.status(404).json({ success: false, message: 'Intake submission not found.' });
+      }
+      items[idx] = {
+        ...items[idx],
+        status,
+        ...(linkedApplicationId ? { linkedApplicationId: String(linkedApplicationId) } : {}),
+        ...(linkedApplicationNo ? { linkedApplicationNo: String(linkedApplicationNo) } : {}),
+        ...(publicStatusMessageBn ? { publicStatusMessageBn: String(publicStatusMessageBn) } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      writeJsonAtomic(tcPublicIntakeFile, items);
+      return res.json({ success: true, item: items[idx] });
+    } catch (err) {
+      console.error('Withdrawal Public Intake Update Error:', err);
+      return res.status(500).json({ success: false, message: 'Failed to update intake record.' });
+    }
+  }
+);
+
 // 2. Scan for orphaned files (Super Admin / Reset Permission)
 app.post(
   '/api/scan-orphaned-files',

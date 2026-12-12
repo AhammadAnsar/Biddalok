@@ -30,6 +30,14 @@ import {
 } from '../utils/academicRelations';
 import { useMasterData } from '../hooks/useMasterData';
 import { HspStipendService, isStipendFacilityMatch } from '../services/hspStipendService';
+import {
+ addFacilityToStudent,
+ buildStudentFacilitiesPatch,
+ getStudentFacilityIds,
+ isNoneFacilityValue,
+ removeFacilityFromStudent,
+ studentHasStipendFacility,
+} from '../utils/specialFacilityUtils';
 
 interface BulkEditModalProps {
  isOpen: boolean;
@@ -237,16 +245,18 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  updated.guardianRelationId = matched.id;
  }
  } else if (field === 'specialFacility') {
+ if (!value || isNoneFacilityValue(value)) {
+ Object.assign(updated, buildStudentFacilitiesPatch([], facilitiesList, isBn));
+ } else {
  const matched = facilitiesList.find(f => f.name === value || f.nameBn === value || f.id === value);
- if (matched) {
- updated.specialFacilityId = matched.id;
- updated.specialFacility = isBn ? matched.nameBn : matched.name;
- }
+ const targetId = matched ? matched.id : value;
+ Object.assign(updated, addFacilityToStudent(s, targetId, facilitiesList, isBn));
  const isStipendFac = isStipendFacilityMatch(matched?.id, value, facilitiesList);
  if (isStipendFac) {
  updated.stipendEligible = true;
  updated.isStipend = true;
  updated.stipend = true;
+ }
  }
  } else if (field === 'prevSchoolName') {
  const matched = (masterData.institutions || []).find(i => i.name === value || i.nameBn === value || i.id === value);
@@ -272,7 +282,17 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  return updated;
  })
  );
- }, [classesList, groupsList, sectionsList, academicSessions, masterData]);
+ }, [classesList, groupsList, sectionsList, academicSessions, masterData, facilitiesList, isBn]);
+
+ const handleRemoveStudentFacility = useCallback((studentId: string, facilityId: string) => {
+ setEditingStudents(prev =>
+ prev.map(s => {
+ if (s.id !== studentId) return s;
+ const patch = removeFacilityFromStudent(s, facilityId, facilitiesList, isBn);
+ return { ...s, ...patch };
+ })
+ );
+ }, [facilitiesList, isBn]);
 
  // Batch Fill feature for visible students
  const [batchField, setBatchField] = useState<string>('');
@@ -350,16 +370,18 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  updated.prevBoardId = matched.id;
  }
  } else if (batchField === 'specialFacility') {
+ if (isNoneFacilityValue(batchValue)) {
+ Object.assign(updated, buildStudentFacilitiesPatch([], facilitiesList, isBn));
+ } else {
  const matched = facilitiesList.find(f => f.name === batchValue || f.nameBn === batchValue || f.id === batchValue);
- if (matched) {
- updated.specialFacilityId = matched.id;
- updated.specialFacility = isBn ? matched.nameBn : matched.name;
- }
+ const targetId = matched ? matched.id : batchValue;
+ Object.assign(updated, addFacilityToStudent(s, targetId, facilitiesList, isBn));
  const isStipendFac = isStipendFacilityMatch(matched?.id, batchValue, facilitiesList);
  if (isStipendFac) {
  updated.stipendEligible = true;
  updated.isStipend = true;
  updated.stipend = true;
+ }
  }
  }
  return updated;
@@ -519,7 +541,7 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  boards: masterData.boards,
  facilities: facilitiesList
  });
- if (isStipendFacilityMatch(base.specialFacilityId, base.specialFacility, facilitiesList)) {
+ if (studentHasStipendFacility(base, facilitiesList)) {
  return { ...base, stipendEligible: true, isStipend: true, stipend: true };
  }
  return base;
@@ -1468,19 +1490,54 @@ export const BulkEditModal: React.FC<BulkEditModalProps> = ({ isOpen, onClose })
  className="w-28 border border-slate-300 rounded px-2 py-1 focus:ring-2 focus:ring-indigo-500 outline-none text-xs" 
  />
  </td>
- <td className="p-1.5 border-r border-slate-200">
- <select 
- value={student.specialFacilityId || facilitiesList.find(f => f.name === student.specialFacility || f.nameBn === student.specialFacility)?.id || ''} 
- onChange={(e) => handleFieldChange(student.id, 'specialFacility', e.target.value)} 
- className="w-36 border border-slate-300 rounded px-1.5 py-1 focus:ring-2 focus:ring-indigo-500 outline-none text-xs bg-white"
+ <td className="p-1.5 border-r border-slate-200 align-top">
+ {(() => {
+ const assignedIds = getStudentFacilityIds(student, facilitiesList);
+ return (
+ <div className="space-y-1 min-w-[155px]">
+ {assignedIds.length > 0 && (
+ <div className="flex flex-wrap gap-1">
+ {assignedIds.map((facId) => {
+ const item = facilitiesList.find(f => f.id === facId);
+ const label = item ? (isBn ? item.nameBn : item.name) : facId;
+ return (
+ <span
+ key={facId}
+ className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-medium"
  >
- <option value="">{isBn ? 'নির্বাচন করুন' : 'Select'}</option>
- {facilitiesList.map(f => (
+ <span className="truncate max-w-[105px]" title={label}>{label}</span>
+ <button
+ type="button"
+ onClick={() => handleRemoveStudentFacility(student.id, facId)}
+ className="text-indigo-500 hover:text-rose-600 cursor-pointer"
+ title={isBn ? 'বাদ দিন' : 'Remove'}
+ >
+ <X className="w-2.5 h-2.5" />
+ </button>
+ </span>
+ );
+ })}
+ </div>
+ )}
+ <select
+ value=""
+ onChange={(e) => {
+ if (e.target.value) handleFieldChange(student.id, 'specialFacility', e.target.value);
+ }}
+ className="w-full border border-slate-300 rounded px-1.5 py-1 focus:ring-2 focus:ring-indigo-500 outline-none text-[11px] bg-white"
+ >
+ <option value="">{isBn ? '+ সুবিধা যোগ করুন' : '+ Add facility'}</option>
+ {facilitiesList
+ .filter(f => !assignedIds.includes(f.id))
+ .map(f => (
  <option key={f.id} value={f.id}>
  {isBn ? f.nameBn : f.name}
  </option>
  ))}
  </select>
+ </div>
+ );
+ })()}
  </td>
  <td className="p-1.5 border-r border-slate-200">
  <input 

@@ -11,6 +11,7 @@ import { getSidebarNavigation, AppRole } from '../data/capabilityRegistry';
 import { useAuthStore } from '../store/useAuthStore';
 import { translations, TranslationKey } from '../locales';
 import { StudentClassOverview } from '../components/StudentClassOverview';
+import { isActiveStudent } from '../utils/studentStatus';
 
 const Dashboard = () => {
   const { language, students, examResults, academicClasses, staff, institution, designationPermissions } = useAppStore();
@@ -57,7 +58,7 @@ const Dashboard = () => {
   const stats = [
     { 
       label: isBn ? BN_DICT['total_students_1'] : EN_DICT['total_students_1'], 
-      value: (students || []).length, 
+      value: (students || []).filter(isActiveStudent).length, 
       icon: Users, 
       color: 'bg-blue-600', 
       border: 'border-blue-200',

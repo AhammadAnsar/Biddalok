@@ -21,6 +21,7 @@ import {
 import toast from 'react-hot-toast';
 import { useAppStore } from '../store/useAppStore';
 import { Student, AcademicClass, AcademicGroup, AcademicSection } from '../types';
+import { isActiveStudent } from '../utils/studentStatus';
 import { 
  isClassMatch, 
  isSectionMatch, 
@@ -170,9 +171,10 @@ export const StudentTransferModal: React.FC<StudentTransferModalProps> = ({
  }
  }, [isOpen, initialStudent, initialSelectedStudentIds, classesList, groupsList, sectionsList, academicSessions]);
 
- // Filtered Source Students
+ // Filtered Source Students (exclude withdrawn/transferred/inactive students)
  const eligibleSourceStudents = useMemo(() => {
  return studentList.filter(s => {
+ if (!isActiveStudent(s)) return false;
  if (sourceYear !== 'all') {
  const studYr = s.year || s.admissionYear;
  if (studYr && studYr !== sourceYear) return false;

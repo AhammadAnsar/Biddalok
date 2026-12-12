@@ -54,6 +54,7 @@ export default [
       'biddalok_media/**',
       'scratch/**',
       'Biddalok - GitHub Ready/**',
+      'Website Demo with CMS/**',
       '*.cjs',
       '*.js',
       'test-*.ts',

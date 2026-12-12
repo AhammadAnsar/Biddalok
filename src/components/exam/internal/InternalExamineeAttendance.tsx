@@ -23,6 +23,7 @@ import {
 import { useAppStore } from '../../../store/useAppStore';
 import { Student, CurriculumSubjectMapping } from '../../../types';
 import { isClassMatch, isSessionMatch, isGroupMatch, isSectionMatch, findClass } from '../../../utils/academicRelations';
+import { isActiveStudent } from '../../../utils/studentStatus';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { downloadExamReportPDF } from '../../../utils/pdfGenerator';
 
@@ -99,9 +100,17 @@ export const InternalExamineeAttendance: React.FC<InternalExamineeAttendanceProp
     return classSubjects.find(s => s.id === selectedSubjectId || s.subjectCode === selectedSubjectId) || classSubjects[0];
   }, [classSubjects, selectedSubjectId]);
 
-  // 1. All Enrolled Students for this Class, Section, Group and Session
+  // 1. All Enrolled Students for this Class, Section, Group and Session (active or historically recorded for this exam)
   const enrolledStudents = useMemo(() => {
+    const recordedIds = new Set(
+      (examineeSelections || [])
+        .filter(r => r.examId === selectedExamId)
+        .map(r => r.studentId)
+    );
     return (students || []).filter(st => {
+      if (!isActiveStudent(st) && !recordedIds.has(st.id) && !(st.studentId && recordedIds.has(st.studentId))) {
+        return false;
+      }
       const matchCls = isClassMatch(st, selectedClass, academicClasses);
       const matchSes = isSessionMatch(st, selectedSession, academicSessions);
       const matchSec = selectedSection === 'all' || isSectionMatch(st, selectedSection, academicSections);
@@ -120,7 +129,7 @@ export const InternalExamineeAttendance: React.FC<InternalExamineeAttendanceProp
       const rB = parseInt(b.roll || '999999', 10);
       return (isNaN(rA) ? 999999 : rA) - (isNaN(rB) ? 999999 : rB);
     });
-  }, [students, selectedClass, academicClasses, selectedSession, academicSessions, selectedSection, academicSections, selectedGroup, academicGroups, searchQuery]);
+  }, [students, examineeSelections, selectedExamId, selectedClass, academicClasses, selectedSession, academicSessions, selectedSection, academicSections, selectedGroup, academicGroups, searchQuery]);
 
   // Map of examinee selection records for fast lookup: studentId -> ExamineeSelectionRecord
   const selectionMap = useMemo(() => {

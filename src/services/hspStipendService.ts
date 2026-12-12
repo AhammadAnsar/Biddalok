@@ -2,6 +2,7 @@ import { db } from '../db/database';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { DocumentService, fileToUint8Array } from './documentService';
 import { assertPermission } from '../security/guard';
+import { hasRolePermission } from '../security/permissions';
 import { recordAuditEvent } from '../security/auditLog';
 import { useAuthStore } from '../store/useAuthStore';
 import { useAppStore } from '../store/useAppStore';
@@ -27,6 +28,13 @@ import {
 import { Institution, MasterLookupItem, Student } from '../types';
 import { StudentEnrollmentRecord } from '../types/cca';
 import { Guardian, StudentGuardian } from '../store/useGuardianStore';
+import {
+  addFacilityToStudent,
+  findStipendFacilityItem,
+  isStipendFacilityItem,
+  removeFacilityFromStudent,
+  studentHasStipendFacility,
+} from '../utils/specialFacilityUtils';
 
 /**
  * Relationally determines whether a student's special facility corresponds to
@@ -78,6 +86,40 @@ export interface BulkRegisterHspResult {
   created: HspStipendApplication[];
   skippedExistingCount: number;
   updatedStudentIds: string[];
+}
+
+export interface BulkDeleteHspParams {
+  applicationIds: string[];
+  institutionId: string;
+  admissionSession?: string;
+  allowFinalizedDeletion?: boolean;
+}
+
+export interface BulkDeleteHspFailure {
+  applicationId: string;
+  reasonBn: string;
+}
+
+export interface BulkDeleteHspResult {
+  deletedIds: string[];
+  skippedFinalizedIds: string[];
+  notFoundIds: string[];
+  unauthorizedIds: string[];
+  failedItems: BulkDeleteHspFailure[];
+  affectedStudentIds: string[];
+  resetStudentIds: string[];
+}
+
+/**
+ * Determines whether an HSP Stipend application is finalized or officially recommended
+ * and therefore protected from routine/accidental removal unless explicitly authorized.
+ */
+export function isProtectedFinalizedHspApplication(app: HspStipendApplication): boolean {
+  return (
+    app.workflowStatus === 'finalized' ||
+    app.committeeReview?.decision === 'recommended' ||
+    Boolean(app.finalizedSnapshot)
+  );
 }
 
 export class HspSyncConflictException extends Error {
@@ -187,6 +229,35 @@ export const HspStipendService = {
       .where('institutionId')
       .equals(institutionId)
       .toArray();
+
+    // If the user created applications before entering Institution EIIN ('inst_default'),
+    // reconcile those orphan records seamlessly to the active institutionId so data never disappears.
+    if (institutionId !== 'inst_default') {
+      const legacyDefaultRows = await db.hspStipendApplications
+        .where('institutionId')
+        .equals('inst_default')
+        .toArray();
+      if (legacyDefaultRows.length > 0) {
+        const existingKeys = new Set(
+          list.map((a) => `${a.studentId}__${a.admissionSession}`)
+        );
+        const migrated: HspStipendApplication[] = [];
+        for (const row of legacyDefaultRows) {
+          const key = `${row.studentId}__${row.admissionSession}`;
+          if (!existingKeys.has(key)) {
+            const updatedRow: HspStipendApplication = {
+              ...row,
+              institutionId,
+            };
+            await db.hspStipendApplications.put(updatedRow).catch(() => {});
+            migrated.push(updatedRow);
+            existingKeys.add(key);
+          }
+        }
+        list.push(...migrated);
+      }
+    }
+
     return list.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
   },
 
@@ -306,10 +377,16 @@ export const HspStipendService = {
 
       const nextRevision = existing ? existing.revision + 1 : 1;
       const targetId = existing ? existing.id : application.id;
+      const derivedEntryMode =
+        application.father?.nidStatus === 'unavailable' ||
+        application.mother?.nidStatus === 'unavailable'
+          ? 'special'
+          : 'regular';
 
       const recordToPersist: HspStipendApplication = {
         ...application,
         id: targetId,
+        entryMode: derivedEntryMode,
         payment: sanitizedPayment,
         workflowStatus: existing?.workflowStatus === 'finalized' ? 'finalized' : 'draft',
         // Preserve finalizedSnapshot immutability if already finalized!
@@ -385,13 +462,24 @@ export const HspStipendService = {
       application.payment,
       application.guardianSelection
     );
+    const derivedEntryMode =
+      application.father?.nidStatus === 'unavailable' ||
+      application.mother?.nidStatus === 'unavailable'
+        ? 'special'
+        : 'regular';
     const candidate: HspStipendApplication = {
       ...application,
+      entryMode: derivedEntryMode,
       payment: sanitizedPayment,
     };
 
     const evidences = await this.listEvidences(candidate.id, candidate.institutionId);
-    const validation = validateHspApplicationForFinalization(candidate, evidences);
+    const masterBankPayments = useAppStore.getState().masterBankPayments;
+    const validation = validateHspApplicationForFinalization(
+      candidate,
+      evidences,
+      masterBankPayments
+    );
     if (!validation.isValid) {
       throw new Error(validation.errors[0]?.messageBn || 'চূড়ান্ত করার আগে আবশ্যক তথ্য ও প্রমাণপত্র পূর্ণ করুন।');
     }
@@ -401,6 +489,7 @@ export const HspStipendService = {
 
     const snapshot: HspFinalizedSnapshot = {
       templateVersion: candidate.templateVersion,
+      entryMode: derivedEntryMode,
       capturedAt: now,
       capturedByUserId: actor.userId,
       capturedByName: actor.name,
@@ -501,10 +590,17 @@ export const HspStipendService = {
     applicationId: string;
     institutionId: string;
     decision: HspCommitteeDecision;
+    presidentStaffId?: string;
     presidentNameBn?: string;
+    memberSourceType?: 'managing_committee' | 'sub_committee' | 'staff' | 'manual';
+    memberCommitteeId?: string;
+    memberRefId?: string;
+    memberRoleLabelBn?: string;
     memberNameBn?: string;
+    memberSecretaryAssignmentId?: string;
     memberSecretaryNameBn?: string;
     memberSecretaryStaffId?: string;
+    memberSecretaryDesignationBn?: string;
     remarks?: string;
     expectedRevision: number;
   }): Promise<HspStipendApplication> {
@@ -554,12 +650,27 @@ export const HspStipendService = {
           committeeReview: {
             ...existing.committeeReview,
             decision: params.decision,
+            presidentStaffId:
+              params.presidentStaffId ?? existing.committeeReview.presidentStaffId,
             presidentNameBn: params.presidentNameBn ?? existing.committeeReview.presidentNameBn,
+            memberSourceType:
+              params.memberSourceType ?? existing.committeeReview.memberSourceType,
+            memberCommitteeId:
+              params.memberCommitteeId ?? existing.committeeReview.memberCommitteeId,
+            memberRefId: params.memberRefId ?? existing.committeeReview.memberRefId,
+            memberRoleLabelBn:
+              params.memberRoleLabelBn ?? existing.committeeReview.memberRoleLabelBn,
             memberNameBn: params.memberNameBn ?? existing.committeeReview.memberNameBn,
+            memberSecretaryAssignmentId:
+              params.memberSecretaryAssignmentId ??
+              existing.committeeReview.memberSecretaryAssignmentId,
             memberSecretaryNameBn:
               params.memberSecretaryNameBn ?? existing.committeeReview.memberSecretaryNameBn,
             memberSecretaryStaffId:
               params.memberSecretaryStaffId ?? existing.committeeReview.memberSecretaryStaffId,
+            memberSecretaryDesignationBn:
+              params.memberSecretaryDesignationBn ??
+              existing.committeeReview.memberSecretaryDesignationBn,
             decidedAt: now,
             decidedByUserId: actor.userId,
             decidedByName: actor.name,
@@ -595,6 +706,8 @@ export const HspStipendService = {
       details: {
         ...sanitizeHspApplicationForAudit(updated),
         decision: params.decision,
+        memberRefId: updated.committeeReview.memberRefId,
+        memberSecretaryStaffId: updated.committeeReview.memberSecretaryStaffId,
       },
     });
 
@@ -617,7 +730,7 @@ export const HspStipendService = {
     const actor = getCurrentActorInfo();
     const now = new Date().toISOString();
 
-    return await db.transaction('rw', [db.hspStipendApplications, db.syncQueue], async () => {
+    const updated = await db.transaction('rw', [db.hspStipendApplications, db.syncQueue], async () => {
       const existing = await db.hspStipendApplications.get(applicationId);
       if (!existing || existing.institutionId !== institutionId) {
         throw new Error('আবেদন পাওয়া যায়নি।');
@@ -652,6 +765,117 @@ export const HspStipendService = {
       );
       return next;
     });
+
+    recordAuditEvent({
+      eventType: 'HSP_STIPEND_MUTATION',
+      userId: actor.userId,
+      username: actor.username,
+      role: actor.role,
+      action: 'HSP_PORTAL_STATUS_UPDATE',
+      status: 'SUCCESS',
+      details: {
+        ...sanitizeHspApplicationForAudit(updated),
+        hspMisSyncStatus: status,
+      },
+    });
+
+    return updated;
+  },
+
+  /**
+   * Permission-checked official report data service for institutional PDF exports.
+   * Always fetches verified unmasked database records (never relies on screen-masked DOM values)
+   * and logs an audit event with masked metadata.
+   */
+  async prepareOfficialPdfExportData(params: {
+    applications: HspStipendApplication[];
+    exportKind: 'register_pdf' | 'five_page_form_pdf';
+    requireUnmasked?: boolean;
+  }): Promise<{
+    records: HspStipendApplication[];
+    allowUnmasked: boolean;
+  }> {
+    const { applications, exportKind, requireUnmasked = true } = params;
+    const actor = getCurrentActorInfo();
+    const authState = useAuthStore.getState();
+    const canViewSensitive = hasRolePermission(
+      authState.activeRole,
+      'scholarships:view_sensitive',
+      authState.currentUser?.allowedModules
+    );
+
+    if (requireUnmasked && !canViewSensitive) {
+      recordAuditEvent({
+        eventType: 'PERMISSION_DENIED_MUTATION',
+        userId: actor.userId,
+        username: actor.username,
+        role: actor.role,
+        action: `HSP_OFFICIAL_PDF_EXPORT_${exportKind.toUpperCase()}`,
+        status: 'DENIED',
+        severity: 'HIGH',
+        details: {
+          exportKind,
+          recordCount: applications.length,
+          requiredPermission: 'scholarships:view_sensitive',
+        },
+      });
+      throw new Error(
+        'পূর্ণ এনআইডি ও ব্যাংক/এমএফএস হিসাব নম্বরসহ প্রাতিষ্ঠানিক পিডিএফ এক্সপোর্টের অনুমতি (scholarships:view_sensitive) আপনার অ্যাকাউন্টে নেই।'
+      );
+    }
+
+    // Re-read canonical verified database records whenever available so exports never use screen-masked strings
+    const verifiedRecords: HspStipendApplication[] = [];
+    for (const app of applications) {
+      try {
+        const fresh = await db.hspStipendApplications.get(app.id);
+        verifiedRecords.push(fresh || app);
+      } catch {
+        verifiedRecords.push(app);
+      }
+    }
+
+    recordAuditEvent({
+      eventType: 'HSP_STIPEND_SENSITIVE_EXPORT',
+      userId: actor.userId,
+      username: actor.username,
+      role: actor.role,
+      action: `HSP_OFFICIAL_PDF_EXPORT_${exportKind.toUpperCase()}`,
+      status: 'SUCCESS',
+      severity: 'MEDIUM',
+      details: {
+        exportKind,
+        recordCount: verifiedRecords.length,
+        unmaskedOfficialExport: canViewSensitive && requireUnmasked,
+        sampleApplicationIds: verifiedRecords.slice(0, 5).map((r) => r.id),
+      },
+    });
+
+    return {
+      records: verifiedRecords,
+      allowUnmasked: canViewSensitive && requireUnmasked,
+    };
+  },
+
+  /**
+   * Records an audit event when an authorized user reveals sensitive identifiers on screen.
+   */
+  recordSensitivePreviewToggle(revealed: boolean, surface: 'list_table' | 'register_modal', recordCount: number): void {
+    const actor = getCurrentActorInfo();
+    recordAuditEvent({
+      eventType: 'HSP_STIPEND_SENSITIVE_VIEW',
+      userId: actor.userId,
+      username: actor.username,
+      role: actor.role,
+      action: revealed ? 'HSP_UNMASK_ON_SCREEN' : 'HSP_MASK_ON_SCREEN',
+      status: 'SUCCESS',
+      severity: 'LOW',
+      details: {
+        surface,
+        revealed,
+        recordCount,
+      },
+    });
   },
 
   /**
@@ -673,7 +897,15 @@ export const HspStipendService = {
     const bytes =
       params.file instanceof File ? await fileToUint8Array(params.file) : params.file.bytes;
     const fileName = params.file.name;
-    const mimeType = params.file.type || 'application/octet-stream';
+    const inferMimeFromName = (name: string): string => {
+      const ext = (name.split('.').pop() || '').toLowerCase();
+      if (ext === 'pdf') return 'application/pdf';
+      if (ext === 'jpg' || ext === 'jpeg') return 'image/jpeg';
+      if (ext === 'png') return 'image/png';
+      if (ext === 'webp') return 'image/webp';
+      return 'application/octet-stream';
+    };
+    const mimeType = params.file.type || inferMimeFromName(fileName);
     const docId = `doc_hsp_${params.applicationId}_${params.evidenceType}_${Date.now()}`;
 
     const stored = await DocumentService.storeDocument(
@@ -757,106 +989,309 @@ export const HspStipendService = {
   /**
    * Deletes an HSP Stipend application & its evidence records permanently across Dexie,
    * desktop SQLite, legacy store mirror, and clears student stipend/specialFacility flags durably.
+   * Preserves student master records, guardians, academic records, and unrelated scholarships.
    */
-  async deleteApplication(applicationId: string, institutionId: string): Promise<void> {
+  async deleteApplication(
+    applicationId: string,
+    institutionId: string,
+    options?: { allowFinalizedDeletion?: boolean }
+  ): Promise<void> {
     assertPermission('scholarships:manage', 'Delete HSP Stipend Application', {
       institutionId,
       applicationId,
     });
-    const actor = getCurrentActorInfo();
+    const allowFinalized = Boolean(options?.allowFinalizedDeletion);
+    if (allowFinalized) {
+      assertPermission('scholarships:committee_decide', 'Delete Finalized HSP Stipend Application', {
+        institutionId,
+        applicationId,
+      });
+    }
 
     const target = await db.hspStipendApplications.get(applicationId);
     if (!target) return;
     if (target.institutionId !== institutionId) {
       throw new Error('অন্য প্রতিষ্ঠানের আবেদন মুছা অনুমোদিত নয়।');
     }
+    if (isProtectedFinalizedHspApplication(target) && !allowFinalized) {
+      throw new Error(
+        'চূড়ান্ত বা সুপারিশকৃত উপবৃত্তি আবেদন সরাসরি মুছা যাবে না। কেবল অনুমোদিত কর্তৃপক্ষ এটি বাদ দিতে পারবেন।'
+      );
+    }
 
-    await db.transaction(
-      'rw',
-      [db.hspStipendApplications, db.hspStipendEvidences, db.syncQueue],
-      async () => {
-        await db.hspStipendApplications.delete(applicationId);
-        const evs = await db.hspStipendEvidences
-          .where('applicationId')
-          .equals(applicationId)
-          .toArray();
-        if (evs.length > 0) {
-          await db.hspStipendEvidences.bulkDelete(evs.map((e) => e.id));
-        }
-        await enqueueIdempotentSyncOp(
-          institutionId,
-          'hspStipendApplications',
-          'delete',
-          applicationId,
-          target.revision + 1,
-          { id: applicationId }
-        );
-      }
+    const result = await this.bulkDeleteApplications({
+      applicationIds: [applicationId],
+      institutionId,
+      allowFinalizedDeletion: allowFinalized,
+    });
+
+    if (result.failedItems.length > 0) {
+      throw new Error(result.failedItems[0].reasonBn);
+    }
+  },
+
+  /**
+   * Bulk deletes selected HSP Stipend applications inside an atomic Dexie transaction.
+   * - Enforces permission, institution, session, and finalized/recommended record boundaries.
+   * - Never deletes or mutates student master data, guardians, academic records, or other scholarships.
+   * - Clears student stipend flags & stipend specialFacility ONLY when zero stipend apps remain for that student.
+   * - Handles partial failures transparently and logs a sanitized audit event.
+   */
+  async bulkDeleteApplications(params: BulkDeleteHspParams): Promise<BulkDeleteHspResult> {
+    const {
+      applicationIds,
+      institutionId,
+      admissionSession,
+      allowFinalizedDeletion = false,
+    } = params;
+
+    assertPermission('scholarships:manage', 'Bulk Delete HSP Stipend Applications', {
+      institutionId,
+      count: applicationIds?.length || 0,
+    });
+
+    if (allowFinalizedDeletion) {
+      assertPermission(
+        'scholarships:committee_decide',
+        'Bulk Delete Finalized HSP Stipend Applications',
+        { institutionId, count: applicationIds?.length || 0 }
+      );
+    }
+
+    const uniqueIds = Array.from(
+      new Set((applicationIds || []).map((id) => (id || '').trim()).filter(Boolean))
     );
 
-    // 1. Delete from desktop SQLite mirror if active
-    DatabaseProvider.bulkDelete('hsp_stipend_applications', [applicationId]).catch(() => {});
+    const result: BulkDeleteHspResult = {
+      deletedIds: [],
+      skippedFinalizedIds: [],
+      notFoundIds: [],
+      unauthorizedIds: [],
+      failedItems: [],
+      affectedStudentIds: [],
+      resetStudentIds: [],
+    };
 
-    // 2. Purge any matching legacy hspStipends entries so migration never resurrects the deleted record
+    if (uniqueIds.length === 0) {
+      return result;
+    }
+
+    const actor = getCurrentActorInfo();
+    const fetched = await db.hspStipendApplications.bulkGet(uniqueIds);
+    const eligibleTargets: HspStipendApplication[] = [];
+
+    uniqueIds.forEach((id, idx) => {
+      const target = fetched[idx];
+      if (!target) {
+        result.notFoundIds.push(id);
+        return;
+      }
+      if (target.institutionId !== institutionId) {
+        result.unauthorizedIds.push(id);
+        return;
+      }
+      if (
+        admissionSession &&
+        target.admissionSession &&
+        target.admissionSession.trim() !== admissionSession.trim()
+      ) {
+        result.unauthorizedIds.push(id);
+        return;
+      }
+      if (isProtectedFinalizedHspApplication(target) && !allowFinalizedDeletion) {
+        result.skippedFinalizedIds.push(id);
+        return;
+      }
+      eligibleTargets.push(target);
+    });
+
+    if (eligibleTargets.length === 0) {
+      return result;
+    }
+
+    const eligibleIds = eligibleTargets.map((t) => t.id);
+
+    // 1. Atomic Dexie transaction for applications, linked proof evidences, and sync queue ops
+    try {
+      await db.transaction(
+        'rw',
+        [db.hspStipendApplications, db.hspStipendEvidences, db.syncQueue],
+        async () => {
+          await db.hspStipendApplications.bulkDelete(eligibleIds);
+          const evs = await db.hspStipendEvidences
+            .where('applicationId')
+            .anyOf(eligibleIds)
+            .toArray();
+          if (evs.length > 0) {
+            await db.hspStipendEvidences.bulkDelete(evs.map((e) => e.id));
+          }
+          for (const target of eligibleTargets) {
+            await enqueueIdempotentSyncOp(
+              institutionId,
+              'hspStipendApplications',
+              'delete',
+              target.id,
+              target.revision + 1,
+              { id: target.id }
+            );
+          }
+        }
+      );
+      result.deletedIds = eligibleIds;
+    } catch {
+      // Fallback: attempt per-record deletion to report partial failures transparently
+      for (const target of eligibleTargets) {
+        try {
+          await db.transaction(
+            'rw',
+            [db.hspStipendApplications, db.hspStipendEvidences, db.syncQueue],
+            async () => {
+              await db.hspStipendApplications.delete(target.id);
+              const evs = await db.hspStipendEvidences
+                .where('applicationId')
+                .equals(target.id)
+                .toArray();
+              if (evs.length > 0) {
+                await db.hspStipendEvidences.bulkDelete(evs.map((e) => e.id));
+              }
+              await enqueueIdempotentSyncOp(
+                institutionId,
+                'hspStipendApplications',
+                'delete',
+                target.id,
+                target.revision + 1,
+                { id: target.id }
+              );
+            }
+          );
+          result.deletedIds.push(target.id);
+        } catch (itemErr: any) {
+          result.failedItems.push({
+            applicationId: target.id,
+            reasonBn: itemErr?.message || 'আবেদনটি মুছে ফেলতে ব্যর্থ হয়েছে।',
+          });
+        }
+      }
+    }
+
+    const deletedSet = new Set(result.deletedIds);
+    const deletedTargets = eligibleTargets.filter((t) => deletedSet.has(t.id));
+    if (deletedTargets.length === 0) {
+      return result;
+    }
+
+    // 2. Delete from desktop SQLite mirror if active
+    DatabaseProvider.bulkDelete('hsp_stipend_applications', result.deletedIds).catch(() => {});
+
+    // 3. Purge any matching legacy hspStipends entries so migration never resurrects deleted records
     const storeState = useAppStore.getState();
     const legacyList = storeState.hspStipends || [];
-    const nextLegacy = legacyList.filter(
-      (r) =>
-        r.id !== applicationId &&
-        r.id !== target.migratedFromLegacyId &&
-        !(
-          r.studentId === target.studentId &&
-          (!target.admissionSession || (r.sessionYear || '').trim() === target.admissionSession)
-        )
+    const deletedLegacyIds = new Set(
+      deletedTargets
+        .map((t) => t.migratedFromLegacyId)
+        .filter((v): v is string => Boolean(v))
     );
+    const nextLegacy = legacyList.filter((r) => {
+      if (deletedSet.has(r.id) || deletedLegacyIds.has(r.id)) return false;
+      const matchesDeletedStudentSession = deletedTargets.some(
+        (t) =>
+          r.studentId === t.studentId &&
+          (!t.admissionSession || (r.sessionYear || '').trim() === t.admissionSession)
+      );
+      return !matchesDeletedStudentSession;
+    });
     if (nextLegacy.length !== legacyList.length) {
       useAppStore.setState({ hspStipends: nextLegacy });
       DatabaseProvider.saveSettings('hspStipends', nextLegacy).catch(() => {});
     }
 
-    recordAuditEvent({
-      eventType: 'HSP_STIPEND_MUTATION',
-      userId: actor.userId,
-      username: actor.username,
-      role: actor.role,
-      action: 'HSP_STIPEND_DELETE',
-      status: 'SUCCESS',
-      details: sanitizeHspApplicationForAudit(target),
-    });
+    // 4. Record sanitized audit log (single vs bulk)
+    if (deletedTargets.length === 1 && uniqueIds.length === 1) {
+      recordAuditEvent({
+        eventType: 'HSP_STIPEND_MUTATION',
+        userId: actor.userId,
+        username: actor.username,
+        role: actor.role,
+        action: 'HSP_STIPEND_DELETE',
+        status: 'SUCCESS',
+        details: sanitizeHspApplicationForAudit(deletedTargets[0]),
+      });
+    } else {
+      recordAuditEvent({
+        eventType: 'HSP_STIPEND_MUTATION',
+        userId: actor.userId,
+        username: actor.username,
+        role: actor.role,
+        action: 'HSP_STIPEND_BULK_DELETE',
+        status: result.failedItems.length > 0 && deletedTargets.length === 0 ? 'FAILED' : 'SUCCESS',
+        details: {
+          institutionId,
+          partialFailure: result.failedItems.length > 0,
+          requestedCount: uniqueIds.length,
+          deletedCount: deletedTargets.length,
+          skippedFinalizedCount: result.skippedFinalizedIds.length,
+          notFoundCount: result.notFoundIds.length,
+          unauthorizedCount: result.unauthorizedIds.length,
+          failedCount: result.failedItems.length,
+          deletedApplicationIds: result.deletedIds,
+          deletedStudentIds: Array.from(new Set(deletedTargets.map((t) => t.studentId))),
+        },
+      });
+    }
 
-    // 3. Reset student stipend flags AND stipend specialFacility durably if no remaining HSP apps exist
-    const remaining = await db.hspStipendApplications
-      .where('studentId')
-      .equals(target.studentId)
-      .filter((a) => a.institutionId === institutionId)
-      .count();
+    // 5. Reset student stipend flags & stipend specialFacility ONLY when zero remaining HSP apps exist
+    //    (Never deletes student master record, guardian info, academic records, or unrelated scholarships)
+    const affectedStudentIds = Array.from(new Set(deletedTargets.map((t) => t.studentId)));
+    result.affectedStudentIds = affectedStudentIds;
 
-    if (remaining === 0) {
+    const studentIdsToReset = new Set<string>();
+    for (const studentId of affectedStudentIds) {
+      const remaining = await db.hspStipendApplications
+        .where('studentId')
+        .equals(studentId)
+        .filter((a) => a.institutionId === institutionId)
+        .count();
+      if (remaining === 0) {
+        studentIdsToReset.add(studentId);
+      }
+    }
+
+    if (studentIdsToReset.size > 0) {
       const facilitiesMaster = storeState.masterFacilities || [];
-      let updatedStudent: Student | null = null;
+      const updatedStudentsList: Student[] = [];
       const nextStudents = (storeState.students || []).map((st) => {
-        if (st.id !== target.studentId) return st;
-        const hasStipendFacility = isStipendFacilityMatch(
-          st.specialFacilityId,
-          st.specialFacility,
-          facilitiesMaster
-        );
-        updatedStudent = {
+        if (!studentIdsToReset.has(st.id)) return st;
+        const hasStipendFacility = studentHasStipendFacility(st, facilitiesMaster);
+        const facilityPatch = hasStipendFacility
+          ? removeFacilityFromStudent(
+              st,
+              (id, item) => id === 'fac_stipend' || Boolean(item && isStipendFacilityItem(item)),
+              facilitiesMaster,
+              true
+            )
+          : {};
+        const updatedStudent: Student = {
           ...st,
           stipendEligible: false,
           isStipend: false,
           stipend: false,
-          ...(hasStipendFacility ? { specialFacilityId: '', specialFacility: '' } : {}),
+          ...facilityPatch,
         };
+        updatedStudentsList.push(updatedStudent);
         return updatedStudent;
       });
 
-      if (updatedStudent) {
+      if (updatedStudentsList.length > 0) {
+        result.resetStudentIds = updatedStudentsList.map((s) => s.id);
         useAppStore.setState({ students: nextStudents });
-        await db.students.put(updatedStudent).catch(() => {});
-        DatabaseProvider.insertOrReplace('students', updatedStudent).catch(() => {});
+        await db.students.bulkPut(updatedStudentsList).catch(() => {});
+        for (const st of updatedStudentsList) {
+          DatabaseProvider.insertOrReplace('students', st).catch(() => {});
+        }
       }
     }
+
+    return result;
   },
 
   /**
@@ -946,6 +1381,7 @@ export const HspStipendService = {
         staff: storeState.staff || [],
         classTeacherAssignments: storeState.classTeacherAssignments || [],
         managingCommittee: storeState.managingCommittee,
+        managingCommitteesList: storeState.managingCommitteesList || [],
         subCommittees: storeState.subCommittees || [],
         priorApplications: existingApps.filter((a) => a.studentId === student.id),
         explicitAdmissionSession: admissionSession,
@@ -1024,37 +1460,27 @@ export const HspStipendService = {
       });
     }
 
-    // Relationally sync stipend flag & specialFacilityId from masterFacilities on students
+    // Relationally sync stipend flag & append stipend facility (preserving Revenue Scholarship & all other facilities!)
     const facilitiesMaster = params.masterFacilities || storeState.masterFacilities || [];
-    const stipendMasterItem =
-      facilitiesMaster.find((f) => f.id === 'fac_stipend') ||
-      facilitiesMaster.find((f) =>
-        `${f.name} ${f.nameBn}`.toLowerCase().includes('stipend') ||
-        `${f.name} ${f.nameBn}`.includes('উপবৃত্তি')
-      );
+    const stipendMasterItem = findStipendFacilityItem(facilitiesMaster);
 
     const targetIdSet = new Set(updatedStudentIds);
     const currentStudents = useAppStore.getState().students || [];
     const changedStudents: Student[] = [];
     const nextStudents = currentStudents.map((st) => {
       if (!targetIdSet.has(st.id)) return st;
-      const alreadyHasStipendFac = isStipendFacilityMatch(
-        st.specialFacilityId,
-        st.specialFacility,
-        facilitiesMaster
-      );
+      const alreadyHasStipendFac = studentHasStipendFacility(st, facilitiesMaster);
       if (st.stipendEligible && st.isStipend && alreadyHasStipendFac) return st;
+      const facilityPatch =
+        stipendMasterItem && !alreadyHasStipendFac
+          ? addFacilityToStudent(st, stipendMasterItem.id, facilitiesMaster, true)
+          : {};
       const updatedSt: Student = {
         ...st,
         stipendEligible: true,
         isStipend: true,
         stipend: true,
-        ...(stipendMasterItem && !alreadyHasStipendFac
-          ? {
-              specialFacilityId: stipendMasterItem.id,
-              specialFacility: stipendMasterItem.nameBn || stipendMasterItem.name,
-            }
-          : {}),
+        ...facilityPatch,
       };
       changedStudents.push(updatedSt);
       return updatedSt;
@@ -1070,8 +1496,8 @@ export const HspStipendService = {
   },
 
   /**
-   * Synchronizes students whose specialFacility was set to Stipend (via Bulk Edit or Enrollment)
-   * directly into the HSP Stipend Register in Dexie (idempotently, zero duplicates).
+   * Synchronizes students whose specialFacility / specialFacilityIds include Stipend
+   * (via Bulk Edit or Enrollment) directly into the HSP Stipend Register in Dexie (idempotently, zero duplicates).
    */
   async syncStudentsWithStipendFacility(
     studentsList: Student[],
@@ -1081,7 +1507,7 @@ export const HspStipendService = {
     const storeState = useAppStore.getState();
     const facilities = masterFacilities || storeState.masterFacilities || [];
     const eligibleStudents = (studentsList || []).filter((s) =>
-      isStipendFacilityMatch(s.specialFacilityId, s.specialFacility, facilities)
+      studentHasStipendFacility(s, facilities)
     );
     if (eligibleStudents.length === 0) {
       return { created: [], skippedExistingCount: 0, updatedStudentIds: [] };

@@ -13,6 +13,7 @@ import {
   normalizeDigitsPreserveLeadingZeros,
 } from '../../pages/scholarships/hsp/hspValidation';
 import { resolveInstitutionId } from '../../pages/scholarships/hsp/hspDataResolver';
+import { useAppStore } from '../../store/useAppStore';
 
 export const HSP_STIPEND_MIGRATION_VERSION = 1701;
 
@@ -288,7 +289,14 @@ export function convertLegacyRecordToHspApplication(
       memberRefId: legacy.guardianRepStaffId,
       memberNameBn: legacy.guardianRepName || '',
       memberSecretaryStaffId: legacy.classTeacherStaffId,
-      memberSecretaryNameBn: '',
+      memberSecretaryNameBn: legacy.classTeacherStaffId
+        ? (() => {
+            const stf = (useAppStore.getState().staff || []).find(
+              (s) => s.id === legacy.classTeacherStaffId
+            );
+            return stf?.nameBn || stf?.name || '';
+          })()
+        : '',
       decidedAt: legacy.recommendationDate,
       decisionHistory: [],
     },

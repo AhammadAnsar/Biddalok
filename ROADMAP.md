@@ -6,17 +6,19 @@ This roadmap transparently distinguishes between **verified implemented capabili
 
 ## Current Status — v1.1.0 (Implemented & Verified)
 
-- **Offline-First Local Core:** Electron Desktop (`better-sqlite3` v6) + Web/PWA (`Dexie.js` IndexedDB v17) with offline-bundled Bengali fonts and zero mandatory cloud dependency.
-- **Student Lifecycle (Core):** Admission & enrollment, student directory & profile modal, guardian workspace, daily student attendance, CR-80 student ID cards (front/back), student follow-up campaigns & home visit registers, bulk Excel import/export.
+- **Offline-First Local Core:** Electron Desktop (`better-sqlite3` v7) + Web/PWA (`Dexie.js` IndexedDB v18) with offline-bundled Bengali fonts and zero mandatory cloud dependency.
+- **Student Lifecycle (Core):** Admission & enrollment, student directory & profile modal, guardian workspace, daily student attendance, CR-80 student ID cards (front/back), student follow-up campaigns & home visit registers, bulk Excel import/export, and PDF student reports.
+- **Student Withdrawal & Transfer Certificate (TC):** Public (`#/public/tc-apply`) and office TC application intake, review/clearance workflow, atomic certificate numbering, Transfer Certificate, Acknowledgement Receipt, Official Letter, and paginated Distribution Register PDFs, delivery tracking, certificate archive, and public QR verification (`#/verify/tc/:token`).
 - **Academic & Curriculum:** Class, section, group, session, admission year management; NCTB curriculum and subject mapping; Bangladesh Division → Union administrative geography.
-- **Examination & Result Engine:** Exam terms/settings, routine builder, admit cards, seat planning, CQ/MCQ/Practical/Continuous mark entry grid, Bangladesh secondary GPA/grade computation, tabulation sheets, merit lists, mark sheets, and certificates.
-- **Scholarships & Stipends:** PMEAT Harmonized Stipend Program (HSP) 30-question form workflow with evidence attachments & committee decisions, plus DSHE revenue scholarships and PDF registers.
+- **Examination & Result Engine:** Internal & public exam workspaces, exam terms/settings, routine builder, admit cards, seat planning, examinee attendance, CQ/MCQ/Practical/Continuous mark entry grid, Bangladesh secondary GPA/grade computation, tabulation sheets, merit lists, mark sheets, and certificates.
+- **Scholarships & Stipends:** PMEAT Harmonized Stipend Program (HSP) 30-question form workflow, evidence attachments, committee decisions, Parent NID Certificate issuance, paginated registers, DSHE revenue & other scholarships, and Relational Authority Logo Manager.
+- **Institutional Website Management & Publishing:** Single-source public website projection (`websitePublicProjector.ts`) with automated `verifyNoPrivateDataLeakage()` gate; Mode A static HTML/CSS/JS ZIP & GitHub → Cloudflare Pages deployment; Mode B integrated Node.js public site (`#/site`, `/api/public/website`).
 - **HR, Staff & Payroll:** Staff profiles, designations, Bangladesh pay scale grades, teacher assignments, attendance, leave requests, payroll calculation/slips, staff ID cards.
 - **Managing Committee Governance:** Roster, election workflow, meetings & digital resolutions, sub-committees, inspection print kit.
 - **Co-Curricular Activities (CCAM):** Official DSHE 36-activity catalog, clubs/scouts, event calendar, competition groups, chest numbers, multi-judge scoring, jersey assignments, daily assembly logs.
 - **Finance & Accounting:** Chart of accounts, fiscal periods, fee heads, student invoices, receipts, double-entry journals, concessions, refunds.
-- **Testimonials & Verification:** Testimonial issuance with serial tracking and QR verification view.
-- **Desktop Encrypted Backup & Restore:** AES-256-GCM + PBKDF2-SHA-256 backup export, dry-run validation, conflict detection, restore, and emergency rollback.
+- **Testimonials & Verification:** Testimonial issuance with serial tracking and QR verification view (`#/verify/testimonial/:token`).
+- **Desktop Encrypted Backup & Restore:** AES-256-GCM + PBKDF2-SHA-256 backup export (mandatory user passphrase), dry-run validation, conflict detection, restore, and emergency rollback.
 
 ---
 
@@ -31,7 +33,7 @@ Most critical Phase 1 security remediations (PBKDF2 browser auth, removal of har
 
 ---
 
-## Short-Term Milestone — v1.2 (Sync Completion, QA & Core Extensions)
+## Short-Term Milestone — v1.2 (Sync Completion, QA & Remaining Domain Modules)
 
 ### Stabilize Partially Implemented Subsystems
 - **Optional PostgreSQL Sync Server (`src/server/routes/api.ts`, `src/services/SyncService.ts`):**
@@ -41,10 +43,8 @@ Most critical Phase 1 security remediations (PBKDF2 browser auth, removal of har
 
 ### Planned Domain Modules (from `src/data/capabilityRegistry.ts`)
 - **Student Promotion:** End-of-year batch class promotion preserving historical session enrollments (`enrollments` table).
-- **Student Transfer (TC):** Transfer certificate issuance, clearance checks, and status transition.
-- **Student Withdrawal:** Formal dropout/withdrawal recording linked with Student Follow-up outcomes.
+- **Student Inter-Section / Inter-Class Transfer Workflows:** Dedicated academic transfer screen beyond withdrawal/TC.
 - **Student Discipline:** Incident and conduct log linked to student profiles and guardian notices.
-- **Student Documents Vault:** Dedicated document registry & verification view built on `DocumentService`.
 - **Alumni Registry:** Graduated student archive linked to past board exam results and testimonials.
 - **Hostel & Dormitory Management:** Room allocation, resident tracking, and hostel fee integration.
 

@@ -31,6 +31,7 @@ interface SubModuleGridProps {
   descriptionEn: string;
   descriptionBn: string;
   modules: SubModule[];
+  hideHeader?: boolean;
 }
 
 export const SubModuleGrid: React.FC<SubModuleGridProps> = ({
@@ -39,6 +40,7 @@ export const SubModuleGrid: React.FC<SubModuleGridProps> = ({
   descriptionEn,
   descriptionBn,
   modules,
+  hideHeader = false,
 }) => {
   const navigate = useNavigate();
   const { language } = useAppStore();
@@ -59,24 +61,26 @@ export const SubModuleGrid: React.FC<SubModuleGridProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
-            {isBn ? titleBn : titleEn}
-          </h1>
-          <p className="text-slate-500 mt-1 text-sm">
-            {isBn ? descriptionBn : descriptionEn}
-          </p>
+      {!hideHeader && (
+        <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+              {isBn ? titleBn : titleEn}
+            </h1>
+            <p className="text-slate-500 mt-1 text-sm">
+              {isBn ? descriptionBn : descriptionEn}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 px-3 py-1.5 rounded-xl font-medium w-fit shrink-0">
+            <Layers className="w-4 h-4 text-indigo-600" />
+            <span>
+              {isBn
+                ? `${activeCount}টি সক্রিয় / মোট ${modules.length}টি মডিউল`
+                : `${activeCount} Active of ${modules.length} Modules`}
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200/80 px-3 py-1.5 rounded-xl font-medium w-fit shrink-0">
-          <Layers className="w-4 h-4 text-indigo-600" />
-          <span>
-            {isBn
-              ? `${activeCount}টি সক্রিয় / মোট ${modules.length}টি মডিউল`
-              : `${activeCount} Active of ${modules.length} Modules`}
-          </span>
-        </div>
-      </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
         {modules.map((mod) => {

@@ -34,7 +34,11 @@ import {
   CcaDailyAssemblyLog,
   CcaJerseyAssignment,
   HspStipendApplication,
-  HspEvidenceAttachment
+  HspEvidenceAttachment,
+  TransferApplication,
+  TransferCertificateRecord,
+  TransferDeliveryRecord,
+  DocumentSequenceCounter
 } from '../types';
 
 export class BiddalokDB extends Dexie {
@@ -111,6 +115,12 @@ export class BiddalokDB extends Dexie {
   // PMEAT Harmonized Stipend Program (HSP) Tables (Version 17)
   hspStipendApplications!: Table<HspStipendApplication, string>;
   hspStipendEvidences!: Table<HspEvidenceAttachment, string>;
+
+  // Student Withdrawal & Transfer Certificate (TC) Tables (Version 18)
+  tcApplications!: Table<TransferApplication, string>;
+  transferCertificates!: Table<TransferCertificateRecord, string>;
+  transferDeliveries!: Table<TransferDeliveryRecord, string>;
+  documentSequences!: Table<DocumentSequenceCounter, string>;
   
   constructor() {
     super('BiddalokDB');
@@ -515,6 +525,18 @@ export class BiddalokDB extends Dexie {
         'id, institutionId, studentId, admissionSession, currentSessionId, templateVersion, workflowStatus, hspMisSyncStatus, updatedAt, &[institutionId+studentId+admissionSession], [institutionId+workflowStatus], [studentId+templateVersion]',
       hspStipendEvidences:
         'id, applicationId, institutionId, studentId, evidenceType, documentId, sha256, [applicationId+evidenceType], [institutionId+studentId]'
+    });
+
+    // Version 18 (Student Withdrawal, Transfer Certificates, Deliveries & Atomic Document Sequences)
+    this.version(18).stores({
+      tcApplications:
+        'id, &applicationNo, institutionId, studentId, enrollmentId, academicSessionId, status, source, applicationDate, certificateId, deliveryId, [studentId+academicSessionId], [institutionId+status]',
+      transferCertificates:
+        'id, &tcNumber, &verificationToken, applicationId, institutionId, studentId, issueDate, status, [institutionId+status], [studentId+status]',
+      transferDeliveries:
+        'id, &certificateId, applicationId, institutionId, studentId, deliveryDate, confirmationStatus, [institutionId+confirmationStatus], [institutionId+deliveryDate]',
+      documentSequences:
+        'id, &scopeKey, year'
     });
   }
 }

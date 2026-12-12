@@ -69,6 +69,8 @@ export const DOMAIN_REGISTRY = [
   'masterPublicExams',
   'masterCommitteeTypes',
   'masterBankPayments',
+  'masterParas',
+  'masterHouseNames',
   'staffDesignations',
   'staffSubjects',
   'shifts',
@@ -81,7 +83,11 @@ export const DOMAIN_REGISTRY = [
   'ccaTeamEntries',
   'ccaEventParticipants',
   'ccaJudgeScores',
-  'ccaDailyAssemblyLogs'
+  'ccaDailyAssemblyLogs',
+  'tcApplications',
+  'transferCertificates',
+  'transferDeliveries',
+  'documentSequences'
 ] as const;
 
 export type DomainName = typeof DOMAIN_REGISTRY[number];

@@ -18,6 +18,7 @@ export type ViewPermission =
   | 'view:activities'
   | 'view:support'
   | 'view:institution'
+  | 'view:website'
   | 'view:system_admin';
 
 export type ActionPermission =
@@ -26,6 +27,16 @@ export type ActionPermission =
   | 'students:delete'
   | 'students:import'
   | 'students:export'
+  | 'withdrawal:view'
+  | 'withdrawal:create'
+  | 'withdrawal:review'
+  | 'withdrawal:financial_clear'
+  | 'withdrawal:approve'
+  | 'withdrawal:issue'
+  | 'withdrawal:deliver'
+  | 'withdrawal:export_register'
+  | 'withdrawal:revoke_correct'
+  | 'withdrawal:manage_settings'
   | 'academic:manage'
   | 'examination:marks_entry'
   | 'examination:admit_card'
@@ -61,6 +72,9 @@ export type ActionPermission =
   | 'cca:verify_assembly'
   | 'institution:edit_settings'
   | 'institution:edit_branding'
+  | 'website:manage'
+  | 'website:publish'
+  | 'website:deploy'
   | 'backup:export'
   | 'backup:import'
   | 'database:reset'
@@ -96,6 +110,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:activities',
     'view:support',
     'view:institution',
+    'view:website',
     'view:system_admin',
     // All actions
     'students:create',
@@ -103,6 +118,16 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'students:delete',
     'students:import',
     'students:export',
+    'withdrawal:view',
+    'withdrawal:create',
+    'withdrawal:review',
+    'withdrawal:financial_clear',
+    'withdrawal:approve',
+    'withdrawal:issue',
+    'withdrawal:deliver',
+    'withdrawal:export_register',
+    'withdrawal:revoke_correct',
+    'withdrawal:manage_settings',
     'academic:manage',
     'examination:marks_entry',
     'examination:admit_card',
@@ -138,6 +163,9 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'cca:verify_assembly',
     'institution:edit_settings',
     'institution:edit_branding',
+    'website:manage',
+    'website:publish',
+    'website:deploy',
     'backup:export',
     'backup:import',
     'database:reset',
@@ -162,12 +190,23 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:activities',
     'view:support',
     'view:institution',
+    'view:website',
     // Actions for institutional head/admin (no database:reset or system_admin root)
     'students:create',
     'students:edit',
     'students:delete',
     'students:import',
     'students:export',
+    'withdrawal:view',
+    'withdrawal:create',
+    'withdrawal:review',
+    'withdrawal:financial_clear',
+    'withdrawal:approve',
+    'withdrawal:issue',
+    'withdrawal:deliver',
+    'withdrawal:export_register',
+    'withdrawal:revoke_correct',
+    'withdrawal:manage_settings',
     'academic:manage',
     'examination:marks_entry',
     'examination:admit_card',
@@ -202,6 +241,9 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'cca:manage_assembly',
     'cca:verify_assembly',
     'institution:edit_settings',
+    'website:manage',
+    'website:publish',
+    'website:deploy',
     'backup:export',
     'users:manage',
     'security:audit_view',
@@ -219,7 +261,10 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:communication',
     'view:activities',
     'view:support',
-    // Teacher specific actions (can draft/prepare HSP applications, NOT decide committee approval)
+    // Teacher specific actions (can draft/prepare HSP & TC applications, NOT approve/issue)
+    'withdrawal:view',
+    'withdrawal:create',
+    'withdrawal:review',
     'scholarships:manage',
     'examination:marks_entry',
     'examination:admit_card',
@@ -242,7 +287,11 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:finance',
     'view:hr',
     'view:support',
-    // Accountant actions
+    // Accountant actions (can verify financial clearance & export register, NOT approve/issue)
+    'withdrawal:view',
+    'withdrawal:review',
+    'withdrawal:financial_clear',
+    'withdrawal:export_register',
     'finance:create',
     'finance:edit',
     'finance:view_reports',
@@ -255,6 +304,9 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:students',
     'view:activities',
     'view:support',
+    'withdrawal:view',
+    'withdrawal:create',
+    'withdrawal:deliver',
     'cca:register_participants',
     'cca:manage_assembly',
     'hr:attendance',
@@ -281,6 +333,7 @@ export const MODULE_VIEW_PERMISSION_MAP: Record<string, ViewPermission> = {
   activities: 'view:activities',
   support: 'view:support',
   institution: 'view:institution',
+  website: 'view:website',
   system: 'view:system_admin',
 };
 
@@ -322,6 +375,7 @@ export function hasRolePermission(
     const prefix = permission.split(':')[0];
     if (prefix && prefix !== 'support') {
       const mappedModule = prefix === 'examination' ? 'examination'
+        : prefix === 'withdrawal' ? 'students'
         : prefix === 'backup' || prefix === 'database' || prefix === 'security' || prefix === 'users' ? 'system'
         : prefix;
 

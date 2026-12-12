@@ -499,14 +499,9 @@ export const SystemAdmin: React.FC = () => {
               <Shield className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
-                  {isBn ? BN_DICT['system_administration'] : EN_DICT['system_administration']}
-                </h1>
-                <span className="bg-slate-100 text-slate-700 font-mono text-xs px-2.5 py-0.5 rounded-full font-semibold border border-slate-200">
-                  v{packageJson.version}
-                </span>
-              </div>
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+                {isBn ? BN_DICT['system_administration'] : EN_DICT['system_administration']}
+              </h1>
               <p className="text-xs text-slate-500 mt-0.5">
                 {isBn ? BN_DICT['manage_local_database_backup_s'] : EN_DICT['manage_local_database_backup_s']}
               </p>

@@ -31,6 +31,32 @@ import {
   createEmptyPaymentDetails,
   normalizeDigitsPreserveLeadingZeros,
 } from './hspValidation';
+import { isClassMatch, isSectionMatch } from '../../../utils/academicRelations';
+
+export const MISSING_CLASS_TEACHER_MESSAGE_BN =
+  'এই শ্রেণির শ্রেণি শিক্ষক নির্ধারণ করা হয়নি। শিক্ষক বণ্টন থেকে নির্ধারণ করুন।';
+
+export interface HspClassTeacherResolution {
+  status: 'resolved' | 'missing' | 'conflict';
+  assignment?: ClassTeacherAssignment;
+  teacher?: StaffMember;
+  conflictingAssignments?: Array<{
+    assignment: ClassTeacherAssignment;
+    teacher?: StaffMember;
+  }>;
+  messageBn?: string;
+}
+
+export interface HspEligibleCommitteeMember {
+  id: string;
+  sourceType: 'managing_committee' | 'sub_committee';
+  committeeId: string;
+  committeeTitleBn: string;
+  nameBn: string;
+  roleKey: string;
+  roleLabelBn: string;
+  designationBn?: string;
+}
 
 export interface HspResolutionContext {
   institution: Institution;
@@ -47,6 +73,7 @@ export interface HspResolutionContext {
   staff?: StaffMember[];
   classTeacherAssignments?: ClassTeacherAssignment[];
   managingCommittee?: ManagingCommitteeInfo;
+  managingCommitteesList?: ManagingCommitteeInfo[];
   subCommittees?: SubCommittee[];
   priorApplications?: HspStipendApplication[];
   explicitAdmissionSession?: string;
@@ -172,6 +199,427 @@ export function resolveInstitutionId(institution: Institution): string {
   );
 }
 
+function isIsoDateExpired(dateStr?: string, referenceIsoDate?: string): boolean {
+  if (!dateStr || !dateStr.trim()) return false;
+  const parsed = Date.parse(dateStr.trim());
+  if (Number.isNaN(parsed)) return false;
+  const ref = referenceIsoDate ? Date.parse(referenceIsoDate) : Date.now();
+  const refDay = new Date(ref).toISOString().slice(0, 10);
+  const targetDay = new Date(parsed).toISOString().slice(0, 10);
+  return targetDay < refDay;
+}
+
+function isStaffEligibleAsClassTeacher(teacher?: StaffMember): boolean {
+  if (!teacher) return false;
+  const st = (teacher.status || 'active').toLowerCase();
+  if (st === 'retired' || st === 'transferred' || st === 'suspended' || st === 'inactive') {
+    return false;
+  }
+  return true;
+}
+
+function isSessionCompatible(
+  assignment: ClassTeacherAssignment,
+  targetSessionId?: string,
+  targetSessionName?: string
+): boolean {
+  const assignYear = normalizeDigitsPreserveLeadingZeros(
+    assignment.academicYear || assignment.sessionName || ''
+  );
+  const targetYear = normalizeDigitsPreserveLeadingZeros(targetSessionName || '');
+
+  if (targetSessionId && assignment.sessionId) {
+    if (assignment.sessionId === targetSessionId) return true;
+  }
+  if (targetYear && assignYear) {
+    return assignYear === targetYear || assignYear.includes(targetYear) || targetYear.includes(assignYear);
+  }
+  // If either side has no session tag, treat as potentially compatible only when no session-exact record exists
+  return !assignYear || !targetYear;
+}
+
+/**
+ * Authoritatively resolves the Member Secretary (Class Teacher) for a student strictly from
+ * HR -> Teacher Allocation (`classTeacherAssignments`) and `staff`.
+ * Never picks an unrelated, inactive, or arbitrary fallback teacher.
+ * Detects missing assignments and conflicting multiple active assignments.
+ */
+export function resolveClassTeacherForStudent(params: {
+  classId?: string;
+  className?: string;
+  sectionId?: string;
+  sectionName?: string;
+  sessionId?: string;
+  sessionName?: string;
+  classTeacherAssignments?: ClassTeacherAssignment[];
+  staff?: StaffMember[];
+  academicClasses?: AcademicClass[];
+  academicSections?: AcademicSection[];
+}): HspClassTeacherResolution {
+  const {
+    classId,
+    className,
+    sectionId,
+    sectionName,
+    sessionId,
+    sessionName,
+    classTeacherAssignments = [],
+    staff = [],
+    academicClasses = [],
+    academicSections = [],
+  } = params;
+
+  if (!classId && !className) {
+    return {
+      status: 'missing',
+      messageBn: MISSING_CLASS_TEACHER_MESSAGE_BN,
+    };
+  }
+
+  const resolvedClassObj = academicClasses.find(
+    (c) =>
+      (classId && c.id === classId) ||
+      (className &&
+        isClassMatch({ classId: c.id, className: c.name }, className, academicClasses)) ||
+      (className &&
+        c.nameBn &&
+        isClassMatch({ classId: c.id, className: c.nameBn }, className, academicClasses))
+  );
+  const resolvedSectionObj = academicSections.find(
+    (s) =>
+      (sectionId && s.id === sectionId) ||
+      (sectionName &&
+        isSectionMatch({ sectionId: s.id, section: s.name }, sectionName, academicSections)) ||
+      (sectionName &&
+        s.nameBn &&
+        isSectionMatch({ sectionId: s.id, section: s.nameBn }, sectionName, academicSections))
+  );
+
+  // Filter strictly active assignments whose teacher exists and is active in HR
+  const activeAssignments = classTeacherAssignments.filter((a) => {
+    const status = (a.status || 'active').toLowerCase();
+    if (status === 'inactive' || status === 'archived' || status === 'expired') return false;
+    const teacher = staff.find((s) => s.id === a.teacherId);
+    // If staff list is populated, teacher MUST exist and be active in HR
+    if (staff.length > 0 && !isStaffEligibleAsClassTeacher(teacher)) return false;
+    return true;
+  });
+
+  // 1. Match class (by stable ID first, normalized name helper second)
+  const targetClassRef = resolvedClassObj?.id || classId || className || '';
+  const classMatched = activeAssignments.filter((a) => {
+    if (classId && a.classId === classId) return true;
+    if (resolvedClassObj && a.classId === resolvedClassObj.id) return true;
+    return (
+      isClassMatch({ classId: a.classId, className: a.className }, targetClassRef, academicClasses) ||
+      (Boolean(a.classNameBn) &&
+        isClassMatch({ classId: a.classId, className: a.classNameBn }, targetClassRef, academicClasses))
+    );
+  });
+
+  if (classMatched.length === 0) {
+    return {
+      status: 'missing',
+      messageBn: MISSING_CLASS_TEACHER_MESSAGE_BN,
+    };
+  }
+
+  // 2. Narrow by academic session where applicable
+  const exactSessionMatches = classMatched.filter((a) => {
+    const hasSession = Boolean(a.sessionId || a.academicYear || a.sessionName);
+    if (!hasSession) return false;
+    return isSessionCompatible(a, sessionId, sessionName);
+  });
+  const sessionScoped =
+    exactSessionMatches.length > 0
+      ? exactSessionMatches
+      : classMatched.filter((a) => isSessionCompatible(a, sessionId, sessionName));
+
+  if (sessionScoped.length === 0) {
+    return {
+      status: 'missing',
+      messageBn: MISSING_CLASS_TEACHER_MESSAGE_BN,
+    };
+  }
+
+  // 3. Narrow by section where student has a section; fall back to class-level assignment (no sectionId)
+  const hasStudentSection = Boolean(sectionId || sectionName || resolvedSectionObj);
+  let finalCandidates = sessionScoped;
+
+  if (hasStudentSection) {
+    const targetSecRef = resolvedSectionObj?.id || sectionId || sectionName || '';
+    const exactSectionMatches = sessionScoped.filter((a) => {
+      if (sectionId && a.sectionId === sectionId) return true;
+      if (resolvedSectionObj && a.sectionId === resolvedSectionObj.id) return true;
+      return (
+        Boolean(a.sectionId || a.sectionName || a.sectionNameBn) &&
+        (isSectionMatch(
+          { sectionId: a.sectionId, section: a.sectionName },
+          targetSecRef,
+          academicSections
+        ) ||
+          (Boolean(a.sectionNameBn) &&
+            isSectionMatch(
+              { sectionId: a.sectionId, section: a.sectionNameBn },
+              targetSecRef,
+              academicSections
+            )))
+      );
+    });
+
+    if (exactSectionMatches.length > 0) {
+      finalCandidates = exactSectionMatches;
+    } else {
+      // Only allow class-wide (sectionless) allocation when no section-specific allocation exists
+      finalCandidates = sessionScoped.filter(
+        (a) => !a.sectionId && !a.sectionName && !a.sectionNameBn
+      );
+    }
+  } else {
+    // Student has no section: prefer sectionless assignment, otherwise any single assignment for the class
+    const sectionless = sessionScoped.filter(
+      (a) => !a.sectionId && !a.sectionName && !a.sectionNameBn
+    );
+    if (sectionless.length > 0) {
+      finalCandidates = sectionless;
+    }
+  }
+
+  if (finalCandidates.length === 0) {
+    return {
+      status: 'missing',
+      messageBn: MISSING_CLASS_TEACHER_MESSAGE_BN,
+    };
+  }
+
+  // Deduplicate by teacherId to detect true conflicting assignments
+  const uniqueByTeacher = new Map<string, { assignment: ClassTeacherAssignment; teacher?: StaffMember }>();
+  finalCandidates.forEach((assignment) => {
+    if (!uniqueByTeacher.has(assignment.teacherId)) {
+      uniqueByTeacher.set(assignment.teacherId, {
+        assignment,
+        teacher: staff.find((s) => s.id === assignment.teacherId),
+      });
+    }
+  });
+
+  const resolvedEntries = Array.from(uniqueByTeacher.values());
+
+  if (resolvedEntries.length > 1) {
+    return {
+      status: 'conflict',
+      conflictingAssignments: resolvedEntries,
+      messageBn:
+        'এই শ্রেণি/শাখার জন্য শিক্ষক বণ্টনে একাধিক শ্রেণি শিক্ষক নির্ধারিত রয়েছে। শিক্ষক বণ্টন থেকে বিরোধ নিষ্পত্তি করুন।',
+    };
+  }
+
+  const single = resolvedEntries[0];
+  return {
+    status: 'resolved',
+    assignment: single.assignment,
+    teacher: single.teacher,
+  };
+}
+
+const INACTIVE_COMMITTEE_STATUSES = new Set([
+  'expired',
+  'dissolved',
+  'archived',
+  'inactive',
+  'terminated',
+  'suspended',
+  'draft',
+]);
+
+const INACTIVE_MEMBER_STATUSES = new Set([
+  'resigned',
+  'inactive',
+  'expired',
+  'removed',
+  'suspended',
+  'terminated',
+]);
+
+function isManagingCommitteeActiveForStipend(
+  mc: ManagingCommitteeInfo,
+  referenceIsoDate?: string
+): boolean {
+  if (!mc) return false;
+  if (isIsoDateExpired(mc.endDate, referenceIsoDate)) return false;
+
+  const statusKey = (mc.status || '').trim().toLowerCase();
+  if (INACTIVE_COMMITTEE_STATUSES.has(statusKey)) return false;
+
+  if (statusKey === 'active' || statusKey === 'adhoc') {
+    return true;
+  }
+
+  // Legacy/uninitialized default committee records (`status: 'none'` or `''`) that already
+  // contain assigned members from Committee Management are treated as active unless expired.
+  return (statusKey === '' || statusKey === 'none') && (mc.members || []).length > 0;
+}
+
+function isCommitteeMemberEligibleActive(
+  member: {
+    status?: string;
+    isResigned?: boolean;
+    exitDate?: string;
+    expiryDate?: string;
+  },
+  referenceIsoDate?: string
+): boolean {
+  if (!member) return false;
+  if (member.isResigned) return false;
+  if (member.exitDate && member.exitDate.trim()) return false;
+  if (isIsoDateExpired(member.expiryDate, referenceIsoDate)) return false;
+
+  const statusKey = (member.status || '').trim().toLowerCase();
+  if (INACTIVE_MEMBER_STATUSES.has(statusKey)) return false;
+
+  return statusKey === '' || statusKey === 'active';
+}
+
+function isEligibleGuardianOrTeacherRepRole(member: {
+  role?: string;
+  roleBn?: string;
+  roleTitleBn?: string;
+  roleTitleEn?: string;
+}): boolean {
+  const roleKey = (member.role || '').trim().toLowerCase();
+  if (
+    roleKey === 'guardian_representative' ||
+    roleKey === 'guardian_representative_female' ||
+    roleKey === 'guardian_rep' ||
+    roleKey === 'teacher_representative' ||
+    roleKey === 'teacher_representative_female' ||
+    roleKey === 'teacher_rep'
+  ) {
+    return true;
+  }
+
+  // Explicitly exclude non-representative executive roles
+  if (
+    roleKey === 'president' ||
+    roleKey === 'vice_president' ||
+    roleKey === 'member_secretary' ||
+    roleKey === 'convener' ||
+    roleKey === 'founder_member' ||
+    roleKey === 'donor_member' ||
+    roleKey === 'education_enthusiast' ||
+    roleKey === 'enthusiast_member' ||
+    roleKey === 'patron_member'
+  ) {
+    return false;
+  }
+
+  const labelText = `${member.roleTitleBn || ''} ${member.roleBn || ''} ${member.roleTitleEn || ''} ${member.role || ''}`.toLowerCase();
+  return (
+    labelText.includes('অভিভাবক') ||
+    labelText.includes('guardian') ||
+    labelText.includes('শিক্ষক প্রতিনিধি') ||
+    labelText.includes('teacher representative') ||
+    labelText.includes('teacher_representative') ||
+    labelText.includes('teacher_rep')
+  );
+}
+
+/**
+ * Authoritatively fetches eligible Guardian / Teacher Representatives strictly from
+ * active, non-expired Committee Management records (`managingCommittee`, `managingCommitteesList`,
+ * and active Stipend `subCommittees`). Never includes expired, resigned, inactive, or executive members.
+ */
+export function resolveEligibleCommitteeRepresentatives(params: {
+  managingCommittee?: ManagingCommitteeInfo;
+  managingCommitteesList?: ManagingCommitteeInfo[];
+  subCommittees?: SubCommittee[];
+  referenceIsoDate?: string;
+}): HspEligibleCommitteeMember[] {
+  const {
+    managingCommittee,
+    managingCommitteesList = [],
+    subCommittees = [],
+    referenceIsoDate,
+  } = params;
+
+  const results: HspEligibleCommitteeMember[] = [];
+  const seenIds = new Set<string>();
+
+  // 1. Active Stipend Sub-Committee members (if institution formed a dedicated stipend sub-committee)
+  (subCommittees || []).forEach((sc) => {
+    if (!sc) return;
+    const scStatus = (sc.status || 'active').trim().toLowerCase();
+    if (INACTIVE_COMMITTEE_STATUSES.has(scStatus)) return;
+    if (isIsoDateExpired(sc.expiryDate, referenceIsoDate)) return;
+    const isStipendCommittee =
+      (sc.presetKey || '').toLowerCase().includes('stipend') ||
+      (sc.nameBn || '').includes('উপবৃত্তি') ||
+      (sc.name || '').toLowerCase().includes('stipend');
+    if (!isStipendCommittee) return;
+
+    (sc.members || []).forEach((m) => {
+      if (!isCommitteeMemberEligibleActive(m, referenceIsoDate)) return;
+      const roleKey = (m.role || '').trim().toLowerCase();
+      const isEligibleSubRole =
+        roleKey === 'member' || isEligibleGuardianOrTeacherRepRole(m);
+      if (!isEligibleSubRole) return;
+      const displayName = (m.nameBn || m.name || '').trim();
+      if (!displayName) return;
+      if (seenIds.has(m.id)) return;
+      seenIds.add(m.id);
+      results.push({
+        id: m.id,
+        sourceType: 'sub_committee',
+        committeeId: sc.id,
+        committeeTitleBn: sc.nameBn || sc.name || 'উপবৃত্তি যাচাই-বাছাই উপ-কমিটি',
+        nameBn: displayName,
+        roleKey: m.role,
+        roleLabelBn: m.roleTitleBn || 'সদস্য (উপবৃত্তি উপ-কমিটি)',
+        designationBn: m.designation,
+      });
+    });
+  });
+
+  // 2. Active Managing Committees (current + list, deduplicated)
+  const candidateMCs: ManagingCommitteeInfo[] = [];
+  const seenMcIds = new Set<string>();
+  const addMc = (mc?: ManagingCommitteeInfo) => {
+    if (!mc) return;
+    const key = mc.id || `mc_${mc.year || 'default'}_${mc.titleBn || ''}`;
+    if (seenMcIds.has(key)) return;
+    seenMcIds.add(key);
+    candidateMCs.push(mc);
+  };
+  addMc(managingCommittee);
+  (managingCommitteesList || []).forEach(addMc);
+
+  candidateMCs.forEach((mc) => {
+    if (!isManagingCommitteeActiveForStipend(mc, referenceIsoDate)) return;
+
+    (mc.members || []).forEach((m) => {
+      if (!isCommitteeMemberEligibleActive(m, referenceIsoDate)) return;
+      if (!isEligibleGuardianOrTeacherRepRole(m)) return;
+      const displayName = (m.nameBn || m.name || '').trim();
+      if (!displayName) return;
+      if (seenIds.has(m.id)) return;
+
+      seenIds.add(m.id);
+      results.push({
+        id: m.id,
+        sourceType: 'managing_committee',
+        committeeId: mc.id || `mc_${mc.year || 'active'}`,
+        committeeTitleBn: mc.titleBn || mc.nameBn || 'ব্যবস্থাপনা কমিটি',
+        nameBn: displayName,
+        roleKey: m.role,
+        roleLabelBn: (m.roleTitleBn || m.roleBn || m.roleTitleEn || m.role || '').trim(),
+        designationBn: m.designation,
+      });
+    });
+  });
+
+  return results;
+}
+
 /**
  * Resolves all relational records for a student into a clean HSP Stipend Application draft
  * without ever matching people by name or conflating admission session with current session.
@@ -194,6 +642,7 @@ export function resolveHspApplicationFromSources(
     staff = [],
     classTeacherAssignments = [],
     managingCommittee,
+    managingCommitteesList = [],
     subCommittees = [],
     priorApplications = [],
     explicitAdmissionSession,
@@ -282,7 +731,7 @@ export function resolveHspApplicationFromSources(
     nameBn: (student.nameBn || '').trim(),
     nameEn: (student.name || '').trim(),
     birthRegistrationNo: birthRegPreserved,
-    dateOfBirth: (student.dateOfBirth || '').trim(),
+    dateOfBirth: (student.dateOfBirth || (student as any).dob || '').trim(),
     gender:
       student.gender === 'Female'
         ? 'Female'
@@ -362,11 +811,35 @@ export function resolveHspApplicationFromSources(
     );
   }
 
+  const parentsAliveFromProfile = mapParentsStatusToQ2(student.parentsStatus);
+
+  const rawFatherNid = normalizeDigitsPreserveLeadingZeros(linkedFather?.nid || student.fatherNid);
+  const fatherInferredDeceasedNoNid =
+    !student.fatherNidStatus &&
+    !rawFatherNid &&
+    (parentsAliveFromProfile === 'only_mother' || parentsAliveFromProfile === 'neither_alive');
+  const fatherNidStatus: import('../../../types').ParentNidStatus =
+    student.fatherNidStatus || (fatherInferredDeceasedNoNid ? 'unavailable' : 'available');
+  const fatherNidUnavailableReason: import('../../../types').ParentNidUnavailableReason | '' =
+    fatherNidStatus === 'unavailable'
+      ? student.fatherNidUnavailableReason || (fatherInferredDeceasedNoNid ? 'deceased' : '')
+      : '';
+
   const father: HspPersonBlock = {
     personId: linkedFather?.id,
     nameBn: (linkedFather?.nameBn || student.fatherNameBn || '').trim(),
     nameEn: (linkedFather?.name || student.fatherName || '').trim(),
-    nid: normalizeDigitsPreserveLeadingZeros(linkedFather?.nid || student.fatherNid),
+    nid: fatherNidStatus === 'unavailable' ? '' : rawFatherNid,
+    nidStatus: fatherNidStatus,
+    nidUnavailableReason: fatherNidUnavailableReason,
+    birthRegistrationNo:
+      fatherNidUnavailableReason === 'deceased'
+        ? ''
+        : normalizeDigitsPreserveLeadingZeros(student.fatherBirthRegistrationNo),
+    deathRegistrationNo:
+      fatherNidUnavailableReason === 'deceased'
+        ? normalizeDigitsPreserveLeadingZeros(student.fatherDeathRegistrationNo)
+        : '',
     dob: (student.fatherDob || '').trim(),
     mobile: normalizeDigitsPreserveLeadingZeros(linkedFather?.primaryContact || student.fatherMobile),
     occupation: (linkedFather?.occupation || student.fatherProfession || '').trim(),
@@ -396,26 +869,68 @@ export function resolveHspApplicationFromSources(
     );
   }
 
+  const rawMotherNid = normalizeDigitsPreserveLeadingZeros(linkedMother?.nid || student.motherNid);
+  const motherInferredDeceasedNoNid =
+    !student.motherNidStatus &&
+    !rawMotherNid &&
+    (parentsAliveFromProfile === 'only_father' || parentsAliveFromProfile === 'neither_alive');
+  const motherNidStatus: import('../../../types').ParentNidStatus =
+    student.motherNidStatus || (motherInferredDeceasedNoNid ? 'unavailable' : 'available');
+  const motherNidUnavailableReason: import('../../../types').ParentNidUnavailableReason | '' =
+    motherNidStatus === 'unavailable'
+      ? student.motherNidUnavailableReason || (motherInferredDeceasedNoNid ? 'deceased' : '')
+      : '';
+
   const mother: HspPersonBlock = {
     personId: linkedMother?.id,
     nameBn: (linkedMother?.nameBn || student.motherNameBn || '').trim(),
     nameEn: (linkedMother?.name || student.motherName || '').trim(),
-    nid: normalizeDigitsPreserveLeadingZeros(linkedMother?.nid || student.motherNid),
+    nid: motherNidStatus === 'unavailable' ? '' : rawMotherNid,
+    nidStatus: motherNidStatus,
+    nidUnavailableReason: motherNidUnavailableReason,
+    birthRegistrationNo:
+      motherNidUnavailableReason === 'deceased'
+        ? ''
+        : normalizeDigitsPreserveLeadingZeros(student.motherBirthRegistrationNo),
+    deathRegistrationNo:
+      motherNidUnavailableReason === 'deceased'
+        ? normalizeDigitsPreserveLeadingZeros(student.motherDeathRegistrationNo)
+        : '',
     dob: (student.motherDob || '').trim(),
     mobile: normalizeDigitsPreserveLeadingZeros(linkedMother?.primaryContact || student.motherMobile),
     occupation: (linkedMother?.occupation || student.motherProfession || '').trim(),
   };
 
-  // Guardian selection resolution
+  const specialEntryInfo = deriveHspSpecialEntryInfo(father, mother);
+
+  // Guardian selection resolution (respecting regular + PMEAT special entry rules 02a & 02b)
   const mappedRel = mapGuardianRelationStringToSelection(student.guardianRelation);
-  const parentsAliveFromProfile = mapParentsStatusToQ2(student.parentsStatus);
   let guardianSelection: HspGuardianSelectionType | '' = mappedRel.selection;
   let otherGuardianRelation: HspOtherGuardianRelation | '' = mappedRel.otherRelation;
 
-  // Guard: never pre-select 'other' if parents are not confirmed deceased
-  if (guardianSelection === 'other' && parentsAliveFromProfile !== 'neither_alive') {
+  // Guard: never pre-select 'other' if parents are not both deceased / both lacking NID
+  if (
+    guardianSelection === 'other' &&
+    parentsAliveFromProfile !== 'neither_alive' &&
+    !specialEntryInfo.bothUnavailable
+  ) {
     guardianSelection = '';
     otherGuardianRelation = '';
+  }
+
+  // Rule 02(a): If one parent lacks NID and the other has NID, guide to the parent with NID
+  if (specialEntryInfo.fatherUnavailable && !specialEntryInfo.motherUnavailable) {
+    if (!guardianSelection || guardianSelection === 'father') {
+      guardianSelection = 'mother';
+      otherGuardianRelation = '';
+    }
+  } else if (specialEntryInfo.motherUnavailable && !specialEntryInfo.fatherUnavailable) {
+    if (!guardianSelection || guardianSelection === 'mother') {
+      guardianSelection = 'father';
+      otherGuardianRelation = '';
+    }
+  } else if (specialEntryInfo.bothUnavailable && (guardianSelection === 'father' || guardianSelection === 'mother')) {
+    guardianSelection = 'other';
   }
 
   let selectedGuardian: HspPersonBlock = {
@@ -515,60 +1030,66 @@ export function resolveHspApplicationFromSources(
   // 8. Committee Members Resolution (Decision strictly starts as 'pending'!)
   const headTeacherStaff = staff.find(
     (s) =>
-      s.id === institution.headmasterStaffId ||
-      s.designationId === 'des_head_teacher' ||
-      s.designation === 'Head Teacher' ||
-      s.designation === 'প্রধান শিক্ষক' ||
-      s.designationBn === 'প্রধান শিক্ষক'
+      (s.status || 'active') === 'active' &&
+      (s.id === institution.headmasterStaffId ||
+        s.designationId === 'des_head_teacher' ||
+        s.designation === 'Head Teacher' ||
+        s.designation === 'প্রধান শিক্ষক' ||
+        s.designationBn === 'প্রধান শিক্ষক')
   );
 
-  // Class teacher matching student's classId (+ sectionId if present)
-  const classTeacherAssignment =
-    classTeacherAssignments.find(
-      (a) =>
-        a.classId === resolvedClassId &&
-        (!resolvedSectionId || !a.sectionId || a.sectionId === resolvedSectionId)
-    ) || classTeacherAssignments.find((a) => a.classId === resolvedClassId);
+  // Member Secretary — strictly resolved from HR -> Teacher Allocation (classTeacherAssignments)
+  const classTeacherRes = resolveClassTeacherForStudent({
+    classId: resolvedClassId,
+    className: resolvedClassNameBn || student.class,
+    sectionId: resolvedSectionId,
+    sectionName: studentInfo.currentSectionNameBn || student.section,
+    sessionId: resolvedCurrentSessionId,
+    sessionName: studentInfo.currentSessionName || admissionSession,
+    classTeacherAssignments,
+    staff,
+    academicClasses,
+    academicSections,
+  });
 
-  const classTeacherStaff = classTeacherAssignment
-    ? staff.find((s) => s.id === classTeacherAssignment.teacherId)
-    : undefined;
+  const resolvedClassTeacher = classTeacherRes.status === 'resolved' ? classTeacherRes.teacher : undefined;
+  const resolvedClassTeacherAssignment =
+    classTeacherRes.status === 'resolved' ? classTeacherRes.assignment : undefined;
 
-  // Guardian / Teacher representative from Stipend SubCommittee or Managing Committee
-  const stipendSubCommittee = subCommittees.find(
-    (sc) =>
-      sc.status === 'active' &&
-      ((sc.nameBn || '').includes('উপবৃত্তি') || (sc.name || '').toLowerCase().includes('stipend'))
-  );
-  const subCommRep = stipendSubCommittee?.members?.find((m) => m.role === 'member');
-  const mcRep = managingCommittee?.members?.find(
-    (m) =>
-      (m.roleBn || '').includes('অভিভাবক') ||
-      (m.roleBn || '').includes('শিক্ষক') ||
-      (m.role || '').toLowerCase().includes('guardian') ||
-      (m.role || '').toLowerCase().includes('teacher')
-  );
+  // Member — strictly resolved from active, non-expired Committee Management records
+  const eligibleReps = resolveEligibleCommitteeRepresentatives({
+    managingCommittee,
+    managingCommitteesList,
+    subCommittees,
+  });
+  const defaultRep = eligibleReps.length === 1 ? eligibleReps[0] : undefined;
 
   const committeeReview: HspCommitteeReview = {
     decision: 'pending',
     presidentStaffId: headTeacherStaff?.id,
     presidentNameBn:
       headTeacherStaff?.nameBn ||
+      headTeacherStaff?.name ||
       institution.headmasterNameBn ||
       institution.headmasterName ||
       '',
-    memberSourceType: subCommRep
-      ? 'sub_committee'
-      : mcRep
-      ? 'managing_committee'
-      : 'manual',
-    memberRefId: subCommRep?.id || mcRep?.id,
-    memberNameBn: subCommRep?.nameBn || mcRep?.nameBn || mcRep?.name || '',
-    memberSecretaryStaffId: classTeacherStaff?.id || classTeacherAssignment?.teacherId,
+    memberSourceType: defaultRep?.sourceType,
+    memberCommitteeId: defaultRep?.committeeId,
+    memberRefId: defaultRep?.id,
+    memberRoleLabelBn: defaultRep?.roleLabelBn,
+    memberNameBn: defaultRep?.nameBn || '',
+    memberSecretaryAssignmentId: resolvedClassTeacherAssignment?.id,
+    memberSecretaryStaffId: resolvedClassTeacher?.id || resolvedClassTeacherAssignment?.teacherId,
+    memberSecretaryDesignationBn:
+      resolvedClassTeacher?.designationBn ||
+      resolvedClassTeacher?.designation ||
+      resolvedClassTeacherAssignment?.teacherDesignation ||
+      '',
     memberSecretaryNameBn:
-      classTeacherStaff?.nameBn ||
-      classTeacherAssignment?.teacherNameBn ||
-      classTeacherAssignment?.teacherName ||
+      resolvedClassTeacher?.nameBn ||
+      resolvedClassTeacher?.name ||
+      resolvedClassTeacherAssignment?.teacherNameBn ||
+      resolvedClassTeacherAssignment?.teacherName ||
       '',
     decisionHistory: [],
   };
@@ -587,6 +1108,7 @@ export function resolveHspApplicationFromSources(
     admissionSession,
     currentSessionId: resolvedCurrentSessionId || undefined,
     templateVersion: CURRENT_HSP_TEMPLATE_VERSION,
+    entryMode: specialEntryInfo.entryMode,
     studentInfo,
     father,
     mother,
@@ -619,6 +1141,137 @@ export function resolveHspApplicationFromSources(
   };
 }
 
+export interface HspSpecialEntryInfo {
+  isSpecialEntry: boolean;
+  entryMode: 'regular' | 'special';
+  fatherUnavailable: boolean;
+  motherUnavailable: boolean;
+  bothUnavailable: boolean;
+  circularRuleCode: '02a' | '02b' | null;
+  modeLabelBn: string;
+  guidanceBn: string;
+}
+
+/**
+ * Pure relational derivation of PMEAT HSP Special Entry mode based on Father & Mother NID status.
+ * Strictly implements Circular 03 Dec 2026 (Rule 02a & Rule 02b).
+ */
+export function deriveHspSpecialEntryInfo(
+  father?: Pick<HspPersonBlock, 'nidStatus' | 'nidUnavailableReason'> | null,
+  mother?: Pick<HspPersonBlock, 'nidStatus' | 'nidUnavailableReason'> | null
+): HspSpecialEntryInfo {
+  const fatherUnavailable = father?.nidStatus === 'unavailable';
+  const motherUnavailable = mother?.nidStatus === 'unavailable';
+  const bothUnavailable = fatherUnavailable && motherUnavailable;
+  const isSpecialEntry = fatherUnavailable || motherUnavailable;
+
+  if (!isSpecialEntry) {
+    return {
+      isSpecialEntry: false,
+      entryMode: 'regular',
+      fatherUnavailable: false,
+      motherUnavailable: false,
+      bothUnavailable: false,
+      circularRuleCode: null,
+      modeLabelBn: 'সাধারণ এন্ট্রি',
+      guidanceBn: '',
+    };
+  }
+
+  if (bothUnavailable) {
+    return {
+      isSpecialEntry: true,
+      entryMode: 'special',
+      fatherUnavailable: true,
+      motherUnavailable: true,
+      bothUnavailable: true,
+      circularRuleCode: '02b',
+      modeLabelBn: 'নতুন শিক্ষার্থী এন্ট্রি (বিশেষ) — অনুচ্ছেদ ০২(খ)',
+      guidanceBn:
+        'পিতা ও মাতা উভয়ের এনআইডি না থাকায় অনুমোদিত অভিভাবক (আপন ভাই/বোন/দাদা/দাদী/নানা/নানী) নির্বাচন করুন, শিক্ষার্থীর নিজ নামীয় স্কুল ব্যাংকিং হিসাব ব্যবহার করুন এবং প্রতিষ্ঠান প্রধানের প্রত্যয়নপত্র সংযুক্ত করুন।',
+    };
+  }
+
+  const availableParentBn = fatherUnavailable ? 'মাতা' : 'পিতা';
+  const unavailableParentBn = fatherUnavailable ? 'পিতা' : 'মাতা';
+  return {
+    isSpecialEntry: true,
+    entryMode: 'special',
+    fatherUnavailable,
+    motherUnavailable,
+    bothUnavailable: false,
+    circularRuleCode: '02a',
+    modeLabelBn: 'নতুন শিক্ষার্থী এন্ট্রি (বিশেষ) — অনুচ্ছেদ ০২(ক)',
+    guidanceBn: `${unavailableParentBn}র এনআইডি না থাকায় বৈধ এনআইডি-ধারী ${availableParentBn}-কে অভিভাবক হিসেবে নির্বাচন করুন এবং HSP-MIS-এ বিশেষ এন্ট্রির জন্য প্রতিষ্ঠান প্রধানের প্রত্যয়নপত্র সংযুক্ত করুন।`,
+  };
+}
+
+/**
+ * Builds a minimal, authoritative patch strictly for Father/Mother NID availability & reason
+ * so Stipend <-> Student Enrollment remain bidirectionally synchronized.
+ */
+export function buildParentNidSyncPatch(
+  app: HspStipendApplication,
+  student: Student
+): Partial<Student> {
+  const patch: Partial<Student> = {};
+  const fStatus = app.father.nidStatus || 'available';
+  const fReason = fStatus === 'unavailable' ? app.father.nidUnavailableReason || '' : '';
+  const fIsDeceased = fStatus === 'unavailable' && fReason === 'deceased';
+  const fBirthReg =
+    fStatus === 'unavailable' && !fIsDeceased
+      ? normalizeDigitsPreserveLeadingZeros(app.father.birthRegistrationNo)
+      : '';
+  const fDeathReg = fIsDeceased
+    ? normalizeDigitsPreserveLeadingZeros(app.father.deathRegistrationNo)
+    : '';
+
+  const mStatus = app.mother.nidStatus || 'available';
+  const mReason = mStatus === 'unavailable' ? app.mother.nidUnavailableReason || '' : '';
+  const mIsDeceased = mStatus === 'unavailable' && mReason === 'deceased';
+  const mBirthReg =
+    mStatus === 'unavailable' && !mIsDeceased
+      ? normalizeDigitsPreserveLeadingZeros(app.mother.birthRegistrationNo)
+      : '';
+  const mDeathReg = mIsDeceased
+    ? normalizeDigitsPreserveLeadingZeros(app.mother.deathRegistrationNo)
+    : '';
+
+  if (fStatus !== (student.fatherNidStatus || 'available')) {
+    patch.fatherNidStatus = fStatus;
+  }
+  if (fReason !== (student.fatherNidUnavailableReason || '')) {
+    patch.fatherNidUnavailableReason = fReason;
+  }
+  if (fBirthReg !== normalizeDigitsPreserveLeadingZeros(student.fatherBirthRegistrationNo)) {
+    patch.fatherBirthRegistrationNo = fBirthReg;
+  }
+  if (fDeathReg !== normalizeDigitsPreserveLeadingZeros(student.fatherDeathRegistrationNo)) {
+    patch.fatherDeathRegistrationNo = fDeathReg;
+  }
+  if (fStatus === 'unavailable' && student.fatherNid) {
+    patch.fatherNid = '';
+  }
+
+  if (mStatus !== (student.motherNidStatus || 'available')) {
+    patch.motherNidStatus = mStatus;
+  }
+  if (mReason !== (student.motherNidUnavailableReason || '')) {
+    patch.motherNidUnavailableReason = mReason;
+  }
+  if (mBirthReg !== normalizeDigitsPreserveLeadingZeros(student.motherBirthRegistrationNo)) {
+    patch.motherBirthRegistrationNo = mBirthReg;
+  }
+  if (mDeathReg !== normalizeDigitsPreserveLeadingZeros(student.motherDeathRegistrationNo)) {
+    patch.motherDeathRegistrationNo = mDeathReg;
+  }
+  if (mStatus === 'unavailable' && student.motherNid) {
+    patch.motherNid = '';
+  }
+
+  return patch;
+}
+
 /**
  * Computes explicit canonical profile updates when an authorized user approves
  * syncing corrected student/parent/address fields back to the student record.
@@ -627,7 +1280,9 @@ export function buildStudentProfileSyncPatch(
   app: HspStipendApplication,
   student: Student
 ): Partial<Student> {
-  const patch: Partial<Student> = {};
+  const patch: Partial<Student> = {
+    ...buildParentNidSyncPatch(app, student),
+  };
 
   if (app.studentInfo.nameBn && app.studentInfo.nameBn !== student.nameBn) {
     patch.nameBn = app.studentInfo.nameBn;
@@ -658,7 +1313,11 @@ export function buildStudentProfileSyncPatch(
   // Father updates
   if (app.father.nameBn && app.father.nameBn !== student.fatherNameBn) patch.fatherNameBn = app.father.nameBn;
   if (app.father.nameEn && app.father.nameEn !== student.fatherName) patch.fatherName = app.father.nameEn;
-  if (app.father.nid && normalizeDigitsPreserveLeadingZeros(app.father.nid) !== normalizeDigitsPreserveLeadingZeros(student.fatherNid)) {
+  if (
+    app.father.nidStatus !== 'unavailable' &&
+    app.father.nid &&
+    normalizeDigitsPreserveLeadingZeros(app.father.nid) !== normalizeDigitsPreserveLeadingZeros(student.fatherNid)
+  ) {
     patch.fatherNid = normalizeDigitsPreserveLeadingZeros(app.father.nid);
   }
   if (app.father.dob && app.father.dob !== student.fatherDob) patch.fatherDob = app.father.dob;
@@ -666,7 +1325,11 @@ export function buildStudentProfileSyncPatch(
   // Mother updates
   if (app.mother.nameBn && app.mother.nameBn !== student.motherNameBn) patch.motherNameBn = app.mother.nameBn;
   if (app.mother.nameEn && app.mother.nameEn !== student.motherName) patch.motherName = app.mother.nameEn;
-  if (app.mother.nid && normalizeDigitsPreserveLeadingZeros(app.mother.nid) !== normalizeDigitsPreserveLeadingZeros(student.motherNid)) {
+  if (
+    app.mother.nidStatus !== 'unavailable' &&
+    app.mother.nid &&
+    normalizeDigitsPreserveLeadingZeros(app.mother.nid) !== normalizeDigitsPreserveLeadingZeros(student.motherNid)
+  ) {
     patch.motherNid = normalizeDigitsPreserveLeadingZeros(app.mother.nid);
   }
   if (app.mother.dob && app.mother.dob !== student.motherDob) patch.motherDob = app.mother.dob;
@@ -695,3 +1358,159 @@ export function buildStudentProfileSyncPatch(
 
   return patch;
 }
+
+export interface StudentParentInfo {
+  fatherNameBn: string;
+  fatherNameEn: string;
+  fatherDisplay: string;
+  motherNameBn: string;
+  motherNameEn: string;
+  motherDisplay: string;
+  isFatherMissing: boolean;
+  isMotherMissing: boolean;
+}
+
+const BN_TO_EN_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+/**
+ * Normalizes Bengali & English text + numerals (০-৯ -> 0-9) for reliable
+ * case-insensitive partial search across names, rolls, and student IDs.
+ */
+export function normalizeStipendSearchText(value?: string | number | null): string {
+  if (value === undefined || value === null) return '';
+  return String(value)
+    .replace(/[০-৯]/g, (d) => BN_TO_EN_DIGITS[d] || d)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function isFatherRelation(rel?: string): boolean {
+  const r = (rel || '').trim().toLowerCase();
+  return r === 'father' || r === 'পিতা' || r === 'বাবা';
+}
+
+function isMotherRelation(rel?: string): boolean {
+  const r = (rel || '').trim().toLowerCase();
+  return r === 'mother' || r === 'মাতা' || r === 'মা';
+}
+
+/**
+ * Batched O(N + M) relational resolution of Father & Mother names for all students
+ * from authoritative Student master records + StudentGuardian -> Guardian tables.
+ * - Zero per-row database queries
+ * - Zero duplicate father/mother columns stored in stipend records
+ * - Never injects placeholder names ("Unknown", "N/A", etc.)
+ */
+export function buildStudentParentsMap(
+  students: Student[] = [],
+  studentGuardians: StudentGuardian[] = [],
+  guardians: Guardian[] = []
+): Map<string, StudentParentInfo> {
+  const guardianById = new Map<string, Guardian>();
+  for (const g of guardians) {
+    if (g?.id) guardianById.set(g.id, g);
+  }
+
+  const linksByStudentId = new Map<string, StudentGuardian[]>();
+  for (const link of studentGuardians) {
+    if (!link?.studentId) continue;
+    const arr = linksByStudentId.get(link.studentId);
+    if (arr) {
+      arr.push(link);
+    } else {
+      linksByStudentId.set(link.studentId, [link]);
+    }
+  }
+
+  const result = new Map<string, StudentParentInfo>();
+
+  for (const st of students) {
+    if (!st?.id) continue;
+    const links = linksByStudentId.get(st.id) || [];
+
+    let linkedFather: Guardian | undefined;
+    let linkedMother: Guardian | undefined;
+    for (const link of links) {
+      const g = guardianById.get(link.guardianId);
+      if (!g) continue;
+      const rel = link.relation || g.relation;
+      if (!linkedFather && isFatherRelation(rel)) {
+        linkedFather = g;
+      } else if (!linkedMother && isMotherRelation(rel)) {
+        linkedMother = g;
+      }
+    }
+
+    const fatherNameBn = (st.fatherNameBn || linkedFather?.nameBn || '').trim();
+    const fatherNameEn = (st.fatherName || linkedFather?.name || '').trim();
+    const motherNameBn = (st.motherNameBn || linkedMother?.nameBn || '').trim();
+    const motherNameEn = (st.motherName || linkedMother?.name || '').trim();
+
+    const fatherDisplay = fatherNameBn || fatherNameEn;
+    const motherDisplay = motherNameBn || motherNameEn;
+
+    result.set(st.id, {
+      fatherNameBn,
+      fatherNameEn,
+      fatherDisplay,
+      motherNameBn,
+      motherNameEn,
+      motherDisplay,
+      isFatherMissing: !fatherDisplay,
+      isMotherMissing: !motherDisplay,
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Intelligent partial search matching Student Name, Father's Name, Mother's Name,
+ * Student ID, Roll Number, Birth Registration, and Contact Numbers with
+ * Bengali/English numeral normalization.
+ */
+export function matchesStudentSelectionQuery(
+  student: Student,
+  parents: StudentParentInfo | undefined,
+  rawQuery: string
+): boolean {
+  const normalizedQuery = normalizeStipendSearchText(rawQuery);
+  if (!normalizedQuery) return true;
+
+  const haystack = normalizeStipendSearchText(
+    [
+      student.nameBn,
+      student.name,
+      parents?.fatherNameBn,
+      parents?.fatherNameEn,
+      parents?.motherNameBn,
+      parents?.motherNameEn,
+      student.roll,
+      student.studentId,
+      student.id,
+      student.birthRegistrationNo,
+      student.mobile,
+      student.fatherMobile,
+      student.motherMobile,
+    ]
+      .filter(Boolean)
+      .join(' ')
+  );
+
+  // Support multi-word queries (e.g., "আয়েশা করিম" matching student name + father's name together!)
+  const tokens = normalizedQuery.split(' ').filter(Boolean);
+  return tokens.every((token) => haystack.includes(token));
+}
+

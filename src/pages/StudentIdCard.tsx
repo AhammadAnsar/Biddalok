@@ -17,6 +17,7 @@ import {
 } from '../utils/idCardPdfExporter';
 import { notifyIdCardGenerated, toast } from '../utils/toast';
 import { generateReport } from '../services/exportService';
+import { isActiveStudent } from '../utils/studentStatus';
 
 export const StudentIdCard: React.FC = () => {
   const {
@@ -55,9 +56,10 @@ export const StudentIdCard: React.FC = () => {
   const [pdfProgress, setPdfProgress] = useState<{ current: number; total: number }>({ current: 0, total: 0 });
   const [currentSheetPageIndex, setCurrentSheetPageIndex] = useState<number>(0);
 
-  // Filtered Students
+  // Filtered Active Students (exclude withdrawn/transferred/inactive)
   const filteredStudents = useMemo(() => {
     return (students || []).filter((s) => {
+      if (!isActiveStudent(s)) return false;
       if (selectedClass !== 'all' && s.class !== selectedClass && s.classId !== selectedClass) {
         return false;
       }

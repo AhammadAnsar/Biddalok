@@ -74,6 +74,7 @@ export const CommitteeMemberModal: React.FC<CommitteeMemberModalProps> = ({
       setFormData(prev => ({
         ...prev,
         role: selected.role,
+        roleBn: selected.roleTitleBn,
         roleTitleBn: selected.roleTitleBn,
         roleTitleEn: selected.roleTitleEn
       }));

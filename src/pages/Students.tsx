@@ -33,6 +33,11 @@ import {
   findSession
 } from '../utils/academicRelations';
 import { toast } from '../utils/toast';
+import {
+  getStudentStatusLabelBn,
+  isActiveStudent,
+  isWithdrawnOrTransferredStudent,
+} from '../utils/studentStatus';
 import * as XLSX from 'xlsx';
 
 interface StudentTableRowProps {
@@ -83,7 +88,15 @@ const StudentTableRow: React.FC<StudentTableRowProps> = React.memo(({
         )}
       </td>
       <td className="px-3.5 py-2.5">
-        <div className="font-semibold text-slate-800 text-sm leading-snug">{student.name}</div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="font-semibold text-slate-800 text-sm leading-snug">{student.name}</span>
+          {!isActiveStudent(student) && (
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+              {getStudentStatusLabelBn(student.status)}
+              {student.issuedTcNo ? ` (${student.issuedTcNo})` : ''}
+            </span>
+          )}
+        </div>
         {student.nameBn && (
           <div className="text-xs text-slate-500">{student.nameBn}</div>
         )}
@@ -232,6 +245,7 @@ const Students = () => {
   const [selectedYear, setSelectedYear] = useState<string>('all');
   const [selectedSession, setSelectedSession] = useState<string>('all');
   const [selectedGender, setSelectedGender] = useState<string>('all');
+  const [selectedStatus, setSelectedStatus] = useState<'active' | 'withdrawn' | 'all'>('active');
 
   // Pagination and Virtualization controls for high performance
   const [currentPage, setCurrentPage] = useState(1);
@@ -280,7 +294,12 @@ const Students = () => {
       searchTerm: searchTerm
     }, -1, 0).then(res => {
       if (isMounted) {
-        setFilteredStudents(res.data);
+        const statusFiltered = (res.data || []).filter((st) => {
+          if (selectedStatus === 'active') return isActiveStudent(st);
+          if (selectedStatus === 'withdrawn') return isWithdrawnOrTransferredStudent(st);
+          return true;
+        });
+        setFilteredStudents(statusFiltered);
         setIsQuerying(false);
       }
     }).catch(err => {
@@ -288,7 +307,7 @@ const Students = () => {
       if (isMounted) setIsQuerying(false);
     });
     return () => { isMounted = false; };
-  }, [studentList, searchTerm, selectedClass, selectedGroup, selectedSection, selectedYear, selectedSession, selectedGender]);
+  }, [studentList, searchTerm, selectedClass, selectedGroup, selectedSection, selectedYear, selectedSession, selectedGender, selectedStatus]);
   
   
 
@@ -686,10 +705,23 @@ const Students = () => {
                   ))}
                 </select>
               </div>
+
+              {/* Lifecycle Status Filter */}
+              <div>
+                <select
+                  value={selectedStatus}
+                  onChange={(e) => setSelectedStatus(e.target.value as 'active' | 'withdrawn' | 'all')}
+                  className="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none bg-slate-50/50 text-slate-700 font-medium"
+                >
+                  <option value="active">{isBn ? 'সক্রিয় শিক্ষার্থী' : 'Active Students'}</option>
+                  <option value="withdrawn">{isBn ? 'বদলি / প্রত্যাহারকৃত' : 'Withdrawn / Transferred'}</option>
+                  <option value="all">{isBn ? 'সকল (ইতিহাসসহ)' : 'All (Include History)'}</option>
+                </select>
+              </div>
             </div>
 
             {/* Active Filters Clear Button if active */}
-            {(searchTerm || selectedClass !== 'all' || selectedGroup !== 'all' || selectedSection !== 'all' || selectedYear !== 'all' || selectedGender !== 'all' || selectedSession !== 'all') && (
+            {(searchTerm || selectedClass !== 'all' || selectedGroup !== 'all' || selectedSection !== 'all' || selectedYear !== 'all' || selectedGender !== 'all' || selectedSession !== 'all' || selectedStatus !== 'active') && (
               <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-500">
                 <span>
                   {isBn ? `ফিল্টার ফলাফল: ${toBengaliNumber(filteredStudents.length)} জন শিক্ষার্থী প্রদর্শিত` : `Filtered Results: Showing ${filteredStudents.length} students`}
@@ -703,6 +735,7 @@ const Students = () => {
                     setSelectedYear('all');
                     setSelectedSession('all');
                     setSelectedGender('all');
+                    setSelectedStatus('active');
                   }}
                   className="text-emerald-600 hover:text-emerald-800 font-bold cursor-pointer"
                 >

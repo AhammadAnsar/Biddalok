@@ -5,6 +5,11 @@ import { translations } from '../locales';
 import { BarChart3, ChevronDown, ChevronUp, Users, LayoutGrid, Table as TableIcon } from 'lucide-react';
 import { toBengaliNumber, getBengaliClassName, getBengaliGroup } from '../utils/bengaliUtils';
 import { findClass, findGroup, findSection, isSessionMatch } from '../utils/academicRelations';
+import { isActiveStudent, isWithdrawnOrTransferredStudent } from '../utils/studentStatus';
+import {
+  studentHasRevenueScholarshipFacility,
+  studentHasStipendFacility,
+} from '../utils/specialFacilityUtils';
 
 interface StudentClassOverviewProps {
   isDashboardMode?: boolean;
@@ -205,6 +210,14 @@ export const StudentClassOverview: React.FC<StudentClassOverviewProps> = ({ isDa
           const stats = initStats();
 
           studs.forEach(s => {
+            if (isWithdrawnOrTransferredStudent(s)) {
+              stats.transfer.out++;
+              return;
+            }
+            if (!isActiveStudent(s)) {
+              return;
+            }
+
             const gender = (s.gender || '').toLowerCase();
             const isM = gender === 'male' || gender === 'পুরুষ' || gender === 'm';
             const isF = gender === 'female' || gender === 'মহিলা' || gender === 'f';
@@ -213,8 +226,8 @@ export const StudentClassOverview: React.FC<StudentClassOverviewProps> = ({ isDa
             if (isM) stats.studying.m++;
             else if (isF) stats.studying.f++;
 
-            const isStipend = !!(s.stipendEligible || s.isStipend || s.stipend);
-            const isScholarship = !!(s.hasScholarship || s.isScholarship || s.scholarship);
+            const isStipend = !!(s.stipendEligible || s.isStipend || s.stipend || studentHasStipendFacility(s));
+            const isScholarship = !!(s.hasScholarship || s.isScholarship || s.scholarship || studentHasRevenueScholarshipFacility(s));
 
             if (isStipend) {
               if (isM) { stats.stipend.m++; stats.stipend.t++; }

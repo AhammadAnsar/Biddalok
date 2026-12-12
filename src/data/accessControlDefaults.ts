@@ -58,6 +58,14 @@ export const SYSTEM_MODULES: AppModuleDefinition[] = [
     path: '/institution'
   },
   {
+    id: 'website',
+    labelBn: 'ওয়েবসাইট ম্যানেজমেন্ট',
+    labelEn: 'Website Management',
+    descriptionBn: 'প্রাতিষ্ঠানিক ওয়েবসাইট কন্টেন্ট, প্রিভিউ, প্রকাশনা ও ডিপ্লয়মেন্ট',
+    descriptionEn: 'Institutional public website CMS, preview, publishing and deployment',
+    path: '/website'
+  },
+  {
     id: 'system',
     labelBn: 'সিস্টেম সেটিংস ও ডাটাবেজ',
     labelEn: 'System Settings',

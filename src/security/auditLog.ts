@@ -33,7 +33,23 @@ export type AuditEventType =
   | 'MALWARE_DETECTED'
   | 'FILE_UPLOADED'
   | 'MEDIA_ACCESS_DENIED'
-  | 'HSP_STIPEND_MUTATION';
+  | 'HSP_STIPEND_MUTATION'
+  | 'HSP_STIPEND_SENSITIVE_EXPORT'
+  | 'HSP_STIPEND_SENSITIVE_VIEW'
+  | 'WEBSITE_PUBLISHED'
+  | 'WEBSITE_DEPLOYED'
+  | 'WITHDRAWAL_APPLICATION_CREATED'
+  | 'WITHDRAWAL_APPLICATION_REVIEWED'
+  | 'WITHDRAWAL_APPLICATION_DECIDED'
+  | 'WITHDRAWAL_FINANCIAL_CLEARED'
+  | 'WITHDRAWAL_TC_ISSUED'
+  | 'WITHDRAWAL_TC_REPRINTED'
+  | 'WITHDRAWAL_TC_REVOKED'
+  | 'WITHDRAWAL_LETTER_GENERATED'
+  | 'WITHDRAWAL_DELIVERY_CONFIRMED'
+  | 'WITHDRAWAL_REGISTER_EXPORTED'
+  | 'WITHDRAWAL_REVERSED'
+  | 'WITHDRAWAL_PUBLIC_INTAKE';
 
 export interface AuditLogEntry {
   id: string;
@@ -124,9 +140,11 @@ export function clearAuditLogsForTesting(): void {
 function sanitizeDetails(details: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   const sensitiveRegex = /(pass|password|pin|token|secret|salt|hash|credential|auth)/i;
+  const rawPiiRegex = /(^|_)(nid|birthreg|birthregistration|accountnumber|mfsaccount|bankaccount|agentaccount)/i;
 
   for (const [key, value] of Object.entries(details)) {
-    if (sensitiveRegex.test(key)) {
+    const isExplicitlyMasked = /masked$/i.test(key);
+    if (sensitiveRegex.test(key) || (!isExplicitlyMasked && rawPiiRegex.test(key))) {
       result[key] = '[REDACTED]';
     } else if (value && typeof value === 'object' && !Array.isArray(value)) {
       result[key] = sanitizeDetails(value as Record<string, unknown>);

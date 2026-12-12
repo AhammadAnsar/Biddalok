@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   X,
   Search,
@@ -15,6 +16,7 @@ import {
   FileText,
   ArrowRight,
   RefreshCw,
+  ExternalLink,
 } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { useAuthStore } from '../../../store/useAuthStore';
@@ -26,18 +28,22 @@ import {
   isGroupMatch,
   isSessionMatch,
 } from '../../../utils/academicRelations';
+import { isActiveStudent } from '../../../utils/studentStatus';
 import { hasRolePermission } from '../../../security/permissions';
 import { db } from '../../../db/database';
-import { defaultBanks } from '../../../data/defaultBanks';
-import { Student } from '../../../types';
+import {
+  getBranchesForMasterBank,
+  getMasterBanksList,
+  getMasterMfsProvidersList,
+} from '../../../utils/bankMfsResolver';
+import { ParentNidStatus, ParentNidUnavailableReason, Student } from '../../../types';
 import { StudentEnrollmentRecord } from '../../../types/cca';
 import {
   buildHspFamilyContextPreset,
   getHspFormDefinition,
   HSP_ALLOWED_OTHER_GUARDIAN_RELATIONS,
-  HSP_MFS_PROVIDERS,
+  HSP_PARENT_NID_UNAVAILABLE_REASONS,
   HspEvidenceType,
-  HspFamilyPresetContext,
   HspMfsProviderValue,
 } from '../hsp/hspFormDefinition';
 import {
@@ -61,8 +67,15 @@ import {
   validateHspApplicationForFinalization,
 } from '../hsp/hspValidation';
 import {
+  buildParentNidSyncPatch,
+  buildStudentParentsMap,
   buildStudentProfileSyncPatch,
+  deriveHspSpecialEntryInfo,
   HspResolvedFieldProvenance,
+  matchesStudentSelectionQuery,
+  MISSING_CLASS_TEACHER_MESSAGE_BN,
+  resolveClassTeacherForStudent,
+  resolveEligibleCommitteeRepresentatives,
   resolveHspApplicationFromSources,
   resolveInstitutionId,
 } from '../hsp/hspDataResolver';
@@ -72,7 +85,9 @@ import {
   HspSyncConflictException,
 } from '../../../services/hspStipendService';
 import { HspStipendFormDocument } from '../components/HspStipendFormDocument';
+import { HspParentNidCertificateModal } from './HspParentNidCertificateModal';
 import { downloadHspStipendFivePagePdf } from '../utils/hspStipendPdfExporter';
+import { HSP_RETURN_CONTEXT_STORAGE_KEY } from '../components/HspStipendTab';
 import { toast } from 'react-hot-toast';
 
 export type HspWorkspaceStep = 'select' | 'review' | 'fill' | 'print' | 'committee';
@@ -93,6 +108,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
   initialStep,
   onSaved,
 }) => {
+  const navigate = useNavigate();
   const {
     students,
     staff,
@@ -107,6 +123,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     masterBanks,
     classTeacherAssignments,
     managingCommittee,
+    managingCommitteesList,
     subCommittees,
     updateStudent,
   } = useAppStore();
@@ -120,10 +137,27 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     () => hasRolePermission(activeRole, 'scholarships:committee_decide', currentUser?.allowedModules),
     [activeRole, currentUser?.allowedModules]
   );
+  const canNavigateToHr = useMemo(
+    () => hasRolePermission(activeRole, 'view:hr', currentUser?.allowedModules),
+    [activeRole, currentUser?.allowedModules]
+  );
+  const canNavigateToCommittee = useMemo(
+    () => hasRolePermission(activeRole, 'view:committee', currentUser?.allowedModules),
+    [activeRole, currentUser?.allowedModules]
+  );
+  const canEditStudents = useMemo(
+    () => hasRolePermission(activeRole, 'students:edit', currentUser?.allowedModules),
+    [activeRole, currentUser?.allowedModules]
+  );
 
   const banksList = useMemo(
-    () => (masterBanks && masterBanks.length > 0 ? masterBanks : defaultBanks),
-    [masterBanks]
+    () => getMasterBanksList(masterData.bankPayments, masterBanks),
+    [masterData.bankPayments, masterBanks]
+  );
+
+  const mfsProvidersList = useMemo(
+    () => getMasterMfsProvidersList(masterData.bankPayments),
+    [masterData.bankPayments]
   );
 
   // Strictly DB-driven Admission Years / Sessions (ZERO hardcoded years!)
@@ -162,7 +196,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
   const [filterGender, setFilterGender] = useState('');
   const [selectedAdmissionSession, setSelectedAdmissionSession] = useState('');
   const [selectedStudentIds, setSelectedStudentIds] = useState<Set<string>>(new Set());
-  const [registeredStudentIds, setRegisteredStudentIds] = useState<Set<string>>(new Set());
+  const [existingApplications, setExistingApplications] = useState<HspStipendApplication[]>([]);
   const [isBulkSaving, setIsBulkSaving] = useState(false);
 
   // Active application + evidences + provenance
@@ -180,16 +214,18 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [uploadingEvidenceType, setUploadingEvidenceType] = useState<string | null>(null);
   const [presetOnlyEmpty, setPresetOnlyEmpty] = useState(false);
+  const [isNidCertModalOpen, setIsNidCertModalOpen] = useState(false);
 
-  // Committee decision form state
+  // Committee decision form state (strictly relational IDs)
   const [committeeDecisionChoice, setCommitteeDecisionChoice] =
     useState<HspCommitteeDecision>('pending');
   const [committeeRemarks, setCommitteeRemarks] = useState('');
+  const [committeeMemberRefId, setCommitteeMemberRefId] = useState('');
   const [committeeMemberName, setCommitteeMemberName] = useState('');
   const [committeeSecretaryStaffId, setCommitteeSecretaryStaffId] = useState('');
   const [committeeSecretaryName, setCommitteeSecretaryName] = useState('');
 
-  // Load guardians, enrollments, and already-registered HSP student IDs on open
+  // Load guardians, enrollments, and already-registered HSP applications on open
   const [enrollments, setEnrollments] = useState<StudentEnrollmentRecord[]>([]);
 
   useEffect(() => {
@@ -197,9 +233,21 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     loadGuardians().catch(() => {});
     db.enrollments.toArray().then(setEnrollments).catch(() => setEnrollments([]));
     HspStipendService.listApplications(institutionId)
-      .then((list) => setRegisteredStudentIds(new Set(list.map((a) => a.studentId))))
-      .catch(() => setRegisteredStudentIds(new Set()));
+      .then((list) => setExistingApplications(list))
+      .catch(() => setExistingApplications([]));
   }, [isOpen, loadGuardians, institutionId]);
+
+  // Session-aware duplicate prevention: student is marked already enrolled for the active session
+  const registeredStudentIds = useMemo(() => {
+    const activeSession = selectedAdmissionSession.trim();
+    const set = new Set<string>();
+    for (const existing of existingApplications) {
+      if (!activeSession || !existing.admissionSession || existing.admissionSession.trim() === activeSession) {
+        set.add(existing.studentId);
+      }
+    }
+    return set;
+  }, [existingApplications, selectedAdmissionSession]);
 
   // Default selectedAdmissionSession strictly to DB default (never hardcoded!)
   useEffect(() => {
@@ -227,6 +275,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
       setStep(initialStep || (initialApplication.workflowStatus === 'finalized' ? 'print' : 'review'));
       setCommitteeDecisionChoice(initialApplication.committeeReview.decision);
       setCommitteeRemarks(initialApplication.committeeReview.remarks || '');
+      setCommitteeMemberRefId(initialApplication.committeeReview.memberRefId || '');
       setCommitteeMemberName(initialApplication.committeeReview.memberNameBn || '');
       setCommitteeSecretaryStaffId(initialApplication.committeeReview.memberSecretaryStaffId || '');
       setCommitteeSecretaryName(initialApplication.committeeReview.memberSecretaryNameBn || '');
@@ -239,6 +288,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
       setLoadedRevision(0);
       setEvidences([]);
       setProvenance([]);
+      setCommitteeMemberRefId('');
       setStep('select');
     }
   }, [isOpen, initialApplication, initialStep, institutionId]);
@@ -255,6 +305,105 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
 
   const isReadOnlyFinalized = app?.workflowStatus === 'finalized';
 
+  // Authoritative Head of Institution (President) from HR -> Institution Settings
+  const resolvedHeadTeacher = useMemo(() => {
+    const activeHead = (staff || []).find(
+      (s) =>
+        (s.status || 'active') === 'active' &&
+        (s.id === institution.headmasterStaffId ||
+          s.designationId === 'des_head_teacher' ||
+          s.designation === 'Head Teacher' ||
+          s.designation === 'প্রধান শিক্ষক' ||
+          s.designationBn === 'প্রধান শিক্ষক')
+    );
+    return {
+      staffId: activeHead?.id,
+      nameBn:
+        activeHead?.nameBn ||
+        activeHead?.name ||
+        institution.headmasterNameBn ||
+        institution.headmasterName ||
+        '',
+      designationBn: activeHead?.designationBn || activeHead?.designation || 'প্রধান শিক্ষক',
+    };
+  }, [staff, institution]);
+
+  // Authoritative Member Secretary (Class Teacher) strictly from HR -> Teacher Allocation
+  const classTeacherResolution = useMemo(() => {
+    if (!app) return null;
+    const sInfo = app.finalizedSnapshot?.studentInfo || app.studentInfo;
+    return resolveClassTeacherForStudent({
+      classId: sInfo.currentClassId || selectedStudent?.classId,
+      className: sInfo.currentClassNameBn || selectedStudent?.class,
+      sectionId: sInfo.currentSectionId || selectedStudent?.sectionId,
+      sectionName: sInfo.currentSectionNameBn || selectedStudent?.section,
+      sessionId: sInfo.currentSessionId || app.currentSessionId,
+      sessionName: sInfo.currentSessionName || app.admissionSession,
+      classTeacherAssignments,
+      staff,
+      academicClasses,
+      academicSections,
+    });
+  }, [app, selectedStudent, classTeacherAssignments, staff, academicClasses, academicSections]);
+
+  // Authoritative Eligible Committee Members (Guardian / Teacher Representatives) from Committee Management
+  const eligibleCommitteeMembers = useMemo(
+    () =>
+      resolveEligibleCommitteeRepresentatives({
+        managingCommittee,
+        managingCommitteesList,
+        subCommittees,
+      }),
+    [managingCommittee, managingCommitteesList, subCommittees]
+  );
+
+  // Live-sync Member Secretary & valid Committee Member on Drafts (never mutate finalized historical records!)
+  useEffect(() => {
+    if (!app || app.workflowStatus === 'finalized') return;
+
+    if (classTeacherResolution?.status === 'resolved') {
+      const tId =
+        classTeacherResolution.teacher?.id || classTeacherResolution.assignment?.teacherId || '';
+      const tName =
+        classTeacherResolution.teacher?.nameBn ||
+        classTeacherResolution.teacher?.name ||
+        classTeacherResolution.assignment?.teacherNameBn ||
+        classTeacherResolution.assignment?.teacherName ||
+        '';
+      if (tId && (committeeSecretaryStaffId !== tId || committeeSecretaryName !== tName)) {
+        setCommitteeSecretaryStaffId(tId);
+        setCommitteeSecretaryName(tName);
+      }
+    } else if (classTeacherResolution) {
+      if (committeeSecretaryStaffId || committeeSecretaryName) {
+        setCommitteeSecretaryStaffId('');
+        setCommitteeSecretaryName('');
+      }
+    }
+
+    // If current committeeMemberRefId is valid in active committee, keep its synced name; if empty and exactly 1 eligible member exists, auto-select
+    if (committeeMemberRefId) {
+      const matched = eligibleCommitteeMembers.find((m) => m.id === committeeMemberRefId);
+      if (matched && matched.nameBn !== committeeMemberName) {
+        setCommitteeMemberName(matched.nameBn);
+      } else if (!matched) {
+        setCommitteeMemberRefId('');
+        setCommitteeMemberName('');
+      }
+    } else if (eligibleCommitteeMembers.length === 1 && !committeeMemberName) {
+      setCommitteeMemberRefId(eligibleCommitteeMembers[0].id);
+      setCommitteeMemberName(eligibleCommitteeMembers[0].nameBn);
+    }
+  }, [
+    app,
+    classTeacherResolution,
+    eligibleCommitteeMembers,
+    committeeMemberRefId,
+    committeeMemberName,
+    committeeSecretaryStaffId,
+    committeeSecretaryName,
+  ]);
+
   // Sections cascaded by selected class if class-bound
   const availableSections = useMemo(() => {
     const all = academicSections || [];
@@ -263,10 +412,16 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     return bound.length > 0 ? bound : all;
   }, [academicSections, filterClassId]);
 
-  // FULL filtered student list (NO arbitrary 25-student slice!)
+  // Batched O(1) relational parent lookup (zero per-row DB queries, zero duplicate storage)
+  const studentParentsMap = useMemo(
+    () => buildStudentParentsMap(students || [], studentGuardians || [], guardians || []),
+    [students, studentGuardians, guardians]
+  );
+
+  // FULL filtered active student list (NO arbitrary 25-student slice!)
   const filteredCandidates = useMemo(() => {
-    const q = studentSearch.trim().toLowerCase();
     return (students || []).filter((s) => {
+      if (!isActiveStudent(s)) return false;
       if (filterClassId && !isClassMatch(s, filterClassId, academicClasses || [])) return false;
       if (filterSectionId && !isSectionMatch(s, filterSectionId, academicSections || [])) return false;
       if (filterGroupId && !isGroupMatch(s, filterGroupId, academicGroups || [])) return false;
@@ -283,26 +438,16 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
           (matchedGender && (s.genderId === matchedGender.id || sGender === matchedGender.name.toLowerCase()));
         if (!matchG) return false;
       }
-      if (q) {
-        const hay = [
-          s.nameBn,
-          s.name,
-          s.roll,
-          s.studentId,
-          s.birthRegistrationNo,
-          s.mobile,
-          s.fatherMobile,
-          s.motherMobile,
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (studentSearch.trim()) {
+        if (!matchesStudentSelectionQuery(s, studentParentsMap.get(s.id), studentSearch)) {
+          return false;
+        }
       }
       return true;
     });
   }, [
     students,
+    studentParentsMap,
     filterClassId,
     filterSectionId,
     filterGroupId,
@@ -316,23 +461,30 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     masterData.genders,
   ]);
 
+  // Exclude students already enrolled in the active stipend session from bulk re-enrollment
+  const selectableFilteredCandidates = useMemo(
+    () => filteredCandidates.filter((s) => !registeredStudentIds.has(s.id)),
+    [filteredCandidates, registeredStudentIds]
+  );
+
   const allFilteredSelected =
-    filteredCandidates.length > 0 &&
-    filteredCandidates.every((s) => selectedStudentIds.has(s.id));
+    selectableFilteredCandidates.length > 0 &&
+    selectableFilteredCandidates.every((s) => selectedStudentIds.has(s.id));
 
   const toggleSelectAllFiltered = () => {
     setSelectedStudentIds((prev) => {
       const next = new Set(prev);
       if (allFilteredSelected) {
-        filteredCandidates.forEach((s) => next.delete(s.id));
+        selectableFilteredCandidates.forEach((s) => next.delete(s.id));
       } else {
-        filteredCandidates.forEach((s) => next.add(s.id));
+        selectableFilteredCandidates.forEach((s) => next.add(s.id));
       }
       return next;
     });
   };
 
   const toggleSelectOneStudent = (studentId: string) => {
+    if (registeredStudentIds.has(studentId)) return;
     setSelectedStudentIds((prev) => {
       const next = new Set(prev);
       if (next.has(studentId)) next.delete(studentId);
@@ -341,9 +493,25 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     });
   };
 
+  // Prune any selected student ID that becomes registered when session changes
+  useEffect(() => {
+    setSelectedStudentIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (!registeredStudentIds.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [registeredStudentIds]);
+
   // Bulk save selected students into HSP Stipend Register (editable from register table afterwards)
   const handleBulkRegisterSelected = async () => {
-    const selectedList = (students || []).filter((s) => selectedStudentIds.has(s.id));
+    const selectedList = (students || []).filter(
+      (s) => selectedStudentIds.has(s.id) && !registeredStudentIds.has(s.id)
+    );
     if (selectedList.length === 0) return;
 
     try {
@@ -411,6 +579,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
           setLoadedRevision(existing.revision);
           setCommitteeDecisionChoice(existing.committeeReview.decision);
           setCommitteeRemarks(existing.committeeReview.remarks || '');
+          setCommitteeMemberRefId(existing.committeeReview.memberRefId || '');
           setCommitteeMemberName(existing.committeeReview.memberNameBn || '');
           setCommitteeSecretaryStaffId(existing.committeeReview.memberSecretaryStaffId || '');
           setCommitteeSecretaryName(existing.committeeReview.memberSecretaryNameBn || '');
@@ -439,6 +608,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
         staff,
         classTeacherAssignments,
         managingCommittee,
+        managingCommitteesList,
         subCommittees,
         priorApplications: priorApps,
         explicitAdmissionSession: admissionSess,
@@ -452,6 +622,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
       setEvidences([]);
       setCommitteeDecisionChoice('pending');
       setCommitteeRemarks('');
+      setCommitteeMemberRefId(resolved.draft.committeeReview.memberRefId || '');
       setCommitteeMemberName(resolved.draft.committeeReview.memberNameBn || '');
       setCommitteeSecretaryStaffId(resolved.draft.committeeReview.memberSecretaryStaffId || '');
       setCommitteeSecretaryName(resolved.draft.committeeReview.memberSecretaryNameBn || '');
@@ -488,6 +659,80 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     }
 
     setApp(nextApp);
+  };
+
+  // Toggle Father or Mother NID availability & keep special entry mode + guardian aligned
+  const handleParentNidStatusChange = (
+    parent: 'father' | 'mother',
+    nextStatus: ParentNidStatus
+  ) => {
+    if (!app || isReadOnlyFinalized) return;
+
+    const updatedParent: typeof app.father = {
+      ...app[parent],
+      nidStatus: nextStatus,
+      nid: nextStatus === 'unavailable' ? '' : app[parent].nid,
+      nidUnavailableReason:
+        nextStatus === 'unavailable' ? app[parent].nidUnavailableReason || '' : '',
+      birthRegistrationNo:
+        nextStatus === 'unavailable' && app[parent].nidUnavailableReason !== 'deceased'
+          ? app[parent].birthRegistrationNo || ''
+          : '',
+      deathRegistrationNo:
+        nextStatus === 'unavailable' && app[parent].nidUnavailableReason === 'deceased'
+          ? app[parent].deathRegistrationNo || ''
+          : '',
+    };
+
+    const nextFather = parent === 'father' ? updatedParent : app.father;
+    const nextMother = parent === 'mother' ? updatedParent : app.mother;
+    const nextSpecial = deriveHspSpecialEntryInfo(nextFather, nextMother);
+
+    let nextGuardianSel = app.guardianSelection;
+    let nextOtherRel: typeof app.otherGuardianRelation = app.otherGuardianRelation || '';
+    let nextSelectedGuardian = app.selectedGuardian;
+    let nextPayment = app.payment;
+
+    if (nextSpecial.bothUnavailable) {
+      if (nextGuardianSel === 'father' || nextGuardianSel === 'mother') {
+        nextGuardianSel = 'other';
+        nextSelectedGuardian = {
+          nameBn: '',
+          nameEn: '',
+          nid: '',
+          dob: '',
+          mobile: '',
+          occupation: '',
+        };
+        nextPayment = sanitizePaymentForActiveChannel(
+          { ...app.payment, serviceType: 'school_banking', accountOwner: 'student' },
+          'other'
+        );
+      }
+    } else if (nextSpecial.fatherUnavailable && nextGuardianSel === 'father') {
+      nextGuardianSel = 'mother';
+      nextOtherRel = '';
+      nextSelectedGuardian = { ...nextMother };
+      nextPayment = sanitizePaymentForActiveChannel(app.payment, 'mother');
+    } else if (nextSpecial.motherUnavailable && nextGuardianSel === 'mother') {
+      nextGuardianSel = 'father';
+      nextOtherRel = '';
+      nextSelectedGuardian = { ...nextFather };
+      nextPayment = sanitizePaymentForActiveChannel(app.payment, 'father');
+    } else if (nextGuardianSel === parent) {
+      nextSelectedGuardian = { ...updatedParent };
+    }
+
+    setApp({
+      ...app,
+      entryMode: nextSpecial.entryMode,
+      father: nextFather,
+      mother: nextMother,
+      guardianSelection: nextGuardianSel,
+      otherGuardianRelation: nextOtherRel,
+      selectedGuardian: nextSelectedGuardian,
+      payment: nextPayment,
+    });
   };
 
   // Switch guardian selection cleanly & sanitize payment channel
@@ -580,9 +825,12 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
       setApp(saved);
       setLoadedRevision(saved.revision);
 
-      // Explicitly approved profile write-back ONLY
-      if (syncProfileBack && selectedStudent) {
-        const patch = buildStudentProfileSyncPatch(saved, selectedStudent);
+      if (selectedStudent) {
+        // Keep parent NID availability/reason bidirectionally synced with Student Enrollment;
+        // full profile write-back runs when explicitly approved via syncProfileBack.
+        const patch = syncProfileBack
+          ? buildStudentProfileSyncPatch(saved, selectedStudent)
+          : buildParentNidSyncPatch(saved, selectedStudent);
         if (Object.keys(patch).length > 0) {
           updateStudent(selectedStudent.id, patch);
         }
@@ -605,7 +853,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
   // Finalize application (strict validation + immutable snapshot)
   const handleFinalize = async () => {
     if (!app) return;
-    const val = validateHspApplicationForFinalization(app, evidences);
+    const val = validateHspApplicationForFinalization(app, evidences, masterData.bankPayments);
     setValidationErrors(val.errors);
     setValidationWarnings(val.warnings);
 
@@ -621,8 +869,10 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
       setApp(finalized);
       setLoadedRevision(finalized.revision);
 
-      if (syncProfileBack && selectedStudent) {
-        const patch = buildStudentProfileSyncPatch(finalized, selectedStudent);
+      if (selectedStudent) {
+        const patch = syncProfileBack
+          ? buildStudentProfileSyncPatch(finalized, selectedStudent)
+          : buildParentNidSyncPatch(finalized, selectedStudent);
         if (Object.keys(patch).length > 0) {
           updateStudent(selectedStudent.id, patch);
         }
@@ -692,18 +942,94 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     }
   };
 
-  // Save Institutional Committee Decision (permission-gated!)
+  // Contextual navigation to Teacher Allocation / Committee Management without losing unsaved work
+  const handleNavigateWithDraftPreservation = async (targetPath: string) => {
+    if (app) {
+      try {
+        let targetAppId = app.id;
+        if (app.workflowStatus !== 'finalized') {
+          const saved = await HspStipendService.saveDraft(app, loadedRevision);
+          targetAppId = saved.id;
+          setApp(saved);
+          setLoadedRevision(saved.revision);
+          onSaved?.(saved);
+        }
+        sessionStorage.setItem(
+          HSP_RETURN_CONTEXT_STORAGE_KEY,
+          JSON.stringify({ applicationId: targetAppId, step })
+        );
+      } catch {
+        // Still allow navigation even if draft save encounters no changes
+      }
+    }
+    onClose();
+    navigate(targetPath);
+  };
+
+  // Save Institutional Committee Decision (permission-gated & strictly relational!)
   const handleSaveCommitteeDecision = async () => {
     if (!app) return;
+
+    // Enforce valid Teacher Allocation for Member Secretary before approving/deciding
+    if (committeeDecisionChoice !== 'pending' && app.workflowStatus !== 'finalized') {
+      if (!classTeacherResolution || classTeacherResolution.status === 'missing') {
+        toast.error(MISSING_CLASS_TEACHER_MESSAGE_BN);
+        return;
+      }
+      if (classTeacherResolution.status === 'conflict') {
+        toast.error(
+          classTeacherResolution.messageBn ||
+            'এই শ্রেণি/শাখার জন্য একাধিক শ্রেণি শিক্ষক নির্ধারিত রয়েছে। শিক্ষক বণ্টন থেকে বিরোধ নিষ্পত্তি করুন।'
+        );
+        return;
+      }
+    }
+
+    const selectedRep = committeeMemberRefId
+      ? eligibleCommitteeMembers.find((m) => m.id === committeeMemberRefId)
+      : undefined;
+
+    if (committeeDecisionChoice !== 'pending' && eligibleCommitteeMembers.length > 0 && !selectedRep) {
+      toast.error('কমিটি ব্যবস্থাপনা থেকে একজন বৈধ অভিভাবক/শিক্ষক প্রতিনিধি নির্বাচন করুন।');
+      return;
+    }
+
+    const resolvedTeacher =
+      classTeacherResolution?.status === 'resolved' ? classTeacherResolution.teacher : undefined;
+    const resolvedAssignment =
+      classTeacherResolution?.status === 'resolved' ? classTeacherResolution.assignment : undefined;
+
     try {
       setIsSaving(true);
       const updated = await HspStipendService.recordCommitteeDecision({
         applicationId: app.id,
         institutionId: app.institutionId,
         decision: committeeDecisionChoice,
-        memberNameBn: committeeMemberName,
-        memberSecretaryStaffId: committeeSecretaryStaffId || undefined,
-        memberSecretaryNameBn: committeeSecretaryName,
+        presidentStaffId: resolvedHeadTeacher.staffId,
+        presidentNameBn: resolvedHeadTeacher.nameBn || app.committeeReview.presidentNameBn,
+        memberSourceType: selectedRep?.sourceType ?? app.committeeReview.memberSourceType,
+        memberCommitteeId: selectedRep?.committeeId ?? app.committeeReview.memberCommitteeId,
+        memberRefId: selectedRep?.id ?? app.committeeReview.memberRefId,
+        memberRoleLabelBn: selectedRep?.roleLabelBn ?? app.committeeReview.memberRoleLabelBn,
+        memberNameBn: selectedRep?.nameBn ?? committeeMemberName,
+        memberSecretaryAssignmentId:
+          resolvedAssignment?.id ?? app.committeeReview.memberSecretaryAssignmentId,
+        memberSecretaryStaffId:
+          resolvedTeacher?.id ||
+          resolvedAssignment?.teacherId ||
+          committeeSecretaryStaffId ||
+          undefined,
+        memberSecretaryDesignationBn:
+          resolvedTeacher?.designationBn ||
+          resolvedTeacher?.designation ||
+          resolvedAssignment?.teacherDesignation ||
+          app.committeeReview.memberSecretaryDesignationBn,
+        memberSecretaryNameBn:
+          resolvedTeacher?.nameBn ||
+          resolvedTeacher?.name ||
+          resolvedAssignment?.teacherNameBn ||
+          resolvedAssignment?.teacherName ||
+          committeeSecretaryName,
         remarks: committeeRemarks,
         expectedRevision: loadedRevision,
       });
@@ -763,10 +1089,20 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
     [app]
   );
 
+  const specialEntryInfo = useMemo(
+    () => (app ? deriveHspSpecialEntryInfo(app.father, app.mother) : null),
+    [app?.father, app?.mother]
+  );
+
+  const isNidCertAttached = useMemo(
+    () => evidences.some((e) => e.evidenceType === 'parent_nid_unavailable_cert'),
+    [evidences]
+  );
+
   // Live summary of missing items for Review step
   const liveValidation = useMemo(
-    () => (app ? validateHspApplicationForFinalization(app, evidences) : null),
-    [app, evidences]
+    () => (app ? validateHspApplicationForFinalization(app, evidences, masterData.bankPayments) : null),
+    [app, evidences, masterData.bankPayments]
   );
 
   if (!isOpen) return null;
@@ -1011,7 +1347,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                       type="text"
                       value={studentSearch}
                       onChange={(e) => setStudentSearch(e.target.value)}
-                      placeholder="নাম, রোল, আইডি, জন্মসনদ বা মোবাইল নম্বর দিয়ে খুঁজুন..."
+                      placeholder="শিক্ষার্থী, পিতা বা মাতার নাম, রোল বা আইডি দিয়ে খুঁজুন..."
                       className="w-full text-xs pl-8 pr-3 py-2 rounded-lg border border-slate-300 bg-white"
                     />
                   </div>
@@ -1042,13 +1378,17 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                     <input
                       type="checkbox"
                       checked={allFilteredSelected}
+                      disabled={selectableFilteredCandidates.length === 0}
                       onChange={toggleSelectAllFiltered}
-                      className="w-4 h-4 rounded border-slate-400 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                      className="w-4 h-4 rounded border-slate-400 text-emerald-700 focus:ring-emerald-600 cursor-pointer disabled:opacity-40"
                     />
                     <span>তালিকার সকল নির্বাচন</span>
                   </label>
                   <span className="text-slate-500">
-                    মোট শিক্ষার্থী: <strong className="text-slate-900">{toBengaliDigitsPreserveLeadingZeros(filteredCandidates.length)} জন</strong>
+                    মোট শিক্ষার্থী:{' '}
+                    <strong className="text-slate-900">
+                      {toBengaliDigitsPreserveLeadingZeros(filteredCandidates.length)} জন
+                    </strong>
                   </span>
                   {selectedStudentIds.size > 0 && (
                     <span className="px-2 py-0.5 rounded-full bg-emerald-700 text-white font-bold text-[11px]">
@@ -1085,26 +1425,28 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                 </div>
               </div>
 
-              {/* Full Scrollable Student List Table (Zero Artificial Slice!) */}
+              {/* Full Scrollable Student List (Desktop Table + Responsive Mobile List) */}
               <div className="border border-slate-200 rounded-xl overflow-hidden bg-white">
                 <div className="max-h-[48vh] overflow-y-auto overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
+                  {/* Desktop Table: নির্বাচন | শিক্ষার্থীর নাম | পিতার নাম | মাতার নাম | শ্রেণি | রোল | কার্যক্রম */}
+                  <table className="hidden md:table w-full text-left text-xs border-collapse">
                     <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-200 text-slate-700 font-bold">
                       <tr>
                         <th className="py-2.5 px-3 w-10 text-center">
                           <input
                             type="checkbox"
                             checked={allFilteredSelected}
+                            disabled={selectableFilteredCandidates.length === 0}
                             onChange={toggleSelectAllFiltered}
-                            aria-label="সকল শিক্ষার্থী নির্বাচন করুন"
-                            className="w-4 h-4 rounded border-slate-400 text-emerald-700 cursor-pointer"
+                            aria-label="সকল যোগ্য শিক্ষার্থী নির্বাচন করুন"
+                            className="w-4 h-4 rounded border-slate-400 text-emerald-700 cursor-pointer disabled:opacity-40"
                           />
                         </th>
-                        <th className="py-2.5 px-3">শিক্ষার্থী</th>
-                        <th className="py-2.5 px-3">শ্রেণি / শাখা / বিভাগ</th>
+                        <th className="py-2.5 px-3">শিক্ষার্থীর নাম</th>
+                        <th className="py-2.5 px-3">পিতার নাম</th>
+                        <th className="py-2.5 px-3">মাতার নাম</th>
+                        <th className="py-2.5 px-3">শ্রেণি</th>
                         <th className="py-2.5 px-3 text-center">রোল</th>
-                        <th className="py-2.5 px-3">লিঙ্গ</th>
-                        <th className="py-2.5 px-3">শিক্ষাবর্ষ/সেশন</th>
                         <th className="py-2.5 px-3 text-right">কার্যক্রম</th>
                       </tr>
                     </thead>
@@ -1112,6 +1454,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                       {filteredCandidates.map((st) => {
                         const isChecked = selectedStudentIds.has(st.id);
                         const isRegistered = registeredStudentIds.has(st.id);
+                        const parents = studentParentsMap.get(st.id);
                         const clsObj = (academicClasses || []).find(
                           (c) => c.id === st.classId || c.name === st.class || c.nameBn === st.class
                         );
@@ -1121,24 +1464,36 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                         const grpObj = (academicGroups || []).find(
                           (g) => g.id === st.groupId || g.name === st.group || g.nameBn === st.group
                         );
-                        const genderObj = (masterData.genders || []).find(
-                          (g) => g.id === st.genderId || g.name.toLowerCase() === (st.gender || '').toLowerCase()
-                        );
+                        const missingParent =
+                          Boolean(parents?.isFatherMissing) || Boolean(parents?.isMotherMissing);
 
                         return (
                           <tr
                             key={st.id}
-                            className={`${isChecked ? 'bg-emerald-50/50' : 'hover:bg-slate-50'} transition-colors`}
+                            className={`${
+                              isChecked
+                                ? 'bg-emerald-50/50'
+                                : isRegistered
+                                ? 'bg-slate-50/60'
+                                : 'hover:bg-slate-50'
+                            } transition-colors`}
                           >
-                            <td className="py-2 px-3 text-center">
+                            <td className="py-2.5 px-3 text-center">
                               <input
                                 type="checkbox"
                                 checked={isChecked}
+                                disabled={isRegistered}
                                 onChange={() => toggleSelectOneStudent(st.id)}
-                                className="w-4 h-4 rounded border-slate-400 text-emerald-700 cursor-pointer"
+                                title={
+                                  isRegistered
+                                    ? 'এই সেশনে ইতিমধ্যে উপবৃত্তি রেজিস্টারে যুক্ত আছে'
+                                    : 'নির্বাচন করুন'
+                                }
+                                aria-label={`${st.nameBn || st.name} নির্বাচন করুন`}
+                                className="w-4 h-4 rounded border-slate-400 text-emerald-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                               />
                             </td>
-                            <td className="py-2 px-3 min-w-[180px]">
+                            <td className="py-2.5 px-3 min-w-[175px]">
                               <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                                 <span>{st.nameBn || st.name}</span>
                                 {isRegistered && (
@@ -1147,29 +1502,79 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                                   </span>
                                 )}
                               </div>
-                              {st.nameBn && st.name && (
-                                <div className="text-[11px] text-slate-500 uppercase">{st.name}</div>
+                              <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                                {st.nameBn && st.name && <span className="uppercase">{st.name}</span>}
+                                {st.studentId && (
+                                  <span className="font-mono text-slate-400">
+                                    আইডি: {toBengaliDigitsPreserveLeadingZeros(st.studentId)}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 min-w-[140px]">
+                              {parents?.fatherDisplay ? (
+                                <>
+                                  <div className="font-medium text-slate-800">{parents.fatherDisplay}</div>
+                                  {parents.fatherNameBn &&
+                                    parents.fatherNameEn &&
+                                    parents.fatherNameBn !== parents.fatherNameEn && (
+                                      <div className="text-[10px] text-slate-400 uppercase">
+                                        {parents.fatherNameEn}
+                                      </div>
+                                    )}
+                                </>
+                              ) : (
+                                <span className="text-slate-400">—</span>
                               )}
                             </td>
-                            <td className="py-2 px-3 text-slate-700">
-                              <span className="font-semibold">{clsObj?.nameBn || clsObj?.name || st.class || '—'}</span>
-                              {(secObj || st.section) && (
-                                <span className="text-slate-500"> • {secObj?.nameBn || secObj?.name || st.section}</span>
+                            <td className="py-2.5 px-3 min-w-[140px]">
+                              {parents?.motherDisplay ? (
+                                <>
+                                  <div className="font-medium text-slate-800">{parents.motherDisplay}</div>
+                                  {parents.motherNameBn &&
+                                    parents.motherNameEn &&
+                                    parents.motherNameBn !== parents.motherNameEn && (
+                                      <div className="text-[10px] text-slate-400 uppercase">
+                                        {parents.motherNameEn}
+                                      </div>
+                                    )}
+                                </>
+                              ) : (
+                                <span className="text-slate-400">—</span>
                               )}
-                              {(grpObj || st.group) && (
-                                <span className="text-slate-500"> • {grpObj?.nameBn || grpObj?.name || st.group}</span>
+                              {missingParent && canEditStudents && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    onClose();
+                                    navigate('/students/list');
+                                  }}
+                                  className="mt-0.5 text-[10px] text-emerald-700 hover:text-emerald-900 underline underline-offset-2 flex items-center gap-0.5 cursor-pointer"
+                                >
+                                  <span>প্রোফাইল সংশোধন</span>
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </button>
                               )}
                             </td>
-                            <td className="py-2 px-3 text-center font-mono font-bold text-slate-800">
+                            <td className="py-2.5 px-3 text-slate-700">
+                              <div className="font-semibold">
+                                {clsObj?.nameBn || clsObj?.name || st.class || '—'}
+                              </div>
+                              {(secObj || st.section || grpObj || st.group) && (
+                                <div className="text-[11px] text-slate-500">
+                                  {[
+                                    secObj?.nameBn || secObj?.name || st.section,
+                                    grpObj?.nameBn || grpObj?.name || st.group,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' • ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-800">
                               {toBengaliDigitsPreserveLeadingZeros(st.roll || '—')}
                             </td>
-                            <td className="py-2 px-3 text-slate-600">
-                              {genderObj?.nameBn || st.gender || '—'}
-                            </td>
-                            <td className="py-2 px-3 font-mono text-slate-700">
-                              {toBengaliDigitsPreserveLeadingZeros(st.admissionYear || st.year || st.session || '—')}
-                            </td>
-                            <td className="py-2 px-3 text-right">
+                            <td className="py-2.5 px-3 text-right">
                               <button
                                 type="button"
                                 onClick={() => handleSelectStudent(st)}
@@ -1191,6 +1596,102 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                       )}
                     </tbody>
                   </table>
+
+                  {/* Responsive Mobile View (md:hidden) inside the exact same workflow */}
+                  <div className="md:hidden divide-y divide-slate-100">
+                    {filteredCandidates.map((st) => {
+                      const isChecked = selectedStudentIds.has(st.id);
+                      const isRegistered = registeredStudentIds.has(st.id);
+                      const parents = studentParentsMap.get(st.id);
+                      const clsObj = (academicClasses || []).find(
+                        (c) => c.id === st.classId || c.name === st.class || c.nameBn === st.class
+                      );
+                      const secObj = (academicSections || []).find(
+                        (s) => s.id === st.sectionId || s.name === st.section || s.nameBn === st.section
+                      );
+                      const missingParent =
+                        Boolean(parents?.isFatherMissing) || Boolean(parents?.isMotherMissing);
+
+                      return (
+                        <div
+                          key={st.id}
+                          className={`p-3 flex items-start gap-2.5 text-xs ${
+                            isChecked ? 'bg-emerald-50/50' : ''
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            disabled={isRegistered}
+                            onChange={() => toggleSelectOneStudent(st.id)}
+                            aria-label={`${st.nameBn || st.name} নির্বাচন করুন`}
+                            className="w-4 h-4 mt-0.5 rounded border-slate-400 text-emerald-700 cursor-pointer disabled:opacity-40"
+                          />
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="font-bold text-slate-900 truncate">
+                                {st.nameBn || st.name}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectStudent(st)}
+                                className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                              >
+                                {isRegistered ? 'সম্পাদনা' : 'খুলুন'}
+                              </button>
+                            </div>
+                            <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span>
+                                শ্রেণি: <strong>{clsObj?.nameBn || clsObj?.name || st.class || '—'}</strong>
+                                {(secObj || st.section) ? ` (${secObj?.nameBn || secObj?.name || st.section})` : ''}
+                              </span>
+                              <span>•</span>
+                              <span>
+                                রোল: <strong>{toBengaliDigitsPreserveLeadingZeros(st.roll || '—')}</strong>
+                              </span>
+                              {isRegistered && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                  রেজিস্টারে আছে
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-600 grid grid-cols-1 gap-0.5">
+                              <div>
+                                <span className="text-slate-400">পিতা:</span>{' '}
+                                <span className="text-slate-800 font-medium">
+                                  {parents?.fatherDisplay || '—'}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400">মাতা:</span>{' '}
+                                <span className="text-slate-800 font-medium">
+                                  {parents?.motherDisplay || '—'}
+                                </span>
+                              </div>
+                            </div>
+                            {missingParent && canEditStudents && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  navigate('/students/list');
+                                }}
+                                className="text-[10px] text-emerald-700 underline underline-offset-2 inline-flex items-center gap-0.5 cursor-pointer"
+                              >
+                                <span>প্রোফাইল সংশোধন</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {filteredCandidates.length === 0 && (
+                      <div className="p-8 text-center text-xs text-slate-500">
+                        ফিল্টার অনুযায়ী কোনো শিক্ষার্থী পাওয়া যায়নি।
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1530,48 +2031,179 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                     {/* Father & Mother side-by-side */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
                       <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="font-bold text-slate-800">পিতার তথ্য</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold text-slate-800">পিতার তথ্য</div>
+                          <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[11px] font-bold">
+                            <button
+                              type="button"
+                              disabled={isReadOnlyFinalized}
+                              onClick={() => handleParentNidStatusChange('father', 'available')}
+                              className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                                (app.father.nidStatus || 'available') === 'available'
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              এনআইডি আছে
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isReadOnlyFinalized}
+                              onClick={() => handleParentNidStatusChange('father', 'unavailable')}
+                              className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                                app.father.nidStatus === 'unavailable'
+                                  ? 'bg-amber-600 text-white'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              এনআইডি নেই
+                            </button>
+                          </div>
+                        </div>
                         <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label htmlFor="field-fatherNid" className="block text-[11px] font-semibold mb-0.5">এনআইডি (১০ বা ১৭ অঙ্ক)</label>
-                            <input
-                              id="field-fatherNid"
-                              type="text"
-                              maxLength={17}
-                              value={app.father.nid}
-                              onChange={(e) => {
-                                const nid = normalizeDigitsPreserveLeadingZeros(e.target.value);
-                                setApp({
-                                  ...app,
-                                  father: { ...app.father, nid },
-                                  selectedGuardian:
-                                    app.guardianSelection === 'father'
-                                      ? { ...app.selectedGuardian, nid }
-                                      : app.selectedGuardian,
-                                });
-                              }}
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="field-fatherDob" className="block text-[11px] font-semibold mb-0.5">জন্মতারিখ</label>
-                            <input
-                              id="field-fatherDob"
-                              type="date"
-                              value={app.father.dob}
-                              onChange={(e) =>
-                                setApp({
-                                  ...app,
-                                  father: { ...app.father, dob: e.target.value },
-                                  selectedGuardian:
-                                    app.guardianSelection === 'father'
-                                      ? { ...app.selectedGuardian, dob: e.target.value }
-                                      : app.selectedGuardian,
-                                })
-                              }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                            />
-                          </div>
+                          {app.father.nidStatus === 'unavailable' ? (
+                            <>
+                              <div>
+                                <label
+                                  htmlFor="field-fatherNidUnavailableReason"
+                                  className="block text-[11px] font-bold text-amber-900 mb-0.5"
+                                >
+                                  এনআইডি না থাকার কারণ *
+                                </label>
+                                <select
+                                  id="field-fatherNidUnavailableReason"
+                                  value={app.father.nidUnavailableReason || ''}
+                                  onChange={(e) => {
+                                    const nextReason = e.target
+                                      .value as ParentNidUnavailableReason | '';
+                                    setApp({
+                                      ...app,
+                                      father: {
+                                        ...app.father,
+                                        nidUnavailableReason: nextReason,
+                                        birthRegistrationNo:
+                                          nextReason === 'deceased'
+                                            ? ''
+                                            : app.father.birthRegistrationNo || '',
+                                        deathRegistrationNo:
+                                          nextReason === 'deceased'
+                                            ? app.father.deathRegistrationNo || ''
+                                            : '',
+                                      },
+                                    });
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/60 text-slate-900 font-medium"
+                                >
+                                  <option value="">কারণ নির্বাচন করুন</option>
+                                  {HSP_PARENT_NID_UNAVAILABLE_REASONS.map((r) => (
+                                    <option key={r.value} value={r.value}>
+                                      {r.labelBn}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              {app.father.nidUnavailableReason === 'deceased' ? (
+                                <div>
+                                  <label
+                                    htmlFor="field-fatherDeathRegistrationNo"
+                                    className="block text-[11px] font-semibold text-slate-700 mb-0.5"
+                                  >
+                                    মৃত্যু নিবন্ধন নম্বর (যদি থাকে)
+                                  </label>
+                                  <input
+                                    id="field-fatherDeathRegistrationNo"
+                                    type="text"
+                                    maxLength={20}
+                                    placeholder="মৃত্যু নিবন্ধন নম্বর"
+                                    value={app.father.deathRegistrationNo || ''}
+                                    onChange={(e) =>
+                                      setApp({
+                                        ...app,
+                                        father: {
+                                          ...app.father,
+                                          deathRegistrationNo: normalizeDigitsPreserveLeadingZeros(
+                                            e.target.value
+                                          ),
+                                        },
+                                      })
+                                    }
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                                  />
+                                </div>
+                              ) : (
+                                <div>
+                                  <label
+                                    htmlFor="field-fatherBirthRegistrationNo"
+                                    className="block text-[11px] font-semibold text-slate-700 mb-0.5"
+                                  >
+                                    জন্ম নিবন্ধন নম্বর (যদি থাকে)
+                                  </label>
+                                  <input
+                                    id="field-fatherBirthRegistrationNo"
+                                    type="text"
+                                    maxLength={17}
+                                    placeholder="১৭ অঙ্কের জন্ম নিবন্ধন"
+                                    value={app.father.birthRegistrationNo || ''}
+                                    onChange={(e) =>
+                                      setApp({
+                                        ...app,
+                                        father: {
+                                          ...app.father,
+                                          birthRegistrationNo: normalizeDigitsPreserveLeadingZeros(
+                                            e.target.value
+                                          ),
+                                        },
+                                      })
+                                    }
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                                  />
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <div>
+                                <label htmlFor="field-fatherNid" className="block text-[11px] font-semibold mb-0.5">এনআইডি (১০ বা ১৭ অঙ্ক)</label>
+                                <input
+                                  id="field-fatherNid"
+                                  type="text"
+                                  maxLength={17}
+                                  value={app.father.nid}
+                                  onChange={(e) => {
+                                    const nid = normalizeDigitsPreserveLeadingZeros(e.target.value);
+                                    setApp({
+                                      ...app,
+                                      father: { ...app.father, nid },
+                                      selectedGuardian:
+                                        app.guardianSelection === 'father'
+                                          ? { ...app.selectedGuardian, nid }
+                                          : app.selectedGuardian,
+                                    });
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor="field-fatherDob" className="block text-[11px] font-semibold mb-0.5">জন্মতারিখ</label>
+                                <input
+                                  id="field-fatherDob"
+                                  type="date"
+                                  value={app.father.dob}
+                                  onChange={(e) =>
+                                    setApp({
+                                      ...app,
+                                      father: { ...app.father, dob: e.target.value },
+                                      selectedGuardian:
+                                        app.guardianSelection === 'father'
+                                          ? { ...app.selectedGuardian, dob: e.target.value }
+                                          : app.selectedGuardian,
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                                />
+                              </div>
+                            </>
+                          )}
                           <div>
                             <label htmlFor="field-fatherNameBn" className="block text-[11px] font-semibold mb-0.5">নাম (বাংলা)</label>
                             <input
@@ -1614,48 +2246,179 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                       </div>
 
                       <div className="space-y-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                        <div className="font-bold text-slate-800">মাতার তথ্য</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold text-slate-800">মাতার তথ্য</div>
+                          <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5 text-[11px] font-bold">
+                            <button
+                              type="button"
+                              disabled={isReadOnlyFinalized}
+                              onClick={() => handleParentNidStatusChange('mother', 'available')}
+                              className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                                (app.mother.nidStatus || 'available') === 'available'
+                                  ? 'bg-emerald-700 text-white'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              এনআইডি আছে
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isReadOnlyFinalized}
+                              onClick={() => handleParentNidStatusChange('mother', 'unavailable')}
+                              className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                                app.mother.nidStatus === 'unavailable'
+                                  ? 'bg-amber-600 text-white'
+                                  : 'text-slate-600 hover:text-slate-900'
+                              }`}
+                            >
+                              এনআইডি নেই
+                            </button>
+                          </div>
+                        </div>
                         <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label htmlFor="field-motherNid" className="block text-[11px] font-semibold mb-0.5">এনআইডি (১০ বা ১৭ অঙ্ক)</label>
-                            <input
-                              id="field-motherNid"
-                              type="text"
-                              maxLength={17}
-                              value={app.mother.nid}
-                              onChange={(e) => {
-                                const nid = normalizeDigitsPreserveLeadingZeros(e.target.value);
-                                setApp({
-                                  ...app,
-                                  mother: { ...app.mother, nid },
-                                  selectedGuardian:
-                                    app.guardianSelection === 'mother'
-                                      ? { ...app.selectedGuardian, nid }
-                                      : app.selectedGuardian,
-                                });
-                              }}
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="field-motherDob" className="block text-[11px] font-semibold mb-0.5">জন্মতারিখ</label>
-                            <input
-                              id="field-motherDob"
-                              type="date"
-                              value={app.mother.dob}
-                              onChange={(e) =>
-                                setApp({
-                                  ...app,
-                                  mother: { ...app.mother, dob: e.target.value },
-                                  selectedGuardian:
-                                    app.guardianSelection === 'mother'
-                                      ? { ...app.selectedGuardian, dob: e.target.value }
-                                      : app.selectedGuardian,
-                                })
-                              }
-                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                            />
-                          </div>
+                          {app.mother.nidStatus === 'unavailable' ? (
+                            <>
+                              <div>
+                                <label
+                                  htmlFor="field-motherNidUnavailableReason"
+                                  className="block text-[11px] font-bold text-amber-900 mb-0.5"
+                                >
+                                  এনআইডি না থাকার কারণ *
+                                </label>
+                                <select
+                                  id="field-motherNidUnavailableReason"
+                                  value={app.mother.nidUnavailableReason || ''}
+                                  onChange={(e) => {
+                                    const nextReason = e.target
+                                      .value as ParentNidUnavailableReason | '';
+                                    setApp({
+                                      ...app,
+                                      mother: {
+                                        ...app.mother,
+                                        nidUnavailableReason: nextReason,
+                                        birthRegistrationNo:
+                                          nextReason === 'deceased'
+                                            ? ''
+                                            : app.mother.birthRegistrationNo || '',
+                                        deathRegistrationNo:
+                                          nextReason === 'deceased'
+                                            ? app.mother.deathRegistrationNo || ''
+                                            : '',
+                                      },
+                                    });
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50/60 text-slate-900 font-medium"
+                                >
+                                  <option value="">কারণ নির্বাচন করুন</option>
+                                  {HSP_PARENT_NID_UNAVAILABLE_REASONS.map((r) => (
+                                    <option key={r.value} value={r.value}>
+                                      {r.labelBn}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              {app.mother.nidUnavailableReason === 'deceased' ? (
+                                <div>
+                                  <label
+                                    htmlFor="field-motherDeathRegistrationNo"
+                                    className="block text-[11px] font-semibold text-slate-700 mb-0.5"
+                                  >
+                                    মৃত্যু নিবন্ধন নম্বর (যদি থাকে)
+                                  </label>
+                                  <input
+                                    id="field-motherDeathRegistrationNo"
+                                    type="text"
+                                    maxLength={20}
+                                    placeholder="মৃত্যু নিবন্ধন নম্বর"
+                                    value={app.mother.deathRegistrationNo || ''}
+                                    onChange={(e) =>
+                                      setApp({
+                                        ...app,
+                                        mother: {
+                                          ...app.mother,
+                                          deathRegistrationNo: normalizeDigitsPreserveLeadingZeros(
+                                            e.target.value
+                                          ),
+                                        },
+                                      })
+                                    }
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                                  />
+                                </div>
+                              ) : (
+                                <div>
+                                  <label
+                                    htmlFor="field-motherBirthRegistrationNo"
+                                    className="block text-[11px] font-semibold text-slate-700 mb-0.5"
+                                  >
+                                    জন্ম নিবন্ধন নম্বর (যদি থাকে)
+                                  </label>
+                                  <input
+                                    id="field-motherBirthRegistrationNo"
+                                    type="text"
+                                    maxLength={17}
+                                    placeholder="১৭ অঙ্কের জন্ম নিবন্ধন"
+                                    value={app.mother.birthRegistrationNo || ''}
+                                    onChange={(e) =>
+                                      setApp({
+                                        ...app,
+                                        mother: {
+                                          ...app.mother,
+                                          birthRegistrationNo: normalizeDigitsPreserveLeadingZeros(
+                                            e.target.value
+                                          ),
+                                        },
+                                      })
+                                    }
+                                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                                  />
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <div>
+                                <label htmlFor="field-motherNid" className="block text-[11px] font-semibold mb-0.5">এনআইডি (১০ বা ১৭ অঙ্ক)</label>
+                                <input
+                                  id="field-motherNid"
+                                  type="text"
+                                  maxLength={17}
+                                  value={app.mother.nid}
+                                  onChange={(e) => {
+                                    const nid = normalizeDigitsPreserveLeadingZeros(e.target.value);
+                                    setApp({
+                                      ...app,
+                                      mother: { ...app.mother, nid },
+                                      selectedGuardian:
+                                        app.guardianSelection === 'mother'
+                                          ? { ...app.selectedGuardian, nid }
+                                          : app.selectedGuardian,
+                                    });
+                                  }}
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor="field-motherDob" className="block text-[11px] font-semibold mb-0.5">জন্মতারিখ</label>
+                                <input
+                                  id="field-motherDob"
+                                  type="date"
+                                  value={app.mother.dob}
+                                  onChange={(e) =>
+                                    setApp({
+                                      ...app,
+                                      mother: { ...app.mother, dob: e.target.value },
+                                      selectedGuardian:
+                                        app.guardianSelection === 'mother'
+                                          ? { ...app.selectedGuardian, dob: e.target.value }
+                                          : app.selectedGuardian,
+                                    })
+                                  }
+                                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                                />
+                              </div>
+                            </>
+                          )}
                           <div>
                             <label htmlFor="field-motherNameBn" className="block text-[11px] font-semibold mb-0.5">নাম (বাংলা)</label>
                             <input
@@ -1698,6 +2461,36 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                       </div>
                     </div>
 
+                    {/* Contextual Special Entry & Institutional Pad Certificate Banner (ONLY when Parent NID is unavailable) */}
+                    {specialEntryInfo?.isSpecialEntry && (
+                      <div className="p-3.5 rounded-xl border border-amber-300 bg-amber-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 text-white text-[11px] font-bold">
+                              <FileText className="w-3 h-3" /> {specialEntryInfo.modeLabelBn}
+                            </span>
+                            {isNidCertAttached && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" /> প্রত্যয়নপত্র সংযুক্ত
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-amber-950 leading-relaxed">
+                            {specialEntryInfo.guidanceBn}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setIsNidCertModalOpen(true)}
+                          className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0 self-start sm:self-center"
+                        >
+                          <FileDown className="w-3.5 h-3.5" />
+                          <span>প্রত্যয়নপত্র তৈরি / ডাউনলোড</span>
+                        </button>
+                      </div>
+                    )}
+
                     {/* Designated Guardian */}
                     <div id="field-guardianSelection" className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1716,7 +2509,7 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                                   ? 'পিতা'
                                   : gType === 'mother'
                                   ? 'মাতা'
-                                  : 'অন্যান্য অভিভাবক (কেবল পিতা-মাতা উভয় মৃত হলে)'}
+                                  : 'অন্যান্য অভিভাবক (উভয় মৃত বা উভয়ের এনআইডি না থাকলে)'}
                               </span>
                             </label>
                           ))}
@@ -1981,15 +2774,47 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                       </div>
                       <div>
                         <label htmlFor="field-branchName" className="block font-bold mb-1">শাখার নাম *</label>
-                        <input
-                          id="field-branchName"
-                          type="text"
-                          value={app.payment.branchName}
-                          onChange={(e) =>
-                            setApp({ ...app, payment: { ...app.payment, branchName: e.target.value } })
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
-                        />
+                        {(() => {
+                          const branches = getBranchesForMasterBank(
+                            app.payment.bankId || app.payment.bankName,
+                            masterData.bankPayments,
+                            masterBanks
+                          );
+                          return (
+                            <>
+                              <input
+                                id="field-branchName"
+                                type="text"
+                                list="hsp-bank-branches-list"
+                                value={app.payment.branchName}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  const matchedBranch = branches.find(
+                                    (br) => br.nameBn === val || br.nameEn === val
+                                  );
+                                  setApp({
+                                    ...app,
+                                    payment: {
+                                      ...app.payment,
+                                      branchName: val,
+                                      routingNumber: matchedBranch?.routingNumber || app.payment.routingNumber,
+                                    },
+                                  });
+                                }}
+                                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                              />
+                              {branches.length > 0 && (
+                                <datalist id="hsp-bank-branches-list">
+                                  {branches.map((br) => (
+                                    <option key={br.id} value={br.nameBn || br.nameEn}>
+                                      {br.routingNumber ? `${br.nameEn} (${br.routingNumber})` : br.nameEn}
+                                    </option>
+                                  ))}
+                                </datalist>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                       <div>
                         <label htmlFor="field-accountHolderName" className="block font-bold mb-1">একাউন্টধারীর নাম *</label>
@@ -2062,15 +2887,47 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                         <label htmlFor="field-agentBranchName" className="block font-bold mb-1">
                           শাখার নাম (স্ব স্ব ব্যাংকের এজেন্ট ব্যাংকিং) *
                         </label>
-                        <input
-                          id="field-agentBranchName"
-                          type="text"
-                          value={app.payment.agentBranchName}
-                          onChange={(e) =>
-                            setApp({ ...app, payment: { ...app.payment, agentBranchName: e.target.value } })
-                          }
-                          className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
-                        />
+                        {(() => {
+                          const agentBranches = getBranchesForMasterBank(
+                            app.payment.agentBankId || app.payment.agentBankName,
+                            masterData.bankPayments,
+                            masterBanks
+                          );
+                          return (
+                            <>
+                              <input
+                                id="field-agentBranchName"
+                                type="text"
+                                list="hsp-agent-bank-branches-list"
+                                value={app.payment.agentBranchName}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  const matchedBranch = agentBranches.find(
+                                    (br) => br.nameBn === val || br.nameEn === val
+                                  );
+                                  setApp({
+                                    ...app,
+                                    payment: {
+                                      ...app.payment,
+                                      agentBranchName: val,
+                                      routingNumber: matchedBranch?.routingNumber || app.payment.routingNumber,
+                                    },
+                                  });
+                                }}
+                                className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                              />
+                              {agentBranches.length > 0 && (
+                                <datalist id="hsp-agent-bank-branches-list">
+                                  {agentBranches.map((br) => (
+                                    <option key={br.id} value={br.nameBn || br.nameEn}>
+                                      {br.routingNumber ? `${br.nameEn} (${br.routingNumber})` : br.nameEn}
+                                    </option>
+                                  ))}
+                                </datalist>
+                              )}
+                            </>
+                          );
+                        })()}
                       </div>
                       <div>
                         <label htmlFor="field-agentAccountHolderName" className="block font-bold mb-1">একাউন্টধারীর নাম *</label>
@@ -2131,12 +2988,17 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                             className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                           >
                             <option value="">নির্বাচন করুন</option>
-                            {HSP_MFS_PROVIDERS.map((p) => (
-                              <option key={p.value} value={p.value}>
-                                {p.labelBn}
+                            {mfsProvidersList.map((p) => (
+                              <option key={p.id} value={p.value}>
+                                {p.shortLabelBn}
                               </option>
                             ))}
                           </select>
+                          {mfsProvidersList.length === 0 && (
+                            <p className="mt-1 text-[11px] text-amber-700">
+                              মাস্টার ডাটায় (ব্যাংক ও পেমেন্ট) কোনো MFS যুক্ত নেই।
+                            </p>
+                          )}
                         </div>
                         <div>
                           <label htmlFor="field-mfsAccountNumber" className="block font-bold mb-1">
@@ -2779,26 +3641,38 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                               )}
                             </div>
 
-                            {!isReadOnlyFinalized && (
-                              <label className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0">
-                                {uploadingEvidenceType === req.evidenceType ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Upload className="w-3.5 h-3.5" />
-                                )}
-                                <span>ফাইল সংযুক্ত করুন</span>
-                                <input
-                                  type="file"
-                                  accept="image/*,.pdf"
-                                  className="hidden"
-                                  onChange={(e) => {
-                                    const file = e.target.files?.[0];
-                                    handleUploadEvidence(req.evidenceType, req.labelBn, file);
-                                    e.target.value = '';
-                                  }}
-                                />
-                              </label>
-                            )}
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {req.evidenceType === 'parent_nid_unavailable_cert' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setIsNidCertModalOpen(true)}
+                                  className="px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <FileDown className="w-3.5 h-3.5" />
+                                  <span>প্যাডে প্রত্যয়নপত্র তৈরি</span>
+                                </button>
+                              )}
+                              {!isReadOnlyFinalized && (
+                                <label className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+                                  {uploadingEvidenceType === req.evidenceType ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Upload className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>ফাইল সংযুক্ত করুন</span>
+                                  <input
+                                    type="file"
+                                    accept="image/*,.pdf"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0];
+                                      handleUploadEvidence(req.evidenceType, req.labelBn, file);
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
@@ -2872,44 +3746,158 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
                     <span>প্রাতিষ্ঠানিক আবেদনপত্র যাচাই-বাছাই কমিটির সিদ্ধান্ত</span>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                      <div className="text-[11px] font-bold text-slate-600 mb-1">সভাপতি (প্রতিষ্ঠান প্রধান)</div>
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                    {/* 1. President — Head of Institution (HR -> Institution Settings) */}
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1">
+                      <div className="text-[11px] font-bold text-slate-600">
+                        সভাপতি (প্রতিষ্ঠান প্রধান)
+                      </div>
                       <div className="font-bold text-slate-900">
-                        {app.committeeReview.presidentNameBn || institution.headmasterNameBn || institution.headmasterName || '—'}
+                        {resolvedHeadTeacher.nameBn || app.committeeReview.presidentNameBn || '—'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {resolvedHeadTeacher.designationBn} • উৎস: মানবসম্পদ ও প্রতিষ্ঠান সেটিংস
                       </div>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+
+                    {/* 2. Member — Guardian / Teacher Representative (Committee Management) */}
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                      <label
+                        htmlFor="hsp-committee-member-select"
+                        className="block text-[11px] font-bold text-slate-600"
+                      >
                         সদস্য (অভিভাবক/শিক্ষক প্রতিনিধি)
                       </label>
-                      <input
-                        type="text"
-                        value={committeeMemberName}
-                        onChange={(e) => setCommitteeMemberName(e.target.value)}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300"
-                      />
+                      {eligibleCommitteeMembers.length > 0 ? (
+                        <>
+                          <select
+                            id="hsp-committee-member-select"
+                            value={committeeMemberRefId}
+                            onChange={(e) => {
+                              const picked = eligibleCommitteeMembers.find(
+                                (m) => m.id === e.target.value
+                              );
+                              setCommitteeMemberRefId(picked?.id || '');
+                              setCommitteeMemberName(picked?.nameBn || '');
+                            }}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-900"
+                          >
+                            <option value="">-- সক্রিয় প্রতিনিধি নির্বাচন করুন --</option>
+                            {eligibleCommitteeMembers.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.nameBn} ({m.roleLabelBn})
+                              </option>
+                            ))}
+                          </select>
+                          {committeeMemberRefId && (() => {
+                            const activeRep = eligibleCommitteeMembers.find(
+                              (m) => m.id === committeeMemberRefId
+                            );
+                            return activeRep ? (
+                              <div className="text-[10px] text-slate-500">
+                                {activeRep.committeeTitleBn} • {activeRep.roleLabelBn}
+                              </div>
+                            ) : null;
+                          })()}
+                        </>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5 leading-snug">
+                            কমিটি ব্যবস্থাপনায় কোনো সক্রিয় অভিভাবক বা শিক্ষক প্রতিনিধি পাওয়া যায়নি।
+                          </div>
+                          {canNavigateToCommittee && (
+                            <button
+                              type="button"
+                              onClick={() => handleNavigateWithDraftPreservation('/committee')}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>কমিটি ব্যবস্থাপনায় যান</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+
+                    {/* 3. Member Secretary — Class Teacher (Strictly from HR -> Teacher Allocation) */}
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                      <div className="text-[11px] font-bold text-slate-600">
                         সদস্য সচিব (শ্রেণি শিক্ষক)
-                      </label>
-                      <select
-                        value={committeeSecretaryStaffId}
-                        onChange={(e) => {
-                          const stf = (staff || []).find((s) => s.id === e.target.value);
-                          setCommitteeSecretaryStaffId(e.target.value);
-                          setCommitteeSecretaryName(stf?.nameBn || stf?.name || '');
-                        }}
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
-                      >
-                        <option value="">{committeeSecretaryName || 'শ্রেণি শিক্ষক নির্বাচন'}</option>
-                        {(staff || []).map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.nameBn || s.name}
-                          </option>
-                        ))}
-                      </select>
+                      </div>
+                      {classTeacherResolution?.status === 'resolved' ? (
+                        <div className="space-y-0.5">
+                          <div className="font-bold text-slate-900">
+                            {classTeacherResolution.teacher?.nameBn ||
+                              classTeacherResolution.teacher?.name ||
+                              classTeacherResolution.assignment?.teacherNameBn ||
+                              classTeacherResolution.assignment?.teacherName}
+                          </div>
+                          <div className="text-[11px] text-slate-600">
+                            {classTeacherResolution.teacher?.designationBn ||
+                              classTeacherResolution.teacher?.designation ||
+                              classTeacherResolution.assignment?.teacherDesignation ||
+                              'শ্রেণি শিক্ষক'}
+                          </div>
+                          <div className="text-[10px] text-emerald-700 font-medium">
+                            শিক্ষক বণ্টন থেকে স্বয়ংক্রিয়ভাবে যুক্ত (
+                            {classTeacherResolution.assignment?.classNameBn ||
+                              classTeacherResolution.assignment?.className}
+                            {classTeacherResolution.assignment?.sectionNameBn ||
+                            classTeacherResolution.assignment?.sectionName
+                              ? ` • ${
+                                  classTeacherResolution.assignment?.sectionNameBn ||
+                                  classTeacherResolution.assignment?.sectionName
+                                }`
+                              : ''}
+                            )
+                          </div>
+                        </div>
+                      ) : classTeacherResolution?.status === 'conflict' ? (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] text-rose-800 bg-rose-50 border border-rose-200 rounded-md px-2.5 py-1.5 leading-snug">
+                            <div className="font-bold">একাধিক শ্রেণি শিক্ষক নির্ধারিত (বিরোধ):</div>
+                            <ul className="list-disc pl-4 mt-0.5 space-y-0.5">
+                              {(classTeacherResolution.conflictingAssignments || []).map((c) => (
+                                <li key={c.assignment.id}>
+                                  {c.teacher?.nameBn ||
+                                    c.assignment.teacherNameBn ||
+                                    c.assignment.teacherName}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                          {canNavigateToHr && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleNavigateWithDraftPreservation('/hr?tab=allocation&returnTo=hsp')
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 hover:text-rose-900 cursor-pointer"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>শিক্ষক বণ্টন থেকে বিরোধ নিষ্পত্তি করুন</span>
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5 leading-snug">
+                            {MISSING_CLASS_TEACHER_MESSAGE_BN}
+                          </div>
+                          {canNavigateToHr && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleNavigateWithDraftPreservation('/hr?tab=allocation&returnTo=hsp')
+                              }
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>শিক্ষক বণ্টনে যান</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -3077,6 +4065,25 @@ export const HspStipendWorkspace: React.FC<HspStipendWorkspaceProps> = ({
           </div>
         </div>
       </div>
+
+      {app && (
+        <HspParentNidCertificateModal
+          isOpen={isNidCertModalOpen}
+          onClose={() => setIsNidCertModalOpen(false)}
+          application={app}
+          institution={institution}
+          staff={staff}
+          isAlreadyAttached={isNidCertAttached}
+          canAttachToApplication={!isReadOnlyFinalized}
+          onAttachGeneratedPdf={async (file) => {
+            await handleUploadEvidence(
+              'parent_nid_unavailable_cert',
+              'পিতা/মাতার এনআইডি না থাকার প্রাতিষ্ঠানিক প্রত্যয়নপত্র',
+              file
+            );
+          }}
+        />
+      )}
     </div>
   );
 };

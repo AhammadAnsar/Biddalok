@@ -9,7 +9,7 @@ import {
   ShoppingCart, Library, FlaskConical, Bus, Dribbble, Music, Tent, HeartHandshake,
   Network, Trophy, Layout, Newspaper, MonitorPlay, FileInput, BellRing, Share2,
   LayoutDashboard, Settings2, UserCog, Key, ListChecks, DatabaseBackup, Webhook,
-  ShieldCheck, Wrench, ArrowRightLeft, Files, IdCard, FileSpreadsheet, FileCheck,
+  ShieldCheck, Wrench, ArrowRightLeft, IdCard, FileSpreadsheet, FileCheck,
   LayoutGrid, School, Headphones
 } from 'lucide-react';
 import React from 'react';
@@ -68,11 +68,10 @@ export const CAPABILITY_REGISTRY: AppCategory[] = [
       { id: 'id-card', categoryId: 'students', category: 'students', titleEn: 'Student ID', titleBn: 'শিক্ষার্থী আইডি', icon: IdCard, path: '/students/id-card', color: 'bg-indigo-50 text-indigo-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
       { id: 'promotion', categoryId: 'students', category: 'students', titleEn: 'Student Promotion', titleBn: 'শিক্ষার্থী প্রমোশন', icon: TrendingUp, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
       { id: 'transfer', categoryId: 'students', category: 'students', titleEn: 'Student Transfer', titleBn: 'শিক্ষার্থী বদলি', icon: ArrowRightLeft, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
-      { id: 'withdrawal', categoryId: 'students', category: 'students', titleEn: 'Student Withdrawal', titleBn: 'শিক্ষার্থী প্রত্যাহার', icon: LogOut, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
+      { id: 'withdrawal', categoryId: 'students', category: 'students', titleEn: 'Student Withdrawal', titleBn: 'শিক্ষার্থী প্রত্যাহার', icon: LogOut, path: '/students/withdrawal', color: 'bg-rose-50 text-rose-700', status: 'implemented', releaseMilestone: 'v1.2 (Live)', offlineAutonomous: true },
       { id: 'discipline', categoryId: 'students', category: 'students', titleEn: 'Student Discipline', titleBn: 'শিক্ষার্থী শৃঙ্খলা', icon: AlertTriangle, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
       { id: 'followup', categoryId: 'students', category: 'students', titleEn: 'Student Follow-up', titleBn: 'শিক্ষার্থী ফলোআপ', icon: UserCheck, path: '/students/followup', color: 'bg-rose-50 text-rose-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
       { id: 'scholarship', categoryId: 'students', category: 'students', titleEn: 'Scholarship & Stipend', titleBn: 'বৃত্তি ও উপবৃত্তি', icon: Award, path: '/students/scholarships', color: 'bg-amber-50 text-amber-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
-      { id: 'documents', categoryId: 'students', category: 'students', titleEn: 'Student Documents', titleBn: 'শিক্ষার্থী ডকুমেন্টস', icon: Files, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
       { id: 'alumni', categoryId: 'students', category: 'students', titleEn: 'Alumni', titleBn: 'অ্যালামনাই', icon: GraduationCap, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
     ]
   },
@@ -199,6 +198,19 @@ export const CAPABILITY_REGISTRY: AppCategory[] = [
     ]
   },
   {
+    id: 'website',
+    titleEn: 'Website Management',
+    titleBn: 'ওয়েবসাইট ম্যানেজমেন্ট',
+    icon: Globe,
+    path: '/website',
+    allowedRoles: ['super_admin', 'admin'],
+    modules: [
+      { id: 'website-overview', categoryId: 'website', category: 'website', titleEn: 'Overview & Publishing', titleBn: 'সারসংক্ষেপ ও প্রকাশনা', icon: Globe, path: '/website', color: 'bg-emerald-50 text-emerald-700', status: 'implemented', releaseMilestone: 'v1.1 (Live)', offlineAutonomous: true },
+      { id: 'website-content', categoryId: 'website', category: 'website', titleEn: 'Pages, Notices & Gallery', titleBn: 'পেজ, নোটিশ ও গ্যালারি', icon: Newspaper, path: '/website', color: 'bg-sky-50 text-sky-700', status: 'implemented', releaseMilestone: 'v1.1 (Live)', offlineAutonomous: true },
+      { id: 'website-deploy', categoryId: 'website', category: 'website', titleEn: 'Static & Hosting Deployment', titleBn: 'ডিপ্লয়মেন্ট ও হোস্টিং', icon: Share2, path: '/website', color: 'bg-indigo-50 text-indigo-700', status: 'implemented', releaseMilestone: 'v1.1 (Live)', offlineAutonomous: true },
+    ]
+  },
+  {
     id: 'system',
     titleEn: 'System',
     titleBn: 'সিস্টেম',
@@ -231,7 +243,6 @@ export function getModulesByCategory(categoryId: string): AppModule[] {
     admin: 'committee',
     activity: 'communication',
     activities: 'communication',
-    website: 'communication',
   };
   const resolvedId = aliasMap[categoryId] || categoryId;
   const category = CAPABILITY_REGISTRY.find(c => c.id === categoryId || c.id === resolvedId);

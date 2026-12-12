@@ -33,6 +33,7 @@ const GuardianWorkspace = lazyWithRetry(() => import('./pages/students/GuardianW
 const StudentFollowup = lazyWithRetry(() => import('./pages/students/followup/StudentFollowup'));
 const StudentIdCard = lazyWithRetry(() => import('./pages/StudentIdCard').then(m => ({ default: m.StudentIdCard })));
 const ScholarshipsHome = lazyWithRetry(() => import('./pages/scholarships/ScholarshipsHome'));
+const StudentWithdrawalPage = lazyWithRetry(() => import('./pages/students/withdrawal/StudentWithdrawalPage'));
 
 const Testimonial = lazyWithRetry(() => import('./pages/Testimonial'));
 const Communication = lazyWithRetry(() => import('./pages/communication/Communication'));
@@ -57,6 +58,9 @@ const Website = lazyWithRetry(() => import('./pages/Website'));
 const Reports = lazyWithRetry(() => import('./pages/Reports'));
 
 const TestimonialVerificationPage = lazyWithRetry(() => import('./pages/TestimonialVerificationPage'));
+const TransferCertificateVerificationPage = lazyWithRetry(() => import('./pages/TransferCertificateVerificationPage'));
+const PublicTransferApplicationPage = lazyWithRetry(() => import('./pages/PublicTransferApplicationPage'));
+const PublicWebsitePage = lazyWithRetry(() => import('./pages/PublicWebsitePage'));
 const PlannedModuleView = lazyWithRetry(() => import('./components/common/PlannedModuleView').then(m => ({ default: m.PlannedModuleView })));
 
 const RequireRole: React.FC<{ children: React.ReactNode; allowedRoles: Role[] }> = ({ children, allowedRoles }) => {
@@ -93,6 +97,7 @@ const RequireRole: React.FC<{ children: React.ReactNode; allowedRoles: Role[] }>
       else if (path.startsWith('/reports')) requiredModuleId = 'reports';
       else if (path.startsWith('/activities')) requiredModuleId = 'activities';
       else if (path.startsWith('/institution')) requiredModuleId = 'institution';
+      else if (path.startsWith('/website')) requiredModuleId = 'website';
       else if (path.startsWith('/system')) requiredModuleId = 'system';
       else if (path === '/') requiredModuleId = 'dashboard';
 
@@ -168,8 +173,31 @@ export default function App() {
     );
   }
 
-  // Allow public QR Testimonial Verification without requiring authentication
-  if (typeof window !== 'undefined' && window.location.hash.startsWith('#/verify/testimonial')) {
+  // Allow public Institutional Website (#/site) without requiring ERP authentication (Mode B)
+  if (typeof window !== 'undefined' && (window.location.hash === '#/site' || window.location.hash.startsWith('#/site/'))) {
+    return (
+      <ErrorBoundary>
+        <Router>
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <Routes>
+              <Route path="/site" element={<PublicWebsitePage />} />
+              <Route path="/site/*" element={<PublicWebsitePage />} />
+              <Route path="/login" element={<Login />} />
+              <Route path="*" element={<Navigate to="/site" replace />} />
+            </Routes>
+          </Suspense>
+        </Router>
+      </ErrorBoundary>
+    );
+  }
+
+  // Allow public QR Testimonial, TC Verification & Channel A TC Application without requiring authentication
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.hash.startsWith('#/verify/testimonial') ||
+      window.location.hash.startsWith('#/verify/tc') ||
+      window.location.hash.startsWith('#/public/tc-apply'))
+  ) {
     return (
       <ErrorBoundary>
         <Router>
@@ -177,6 +205,9 @@ export default function App() {
             <Routes>
               <Route path="/verify/testimonial" element={<TestimonialVerificationPage />} />
               <Route path="/verify/testimonial/:token" element={<TestimonialVerificationPage />} />
+              <Route path="/verify/tc" element={<TransferCertificateVerificationPage />} />
+              <Route path="/verify/tc/:token" element={<TransferCertificateVerificationPage />} />
+              <Route path="/public/tc-apply" element={<PublicTransferApplicationPage />} />
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </Suspense>
@@ -270,6 +301,7 @@ export default function App() {
               <Route path="/students/followup/*" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><StudentFollowup /></RequireRole>} />
               <Route path="/students/id-card" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><StudentIdCard /></RequireRole>} />
               <Route path="/students/scholarships" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><ScholarshipsHome /></RequireRole>} />
+              <Route path="/students/withdrawal" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><StudentWithdrawalPage /></RequireRole>} />
               
               {/* Testimonial & Certificates */}
               <Route path="/testimonial" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><Testimonial /></RequireRole>} />
@@ -318,6 +350,9 @@ export default function App() {
               {/* Public Verification Routes (No login required) */}
               <Route path="/verify/testimonial" element={<TestimonialVerificationPage />} />
               <Route path="/verify/testimonial/:token" element={<TestimonialVerificationPage />} />
+              <Route path="/verify/tc" element={<TransferCertificateVerificationPage />} />
+              <Route path="/verify/tc/:token" element={<TransferCertificateVerificationPage />} />
+              <Route path="/public/tc-apply" element={<PublicTransferApplicationPage />} />
 
               {/* Truthful Planned Module Roadmap Views */}
               <Route path="/planned/:moduleId" element={<PlannedModuleView />} />

@@ -23,9 +23,15 @@ import {
   defaultMasterRelations,
   defaultMasterBoards,
   defaultMasterFacilities,
-  defaultMasterInstitutions
+  defaultMasterInstitutions,
+  defaultMasterParas,
+  defaultMasterHouseNames
 } from '../constants/masterLookups';
 import { LocationItem } from '../constants/bdLocations';
+import {
+  buildStudentFacilitiesPatch,
+  getStudentFacilityIds,
+} from './specialFacilityUtils';
 
 /**
  * Normalizes text for resilient comparison (trims, lowers, removes extra spacing)
@@ -284,6 +290,8 @@ export function linkStudentIds(
     boards?: MasterLookupItem[];
     facilities?: MasterLookupItem[];
     institutions?: MasterLookupItem[];
+    paras?: MasterLookupItem[];
+    houseNames?: MasterLookupItem[];
     locations?: LocationItem[];
   }
 ): Student {
@@ -302,6 +310,8 @@ export function linkStudentIds(
   const boards = master.boards || defaultMasterBoards;
   const facilities = master.facilities || defaultMasterFacilities;
   const institutions = master.institutions || defaultMasterInstitutions;
+  const paras = master.paras || defaultMasterParas;
+  const houseNames = master.houseNames || defaultMasterHouseNames;
 
   // Academic IDs - match by relational ID first, then fallback to display string
   let matchedClass = student.classId ? findClass(student.classId, classes) : undefined;
@@ -415,12 +425,12 @@ export function linkStudentIds(
   const prevBoardId = matchedBoard ? matchedBoard.id : (student.prevBoardId || student.boardId);
   const boardName = student.board || student.prevBoard || (matchedBoard ? matchedBoard.name : '');
 
-  let matchedFac = student.specialFacility ? findMasterLookup(student.specialFacility, facilities) : undefined;
-  if (!matchedFac && student.specialFacilityId) {
-    matchedFac = findMasterLookup(student.specialFacilityId, facilities);
-  }
-  const specialFacilityId = matchedFac ? matchedFac.id : student.specialFacilityId;
-  const specialFacility = student.specialFacility || (matchedFac ? matchedFac.name : '');
+  const resolvedFacilityIds = getStudentFacilityIds(student, facilities);
+  const facilitiesPatch = buildStudentFacilitiesPatch(resolvedFacilityIds, facilities, true);
+  const specialFacilityIds = facilitiesPatch.specialFacilityIds;
+  const specialFacilities = facilitiesPatch.specialFacilities;
+  const specialFacilityId = facilitiesPatch.specialFacilityId;
+  const specialFacility = facilitiesPatch.specialFacility;
 
   // Previous Institution
   let matchedInst = student.prevSchoolId ? findMasterLookup(student.prevSchoolId, institutions) : undefined;
@@ -499,6 +509,21 @@ export function linkStudentIds(
   const village = matchedVil ? (student.village || matchedVil.name) : student.village;
   const villageBn = matchedVil ? (student.villageBn || matchedVil.nameBn) : student.villageBn;
 
+  // Para & House Name relational lookup
+  let matchedPara = student.paraId ? findMasterLookup(student.paraId, paras) : undefined;
+  if (!matchedPara && student.para) {
+    matchedPara = findMasterLookup(student.para, paras);
+  }
+  const paraId = matchedPara ? matchedPara.id : student.paraId;
+  const para = student.para || (matchedPara ? (matchedPara.nameBn || matchedPara.name) : undefined);
+
+  let matchedHouse = student.houseNameId ? findMasterLookup(student.houseNameId, houseNames) : undefined;
+  if (!matchedHouse && student.houseNo) {
+    matchedHouse = findMasterLookup(student.houseNo, houseNames);
+  }
+  const houseNameId = matchedHouse ? matchedHouse.id : student.houseNameId;
+  const houseNo = student.houseNo || (matchedHouse ? (matchedHouse.nameBn || matchedHouse.name) : undefined);
+
   // Present Address
   const isAddressSame = student.isAddressSame;
   const presentDivisionId = isAddressSame ? divisionId : (findLoc(student.presentDivisionId || student.presentDivision, 'div_')?.id || student.presentDivisionId);
@@ -513,6 +538,37 @@ export function linkStudentIds(
   const presentPostOffice = isAddressSame ? postOffice : (findLoc(student.presentPostOfficeId || student.presentPostOffice, 'po_', presentUnionId || presentUpazilaId)?.name || student.presentPostOffice);
   const presentVillageId = isAddressSame ? villageId : (findLoc(student.presentVillageId || student.presentVillage, 'vil_', presentUnionId)?.id || student.presentVillageId);
   const presentVillage = isAddressSame ? village : (findLoc(student.presentVillageId || student.presentVillage, 'vil_', presentUnionId)?.name || student.presentVillage);
+
+  const matchedPresentPara = !isAddressSame
+    ? ((student.presentParaId ? findMasterLookup(student.presentParaId, paras) : undefined) ||
+      (student.presentPara ? findMasterLookup(student.presentPara, paras) : undefined))
+    : matchedPara;
+  const presentParaId = isAddressSame ? paraId : (matchedPresentPara ? matchedPresentPara.id : student.presentParaId);
+  const presentPara = isAddressSame ? para : (student.presentPara || (matchedPresentPara ? (matchedPresentPara.nameBn || matchedPresentPara.name) : undefined));
+
+  const matchedPresentHouse = !isAddressSame
+    ? ((student.presentHouseNameId ? findMasterLookup(student.presentHouseNameId, houseNames) : undefined) ||
+      (student.presentHouseNo ? findMasterLookup(student.presentHouseNo, houseNames) : undefined))
+    : matchedHouse;
+  const presentHouseNameId = isAddressSame ? houseNameId : (matchedPresentHouse ? matchedPresentHouse.id : student.presentHouseNameId);
+  const presentHouseNo = isAddressSame ? houseNo : (student.presentHouseNo || (matchedPresentHouse ? (matchedPresentHouse.nameBn || matchedPresentHouse.name) : undefined));
+
+  // Normalize siblings array and sync legacy single-sibling fields with siblings[0]
+  const normalizedSiblings = Array.isArray(student.siblings)
+    ? student.siblings.filter(sb => sb && (sb.name || sb.nameBn || sb.roll || sb.studentId))
+    : (student.hasSibling && (student.siblingName || student.siblingRoll || student.siblingId)
+      ? [{
+          id: student.siblingId || `sib_${student.id || 'legacy'}_0`,
+          studentDbId: student.siblingId,
+          name: student.siblingName || '',
+          className: student.siblingClass,
+          groupName: student.siblingGroup,
+          sectionName: student.siblingSection,
+          roll: student.siblingRoll,
+        }]
+      : []);
+  const firstSibling = normalizedSiblings[0];
+  const hasSibling = Boolean(student.hasSibling || normalizedSiblings.length > 0);
 
   return {
     ...student,
@@ -555,6 +611,8 @@ export function linkStudentIds(
     prevBoardId,
     specialFacilityId,
     specialFacility,
+    specialFacilityIds,
+    specialFacilities,
     prevSchoolId,
     prevSchoolName,
     divisionId,
@@ -575,6 +633,10 @@ export function linkStudentIds(
     villageId,
     village,
     villageBn,
+    paraId,
+    para,
+    houseNameId,
+    houseNo,
     isAddressSame,
     presentDivisionId,
     presentDivision,
@@ -588,6 +650,18 @@ export function linkStudentIds(
     presentPostOffice,
     presentVillageId,
     presentVillage,
+    presentParaId,
+    presentPara,
+    presentHouseNameId,
+    presentHouseNo,
+    hasSibling,
+    siblings: hasSibling ? normalizedSiblings : [],
+    siblingId: hasSibling ? (firstSibling?.studentDbId || firstSibling?.studentId || student.siblingId) : undefined,
+    siblingName: hasSibling ? (firstSibling?.nameBn || firstSibling?.name || student.siblingName) : undefined,
+    siblingClass: hasSibling ? (firstSibling?.className || student.siblingClass) : undefined,
+    siblingGroup: hasSibling ? (firstSibling?.groupName || student.siblingGroup) : undefined,
+    siblingSection: hasSibling ? (firstSibling?.sectionName || student.siblingSection) : undefined,
+    siblingRoll: hasSibling ? (firstSibling?.roll || student.siblingRoll) : undefined,
   };
 }
 

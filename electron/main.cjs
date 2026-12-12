@@ -8,7 +8,7 @@ const path = require('path');
 const fs = require('fs');
 
 let mainWindow;
-const { initDatabase } = require('./database.cjs');
+const { initDatabase, closeDatabase } = require('./database.cjs');
 const { initMediaIpc } = require('./ipcMedia.cjs');
 
 // Single Instance Lock (Crucial for database integrity and performance)
@@ -44,8 +44,17 @@ if (!gotTheLock) {
     });
   });
 
+  app.on('before-quit', () => {
+    closeDatabase();
+  });
+
+  app.on('will-quit', () => {
+    closeDatabase();
+  });
+
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
+      closeDatabase();
       app.quit();
     }
   });

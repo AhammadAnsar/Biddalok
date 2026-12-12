@@ -118,6 +118,31 @@ export interface Institution {
  defaultSession?: string;
 }
 
+export type ParentNidStatus = 'available' | 'unavailable';
+
+export type ParentNidUnavailableReason =
+  | 'deceased'
+  | 'divorced'
+  | 'abroad'
+  | 'no_nid'
+  | 'nid_inactive';
+
+export interface StudentSibling {
+  id: string;
+  studentDbId?: string;
+  studentId?: string;
+  name: string;
+  nameBn?: string;
+  classId?: string;
+  className?: string;
+  groupId?: string;
+  groupName?: string;
+  sectionId?: string;
+  sectionName?: string;
+  roll?: string;
+  relation?: string;
+}
+
 export interface Student {
  documentVerification?: DocumentVerification;
  id: string;
@@ -160,6 +185,8 @@ export interface Student {
  unionId?: string;
  postOfficeId?: string;
  villageId?: string;
+ paraId?: string;
+ houseNameId?: string;
  houseNo?: string;
  para?: string;
  village: string;
@@ -187,6 +214,8 @@ export interface Student {
  presentUnionId?: string;
  presentPostOfficeId?: string;
  presentVillageId?: string;
+ presentParaId?: string;
+ presentHouseNameId?: string;
  presentHouseNo?: string;
  presentPara?: string;
  presentVillage?: string;
@@ -197,9 +226,14 @@ export interface Student {
  presentDivision?: string;
 
  // Father Info
+ familyContext?: 'rural' | 'urban';
  fatherName: string;
  fatherNameBn?: string;
  fatherNid?: string;
+ fatherNidStatus?: ParentNidStatus;
+ fatherNidUnavailableReason?: ParentNidUnavailableReason | '';
+ fatherBirthRegistrationNo?: string;
+ fatherDeathRegistrationNo?: string;
  fatherDob?: string;
  fatherMobile?: string;
  fatherProfessionId?: string;
@@ -210,6 +244,10 @@ export interface Student {
  motherName: string;
  motherNameBn?: string;
  motherNid?: string;
+ motherNidStatus?: ParentNidStatus;
+ motherNidUnavailableReason?: ParentNidUnavailableReason | '';
+ motherBirthRegistrationNo?: string;
+ motherDeathRegistrationNo?: string;
  motherDob?: string;
  motherMobile?: string;
  motherProfessionId?: string;
@@ -237,13 +275,15 @@ export interface Student {
  guardianBirthRegistrationNo?: string;
  guardianEmail?: string;
 
- // Sibling
+ // Sibling (legacy single fields synced with siblings[0] + multi-sibling array)
  hasSibling?: boolean;
  siblingClass?: string;
+ siblingGroup?: string;
  siblingSection?: string;
  siblingRoll?: string;
  siblingName?: string;
  siblingId?: string;
+ siblings?: StudentSibling[];
 
  // Previous Education
  prevSchoolId?: string;
@@ -262,6 +302,8 @@ export interface Student {
  transactionNo?: string;
  specialFacilityId?: string;
  specialFacility?: string;
+ specialFacilityIds?: string[];
+ specialFacilities?: string[];
 
  // Academic Info (Current - ID relational references & fallback display text)
  classId?: string;
@@ -276,6 +318,10 @@ export interface Student {
  academicYear?: string;
  mobile?: string;
  status?: string;
+ withdrawalDate?: string;
+ withdrawalReasonId?: string;
+ issuedTcNo?: string;
+ withdrawalApplicationId?: string;
  passingYear: string;
  gpa: string;
  registrationNo: string;
@@ -1963,6 +2009,7 @@ export interface SystemFontSettings {
 
 export * from './backup';
 export * from './cca';
+export * from './withdrawal';
 
 
 // PHASE 14: Queue definitions
@@ -2016,4 +2063,7 @@ export interface AuthorityLogoItem {
   isSystem?: boolean;
   updatedAt?: string;
 }
+
+export * from './website';
+
 

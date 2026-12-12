@@ -3,6 +3,9 @@
  * সংস্করণযুক্ত একক ফরম সংজ্ঞা (Single Source of Truth for UI, Validation & 5-Page PDF)
  * রেফারেন্স: প্রধানমন্ত্রীর শিক্ষা সহায়তা ট্রাস্ট — উপবৃত্তির আবেদন ফরম (পৃষ্ঠা ১–৫)
  */
+import { MasterLookupItem } from '../../../types';
+import { defaultMasterBankPayments } from '../../../constants/masterLookups';
+import { resolveMasterMfsLabelBn } from '../../../utils/bankMfsResolver';
 
 export type HspTemplateVersion = 'HSP-PMEAT-2026-V2' | 'HSP-PMEAT-2026-V1';
 
@@ -50,6 +53,7 @@ export interface HspQuestionDefinition {
 export type HspEvidenceType =
   | 'third_gender_cert'
   | 'parents_death_cert'
+  | 'parent_nid_unavailable_cert'
   | 'q7_student_disability_card'
   | 'q8_student_chronic_illness'
   | 'q9_guardian_disability_card'
@@ -58,6 +62,69 @@ export type HspEvidenceType =
   | 'q28_social_safety_card'
   | 'q29_freedom_fighter_cert'
   | 'q30_july_fighter_cert';
+
+export interface HspParentNidUnavailableReasonOption {
+  value: import('../../../types').ParentNidUnavailableReason;
+  labelBn: string;
+  labelEn: string;
+  /** Formal Bengali clause used inside the institutional certificate body */
+  certificateClauseBn: string;
+}
+
+/**
+ * Single Source of Truth for Parent NID Unavailability reasons (PMEAT HSP Special Entry Circular).
+ * Used across Student Enrollment, Student Profile, HSP Stipend Workspace, Validation, and Certificate PDF.
+ */
+export const HSP_PARENT_NID_UNAVAILABLE_REASONS: readonly HspParentNidUnavailableReasonOption[] = [
+  {
+    value: 'deceased',
+    labelBn: 'মৃত (ইন্তেকাল করেছেন)',
+    labelEn: 'Deceased',
+    certificateClauseBn: 'মৃত (ইন্তেকাল করেছেন) হওয়ায় তাঁর জাতীয় পরিচয়পত্র (NID) সংরক্ষণ বা যাচাই করা সম্ভব নয়',
+  },
+  {
+    value: 'divorced',
+    labelBn: 'পিতা-মাতার বিবাহ বিচ্ছেদ হয়েছে',
+    labelEn: 'Parents Divorced / Separated',
+    certificateClauseBn: 'পিতা-মাতার বিবাহ বিচ্ছেদ হওয়ায় এবং যোগাযোগ বিচ্ছিন্ন থাকায় তাঁর জাতীয় পরিচয়পত্র (NID) সংগ্রহ করা সম্ভব নয়',
+  },
+  {
+    value: 'abroad',
+    labelBn: 'প্রবাসে অবস্থান করছেন',
+    labelEn: 'Living Abroad',
+    certificateClauseBn: 'দীর্ঘদিন ধরে প্রবাসে অবস্থান করায় তাঁর জাতীয় পরিচয়পত্র (NID) প্রস্তুত বা সরবরাহ করা সম্ভব হয়নি',
+  },
+  {
+    value: 'no_nid',
+    labelBn: 'জাতীয় পরিচয়পত্র (NID) তৈরি করা হয়নি',
+    labelEn: 'No NID Issued',
+    certificateClauseBn: 'এখনো জাতীয় পরিচয়পত্র (NID) প্রস্তুত/ইস্যু না হওয়ায় তাঁর জাতীয় পরিচয়পত্র নম্বর প্রদান করা সম্ভব নয়',
+  },
+  {
+    value: 'nid_inactive',
+    labelBn: 'এনআইডি সচল নয় / যাচাই অযোগ্য',
+    labelEn: 'NID Inactive / Unverifiable',
+    certificateClauseBn: 'জাতীয় পরিচয়পত্র (NID) নির্বাচন কমিশনের সার্ভারে সচল/যাচাইযোগ্য না থাকায় সাধারণ পদ্ধতিতে এন্ট্রি করা সম্ভব নয়',
+  },
+] as const;
+
+export const HSP_SPECIAL_ENTRY_CIRCULAR = {
+  memoNoBn: 'এইচএসপি/মাঠ পর্যায় যোগাযোগ/০৪/২০২০(খণ্ড-১)/১৮৬',
+  dateBn: '০৩ ডিসেম্বর ২০২৬ খ্রিষ্টাব্দ',
+  authorityBn: 'প্রধানমন্ত্রীর শিক্ষা সহায়তা ট্রাস্ট — সমন্বিত উপবৃত্তি কর্মসূচি (HSP)',
+  menuNameBn: 'নতুন শিক্ষার্থী এন্ট্রি (বিশেষ)',
+} as const;
+
+export function getParentNidUnavailableReasonOption(
+  reason?: string | null
+): HspParentNidUnavailableReasonOption | undefined {
+  if (!reason) return undefined;
+  return HSP_PARENT_NID_UNAVAILABLE_REASONS.find((r) => r.value === reason);
+}
+
+export function getParentNidUnavailableReasonLabelBn(reason?: string | null): string {
+  return getParentNidUnavailableReasonOption(reason)?.labelBn || '';
+}
 
 export interface HspOtherGuardianRelationOption {
   value: 'brother' | 'sister' | 'paternal_grandfather' | 'paternal_grandmother' | 'maternal_grandfather' | 'maternal_grandmother';
@@ -73,15 +140,7 @@ export const HSP_ALLOWED_OTHER_GUARDIAN_RELATIONS: readonly HspOtherGuardianRela
   { value: 'maternal_grandmother', labelBn: 'নানী' },
 ] as const;
 
-export const HSP_MFS_PROVIDERS = [
-  { value: 'Rocket', labelBn: 'রকেট' },
-  { value: 'bKash', labelBn: 'বিকাশ' },
-  { value: 'Nagad', labelBn: 'নগদ' },
-  { value: 'Upay', labelBn: 'উপায়' },
-  { value: 'mCash', labelBn: 'এমক্যাশ' },
-] as const;
-
-export type HspMfsProviderValue = (typeof HSP_MFS_PROVIDERS)[number]['value'];
+export type HspMfsProviderValue = string;
 
 export const HSP_EDUCATION_OPTIONS: HspQuestionOption[] = [
   { value: 'illiterate', labelBn: 'নিরক্ষর' },
@@ -696,9 +755,17 @@ export function getOtherGuardianRelationLabelBn(value?: string): string {
   return HSP_ALLOWED_OTHER_GUARDIAN_RELATIONS.find((r) => r.value === value)?.labelBn || value;
 }
 
-export function getMfsProviderLabelBn(value?: string): string {
+export function getMfsProviderLabelBn(
+  value?: string,
+  masterBankPayments?: MasterLookupItem[]
+): string {
   if (!value) return '';
-  return HSP_MFS_PROVIDERS.find((p) => p.value === value)?.labelBn || value;
+  return resolveMasterMfsLabelBn(
+    value,
+    masterBankPayments && masterBankPayments.length > 0
+      ? masterBankPayments
+      : defaultMasterBankPayments
+  );
 }
 
 export type HspFamilyPresetContext = 'rural' | 'urban';

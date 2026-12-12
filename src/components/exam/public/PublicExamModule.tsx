@@ -23,6 +23,7 @@ import { useAppStore } from '../../../store/useAppStore';
 import { Student } from '../../../types';
 import { defaultMasterPublicExams } from '../../../constants/masterLookups';
 import { isClassMatch, isSessionMatch, isGroupMatch, isSectionMatch } from '../../../utils/academicRelations';
+import { isActiveStudent } from '../../../utils/studentStatus';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { downloadExamReportPDF } from '../../../utils/pdfGenerator';
 
@@ -71,9 +72,10 @@ export const PublicExamModule: React.FC = () => {
     return publicExams.find(e => e.code === selectedExamCode || e.id === selectedExamCode) || publicExams[0];
   }, [publicExams, selectedExamCode]);
 
-  // Find target class (typically 10th grade / SSC)
+  // Find target class (typically 10th grade / SSC) among active students
   const candidateStudents = useMemo(() => {
     return (students || []).filter(st => {
+      if (!isActiveStudent(st)) return false;
       // Session match
       const matchSes = isSessionMatch(st, selectedSession, academicSessions);
       if (!matchSes) return false;

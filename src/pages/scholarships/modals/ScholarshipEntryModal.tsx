@@ -24,8 +24,17 @@ import {
 import { useAppStore, defaultBoards } from '../../../store/useAppStore';
 import { useMasterData } from '../../../hooks/useMasterData';
 import { ScholarshipRecord, Student, ScholarshipExamType } from '../../../types';
-import { defaultBanks } from '../../../data/defaultBanks';
+import {
+  getBranchesForMasterBank,
+  getMasterBanksList,
+  getMasterMfsProvidersList,
+} from '../../../utils/bankMfsResolver';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
+import { isActiveStudent } from '../../../utils/studentStatus';
+import {
+  addFacilityToStudent,
+  findRevenueScholarshipFacilityItem,
+} from '../../../utils/specialFacilityUtils';
 import { toast } from 'react-hot-toast';
 
 interface ScholarshipEntryModalProps {
@@ -72,9 +81,17 @@ export default function ScholarshipEntryModal({ isOpen, onClose, initialData }: 
     masterBanks,
   } = useAppStore();
   const isBn = language === 'bn';
-  const banksList = useMemo(() => (masterBanks && masterBanks.length > 0 ? masterBanks : defaultBanks), [masterBanks]);
-
   const masterData = useMasterData();
+
+  // Strictly Master Data driven Banks & MFS (ZERO hardcoded defaultBanks!)
+  const banksList = useMemo(
+    () => getMasterBanksList(masterData.bankPayments, masterBanks),
+    [masterData.bankPayments, masterBanks]
+  );
+  const mfsProvidersList = useMemo(
+    () => getMasterMfsProvidersList(masterData.bankPayments),
+    [masterData.bankPayments]
+  );
 
   // Search & Filter state for student selector
   const [studentSearch, setStudentSearch] = useState('');
@@ -156,9 +173,9 @@ export default function ScholarshipEntryModal({ isOpen, onClose, initialData }: 
     return masterData.boards || [];
   }, [masterData.boards]);
 
-  // Student filter logic
+  // Active student filter logic (exclude withdrawn/transferred/inactive)
   const filteredStudents = useMemo(() => {
-    let result = students;
+    let result = (students || []).filter(isActiveStudent);
     if (filterClass) result = result.filter(s => s.classId === filterClass);
     if (filterSection) result = result.filter(s => s.sectionId === filterSection);
     if (filterGroup) result = result.filter(s => s.groupId === filterGroup);
@@ -510,9 +527,18 @@ export default function ScholarshipEntryModal({ isOpen, onClose, initialData }: 
     const hasDiscrepancy = studentProfileNameEn !== gazetteNameEn;
 
     // Bi-directional update to student profile for shared educational, guardian & scholarship fields
+    const revFac = findRevenueScholarshipFacilityItem(masterData.facilities);
+    const revFacilityPatch = addFacilityToStudent(
+      selectedStudent,
+      revFac.id,
+      masterData.facilities,
+      true
+    );
     const studentUpdates: Partial<Student> = {
       hasScholarship: true,
       isScholarship: true,
+      scholarship: true,
+      ...revFacilityPatch,
     };
 
     if (formData.prevInstituteName && formData.prevInstituteName !== selectedStudent.prevSchoolName) {
@@ -1995,47 +2021,122 @@ export default function ScholarshipEntryModal({ isOpen, onClose, initialData }: 
                     />
                   </div>
 
-                  {/* Bank Name Selector */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">ব্যাংকের নাম*</label>
-                    <select
-                      value={formData.bankName || ''}
-                      onChange={e => {
-                        const bName = e.target.value;
-                        const matched = banksList.find(b => b.nameBn === bName || b.nameEn === bName);
-                        setFormData(prev => ({
-                          ...prev,
-                          bankName: bName,
-                          bankId: matched ? matched.id : prev.bankId
-                        }));
-                      }}
-                      className="w-full p-2 text-xs border border-slate-200 rounded-lg bg-white font-medium"
-                    >
-                      <option value="">-- ব্যাংক নির্বাচন করুন --</option>
-                      {banksList.map(b => (
-                        <option key={b.id} value={isBn ? b.nameBn : b.nameEn}>
-                          {isBn ? b.nameBn : b.nameEn}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {/* Bank / MFS Provider Selector */}
+                  {formData.paymentMode === 'MobileBanking' ? (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        মোবাইল ব্যাংকিং (MFS) সেবা*
+                      </label>
+                      <select
+                        value={formData.bankName || ''}
+                        onChange={e => {
+                          const val = e.target.value;
+                          const matched = mfsProvidersList.find(
+                            p => p.shortLabelBn === val || p.nameBn === val || p.nameEn === val || p.value === val
+                          );
+                          setFormData(prev => ({
+                            ...prev,
+                            bankName: val,
+                            bankId: matched ? matched.id : prev.bankId,
+                          }));
+                        }}
+                        className="w-full p-2 text-xs border border-slate-200 rounded-lg bg-white font-medium"
+                      >
+                        <option value="">-- মোবাইল ব্যাংকিং নির্বাচন করুন --</option>
+                        {mfsProvidersList.map(p => (
+                          <option key={p.id} value={isBn ? p.shortLabelBn : p.nameEn || p.value}>
+                            {isBn ? p.shortLabelBn : p.nameEn || p.value}
+                          </option>
+                        ))}
+                      </select>
+                      {mfsProvidersList.length === 0 && (
+                        <p className="mt-1 text-[10px] text-amber-700">
+                          মাস্টার ডাটায় (ব্যাংক ও পেমেন্ট) কোনো MFS যুক্ত নেই।
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">ব্যাংকের নাম*</label>
+                      <select
+                        value={formData.bankName || ''}
+                        onChange={e => {
+                          const bName = e.target.value;
+                          const matched = banksList.find(b => b.nameBn === bName || b.nameEn === bName);
+                          setFormData(prev => ({
+                            ...prev,
+                            bankName: bName,
+                            bankId: matched ? matched.id : prev.bankId,
+                          }));
+                        }}
+                        className="w-full p-2 text-xs border border-slate-200 rounded-lg bg-white font-medium"
+                      >
+                        <option value="">-- ব্যাংক নির্বাচন করুন --</option>
+                        {banksList.map(b => (
+                          <option key={b.id} value={isBn ? b.nameBn : b.nameEn}>
+                            {isBn ? b.nameBn : b.nameEn}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   {/* Branch Name */}
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 mb-1">শাখার নাম*</label>
-                    <input
-                      type="text"
-                      value={formData.branchName || ''}
-                      onChange={e => setFormData({ ...formData, branchName: e.target.value })}
-                      placeholder="যেমন: প্রধান শাখা / লোকাল শাখা"
-                      className="w-full p-2 text-xs border border-slate-200 rounded-lg font-medium focus:border-amber-500 outline-none"
-                    />
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      {formData.paymentMode === 'MobileBanking' ? 'এজেন্ট / এলাকা (ঐচ্ছিক)' : 'শাখার নাম*'}
+                    </label>
+                    {(() => {
+                      const branches =
+                        formData.paymentMode === 'MobileBanking'
+                          ? []
+                          : getBranchesForMasterBank(
+                              formData.bankId || formData.bankName,
+                              masterData.bankPayments,
+                              masterBanks
+                            );
+                      return (
+                        <>
+                          <input
+                            type="text"
+                            list={branches.length > 0 ? 'scholarship-bank-branches-list' : undefined}
+                            value={formData.branchName || ''}
+                            onChange={e => {
+                              const val = e.target.value;
+                              const matchedBranch = branches.find(
+                                br => br.nameBn === val || br.nameEn === val
+                              );
+                              setFormData(prev => ({
+                                ...prev,
+                                branchName: val,
+                                routingNumber: matchedBranch?.routingNumber || prev.routingNumber,
+                              }));
+                            }}
+                            placeholder={
+                              formData.paymentMode === 'MobileBanking'
+                                ? 'প্রযোজ্য হলে লিখুন'
+                                : 'যেমন: প্রধান শাখা / লোকাল শাখা'
+                            }
+                            className="w-full p-2 text-xs border border-slate-200 rounded-lg font-medium focus:border-amber-500 outline-none"
+                          />
+                          {branches.length > 0 && (
+                            <datalist id="scholarship-bank-branches-list">
+                              {branches.map(br => (
+                                <option key={br.id} value={isBn ? br.nameBn || br.nameEn : br.nameEn || br.nameBn}>
+                                  {br.routingNumber ? `${br.nameEn} (${br.routingNumber})` : br.nameEn}
+                                </option>
+                              ))}
+                            </datalist>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
 
                   {/* Routing Number (9 Digits) */}
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 mb-1 flex items-center justify-between">
-                      <span>রাউটিং নম্বর (৯ ডিজিট)*</span>
+                      <span>{formData.paymentMode === 'MobileBanking' ? 'রাউটিং নম্বর (ঐচ্ছিক)' : 'রাউটিং নম্বর (৯ ডিজিট)*'}</span>
                       <span className="text-[10px] text-slate-400 font-mono">
                         {toBengaliNumber(normalizeDigits(formData.routingNumber || '').length)} ডিজিট
                       </span>

@@ -22,6 +22,7 @@ import { TabulationSheetView } from '../TabulationSheetView';
 import { StudentMarksheetCard } from '../StudentMarksheetCard';
 import { ExamTerm } from '../../../types';
 import { isClassMatch, isSessionMatch, isGroupMatch, isSectionMatch, findClass } from '../../../utils/academicRelations';
+import { isActiveStudent } from '../../../utils/studentStatus';
 import { downloadExamReportPDF } from '../../../utils/pdfGenerator';
 
 interface InternalExamReportsProps {
@@ -109,18 +110,27 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
     return [...(academicClasses || [])].sort((a, b) => (a.orderIndex || 0) - (b.orderIndex || 0));
   }, [academicClasses]);
 
-  // Filtered students for detailed report views
+  // Filtered students for detailed report views (active students + historical result holders for this exam)
   const cohortStudents = useMemo(() => {
+    const resultStudentIds = new Set<string>();
+    (examResults || []).forEach(r => {
+      if (r.examId === selectedExamId) {
+        if (r.studentId) resultStudentIds.add(r.studentId);
+        if (r.studentDbId) resultStudentIds.add(r.studentDbId);
+      }
+    });
     return (students || [])
       .filter(st => {
         const matchCls = isClassMatch(st, reportClass, academicClasses);
         const matchSec = reportSection === 'all' || isSectionMatch(st, reportSection, academicSections);
         const matchGrp = reportGroup === 'all' || isGroupMatch(st, reportGroup, academicGroups);
         const matchSes = isSessionMatch(st, selectedSession);
-        return matchCls && matchSec && matchGrp && matchSes && st.status !== 'Inactive';
+        const hasExamHistory =
+          resultStudentIds.has(st.id) || (st.studentId ? resultStudentIds.has(st.studentId) : false);
+        return matchCls && matchSec && matchGrp && matchSes && (isActiveStudent(st) || hasExamHistory);
       })
       .sort((a, b) => (parseInt(a.roll || '999999') || 999999) - (parseInt(b.roll || '999999') || 999999));
-  }, [students, reportClass, reportSection, reportGroup, selectedSession, academicClasses, academicSections, academicGroups]);
+  }, [students, examResults, selectedExamId, reportClass, reportSection, reportGroup, selectedSession, academicClasses, academicSections, academicGroups]);
 
   // Available subjects for the selected report class
   const availableSubjects = useMemo(() => {

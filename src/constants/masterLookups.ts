@@ -73,6 +73,7 @@ export const defaultMasterProfessions: MasterLookupItem[] = [
  { id: 'prof_worker', name: 'Day Laborer / Worker', nameBn: 'শ্রমিক / দিনমজুর', isSystem: true },
  { id: 'prof_housewife', name: 'Homemaker / Housewife', nameBn: 'গৃহিণী', isSystem: true },
  { id: 'prof_expatriate', name: 'Expatriate / Foreign Worker', nameBn: 'প্রবাসী', isSystem: true },
+ { id: 'prof_na', name: 'N/A', nameBn: 'প্রযোজ্য নয়', isSystem: true },
  { id: 'prof_other', name: 'Other', nameBn: 'অন্যান্য', isSystem: true },
 ];
 
@@ -103,7 +104,7 @@ export const defaultMasterBoards: MasterLookupItem[] = [
  { id: 'board_mymensingh', name: 'Mymensingh Board', nameBn: 'ময়মনসিংহ বোর্ড', code: 'MYM', isSystem: true },
  { id: 'board_madrasah', name: 'Madrasah Board (BMEB)', nameBn: 'মাদ্রাসা বোর্ড', code: 'MAD', isSystem: true },
  { id: 'board_technical', name: 'Technical Board (BTEB)', nameBn: 'কারিগরি বোর্ড', code: 'TEC', isSystem: true },
- { id: 'board_dpe', name: 'Directorate of Primary Education (DPE)', nameBn: 'প্রাথমিক শিক্ষা অধিদপ্তর (ডিপিই)', code: 'DPE', isSystem: true, description: 'প্রাথমিক শিক্ষা অধিদপ্তর' },
+ { id: 'board_dpe', name: 'Directorate of Primary Education (DPE)', nameBn: 'প্রাথমিক শিক্ষা অধিদপ্তর (DPE)', code: 'DPE', isSystem: true, description: 'প্রাথমিক শিক্ষা অধিদপ্তর' },
  { id: 'board_cambridge', name: 'Cambridge / Edexcel', nameBn: 'ক্যামব্রিজ / ইংলিশ মিডিয়াম', code: 'ENG', isSystem: true },
  { id: 'board_bou', name: 'Open University (BOU)', nameBn: 'উন্মুক্ত বিশ্ববিদ্যালয়', code: 'BOU', isSystem: true },
  { id: 'board_other', name: 'Other Board', nameBn: 'অন্যান্য বোর্ড', isSystem: true },
@@ -113,6 +114,9 @@ export const defaultMasterBoards: MasterLookupItem[] = [
 export const defaultMasterFacilities: MasterLookupItem[] = [
  { id: 'fac_none', name: 'General / None', nameBn: 'সাধারণ / প্রযোজ্য নয়', isSystem: true },
  { id: 'fac_stipend', name: 'Government Stipend (উপবৃত্তি)', nameBn: 'সরকারি উপবৃত্তি', isSystem: true },
+ { id: 'fac_revenue_scholarship', name: 'Revenue Scholarship (রাজস্ব বৃত্তি)', nameBn: 'রাজস্ব বৃত্তি', isSystem: true },
+ { id: 'fac_special_scholarship', name: 'Special Scholarship (বিশেষ বৃত্তি)', nameBn: 'বিশেষ বৃত্তি', isSystem: true },
+ { id: 'fac_other_scholarship', name: 'Other Scholarship (অন্যান্য বৃত্তি)', nameBn: 'অন্যান্য বৃত্তি', isSystem: true },
  { id: 'fac_merit', name: 'Merit Scholarship (মেধাবৃত্তি)', nameBn: 'মেধাবৃত্তি', isSystem: true },
  { id: 'fac_poor', name: 'Poor & Destitute Fund (দরিদ্র তহবিল)', nameBn: 'দরিদ্র ও অসচ্ছল সহায়তা', isSystem: true },
  { id: 'fac_freedom_fighter', name: 'Freedom Fighter Quota (বীর মুক্তিযোদ্ধা সন্তান)', nameBn: 'মুক্তিযোদ্ধা কোটা', isSystem: true },
@@ -176,5 +180,18 @@ export const defaultMasterBankPayments: MasterLookupItem[] = [
   { id: 'bank_nagad', name: 'Nagad Payment Gateway', nameBn: 'নগদ পেমেন্ট গেটওয়ে (MFS)', code: 'NAGAD', isSystem: true, description: 'মোবাইল ফিন্যান্সিয়াল সার্ভিস (MFS)' },
   { id: 'bank_rocket', name: 'Rocket (DBBL Mobile Banking)', nameBn: 'রকেট - ডিবিবিএল (MFS)', code: 'ROCKET', isSystem: true, description: 'মোবাইল ফিন্যান্সিয়াল সার্ভিস (MFS)' },
   { id: 'bank_upay', name: 'Upay (UCB Fintech)', nameBn: 'উপায় - ইউসিবিএল (MFS)', code: 'UPAY', isSystem: true, description: 'মোবাইল ফিন্যান্সিয়াল সার্ভিস (MFS)' },
+  { id: 'bank_mcash', name: 'mCash (IBBL Mobile Banking)', nameBn: 'এমক্যাশ - ইসলামী ব্যাংক (MFS)', code: 'MCASH', isSystem: true, description: 'মোবাইল ফিন্যান্সিয়াল সার্ভিস (MFS)' },
   { id: 'bank_cash', name: 'Cash / Institution Counter Collection', nameBn: 'সরাসরি ক্যাশ / কাউন্টার আদায়', code: 'CASH', isSystem: true, description: 'প্রতিষ্ঠানের হিসাব শাখায় সরাসরি নগদ প্রদান মাধ্যম' },
 ];
+
+// 15. Para / Mahalla / পাড়া (ডিফল্ট পাড়াসমূহ)
+export const defaultMasterParas: MasterLookupItem[] = [
+  { id: 'para_purba', name: 'Purba Para', nameBn: 'পূর্ব পাড়া', isSystem: true },
+  { id: 'para_paschim', name: 'Paschim Para', nameBn: 'পশ্চিম পাড়া', isSystem: true },
+  { id: 'para_madhyam', name: 'Madhyam Para', nameBn: 'মধ্যম পাড়া', isSystem: true },
+  { id: 'para_dakshin', name: 'Dakshin Para', nameBn: 'দক্ষিণ পাড়া', isSystem: true },
+  { id: 'para_uttar', name: 'Uttar Para', nameBn: 'উত্তর পাড়া', isSystem: true },
+];
+
+// 16. House Name / বাড়ীর নাম (স্টুডেন্ট এনরোলমেন্ট ও মাস্টার ডাটা থেকে সংরক্ষিত)
+export const defaultMasterHouseNames: MasterLookupItem[] = [];

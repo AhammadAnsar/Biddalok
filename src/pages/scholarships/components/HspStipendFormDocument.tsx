@@ -10,6 +10,7 @@ import {
 import { HspStipendApplication } from '../hsp/hspTypes';
 import { toBengaliDigitsPreserveLeadingZeros } from '../hsp/hspValidation';
 import { ScholarshipLogoRenderer } from './ScholarshipLogoRenderer';
+import { useAppStore } from '../../../store/useAppStore';
 
 export const A4_LOGICAL_WIDTH = 794;
 export const A4_LOGICAL_HEIGHT = 1123;
@@ -901,7 +902,12 @@ export const HspStipendFormDocument: React.FC<HspStipendFormDocumentProps> = ({
                   মোবাইল ব্যাংকিং এর নাম:
                 </td>
                 <td className="border border-[#0F172A] px-3 py-1.5 w-[55%] text-[15px] font-bold">
-                  {isMobileBank ? getMfsProviderLabelBn(pay.mfsProvider) : ''}
+                  {isMobileBank
+                    ? getMfsProviderLabelBn(
+                        pay.mfsProvider,
+                        useAppStore.getState().masterBankPayments
+                      )
+                    : ''}
                 </td>
               </tr>
               <tr>

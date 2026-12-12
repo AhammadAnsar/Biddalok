@@ -29,7 +29,7 @@ export const CommitteeInfoModal: React.FC<CommitteeInfoModalProps> = ({
  committeeTypeId: initialData.committeeTypeId || (committeeTypes[0]?.id || 'comm_managing'),
  year: initialData.year || '',
  approvalResolutionNo: initialData.approvalResolutionNo || initialData.resolutionNo || '',
- status: initialData.status || 'active',
+ status: initialData.status && initialData.status !== 'none' ? initialData.status : 'active',
  });
 
  const [isUploading, setIsUploading] = useState(false);

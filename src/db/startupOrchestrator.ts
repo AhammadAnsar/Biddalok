@@ -43,6 +43,13 @@ class Orchestrator {
   public async runStartupSequence() {
     try {
       this.setStage('open');
+
+      // Hydrate durable IndexedDB auth vault before login so credentials survive browser/OS restarts
+      try {
+        await useAuthStore.getState().hydrateAuthVault();
+      } catch {
+        // non-fatal
+      }
       
       this.setStage('migrate');
       try {
@@ -111,6 +118,30 @@ class Orchestrator {
           }
         } catch (e) {
           console.warn('[Startup] Could not read authorityLogos from DatabaseProvider:', e);
+        }
+
+        // 0c. Website Management configuration from settings
+        try {
+          const persistedWebsiteConfig = await DatabaseProvider.getSettings('websiteConfig');
+          if (persistedWebsiteConfig && typeof persistedWebsiteConfig === 'object') {
+            const { createDefaultWebsiteConfig } = await import('../services/websitePublicProjector');
+            const defaults = createDefaultWebsiteConfig();
+            patch.websiteConfig = {
+              ...defaults,
+              ...persistedWebsiteConfig,
+              appearance: { ...defaults.appearance, ...(persistedWebsiteConfig.appearance || {}) },
+              seo: { ...defaults.seo, ...(persistedWebsiteConfig.seo || {}) },
+              enabledPages: { ...defaults.enabledPages, ...(persistedWebsiteConfig.enabledPages || {}) },
+              narratives: { ...defaults.narratives, ...(persistedWebsiteConfig.narratives || {}) },
+              entityVisibility: {
+                ...defaults.entityVisibility,
+                ...(persistedWebsiteConfig.entityVisibility || {}),
+              },
+              githubDeploy: { ...defaults.githubDeploy, ...(persistedWebsiteConfig.githubDeploy || {}) },
+            };
+          }
+        } catch (e) {
+          console.warn('[Startup] Could not read websiteConfig from DatabaseProvider:', e);
         }
 
         // 1. Students: In Desktop mode, SQLite is primary source of truth
@@ -322,12 +353,56 @@ class Orchestrator {
         if (dexieData.followupAssignments && dexieData.followupAssignments.length > 0) patch.followupAssignments = dexieData.followupAssignments;
         if (dexieData.followupVisits && dexieData.followupVisits.length > 0) patch.followupVisits = dexieData.followupVisits;
 
-        // 10. Scholarships & Exam Settings
+        // 10. Scholarships, Other Scholarships & Exam Settings (non-destructive merge by ID)
         try {
+          const mergeById = <T extends { id?: string; updatedAt?: string; createdAt?: string }>(
+            a: T[],
+            b: T[]
+          ): T[] => {
+            const map = new Map<string, T>();
+            for (const item of [...(a || []), ...(b || [])]) {
+              if (!item || typeof item !== 'object' || !item.id) continue;
+              const prev = map.get(item.id);
+              if (!prev) {
+                map.set(item.id, item);
+              } else {
+                const prevTs = prev.updatedAt || prev.createdAt || '';
+                const nextTs = item.updatedAt || item.createdAt || '';
+                if (nextTs >= prevTs) map.set(item.id, { ...prev, ...item });
+              }
+            }
+            return Array.from(map.values());
+          };
+
           const fromDbSchol = await DatabaseProvider.getSettings('scholarships');
-          if (Array.isArray(fromDbSchol) && fromDbSchol.length > 0) {
-            patch.scholarships = fromDbSchol;
+          const mergedSchol = mergeById(
+            Array.isArray(fromDbSchol) ? fromDbSchol : [],
+            currentStore.scholarships || []
+          );
+          if (mergedSchol.length > 0) {
+            patch.scholarships = mergedSchol;
+            if (!Array.isArray(fromDbSchol) || mergedSchol.length !== fromDbSchol.length) {
+              await DatabaseProvider.saveSettings('scholarships', mergedSchol).catch(() => {});
+            }
           }
+
+          const fromDbOtherSchol = await DatabaseProvider.getSettings('otherScholarships');
+          const mergedOtherSchol = mergeById(
+            Array.isArray(fromDbOtherSchol) ? fromDbOtherSchol : [],
+            currentStore.otherScholarships || []
+          );
+          if (mergedOtherSchol.length > 0) {
+            patch.otherScholarships = mergedOtherSchol;
+            if (
+              !Array.isArray(fromDbOtherSchol) ||
+              mergedOtherSchol.length !== fromDbOtherSchol.length
+            ) {
+              await DatabaseProvider.saveSettings('otherScholarships', mergedOtherSchol).catch(
+                () => {}
+              );
+            }
+          }
+
           const fromDbScholSettings = await DatabaseProvider.getSettings('scholarshipSettings');
           if (fromDbScholSettings && typeof fromDbScholSettings === 'object') {
             patch.scholarshipSettings = fromDbScholSettings;
@@ -379,6 +454,39 @@ class Orchestrator {
 
           patch.learnedLocations = locsToUse;
           await DatabaseProvider.saveSettings('learnedLocations', locsToUse).catch(() => {});
+
+          // 12. Master Lookup Tables Hydration (Desktop SQLite & Browser settings parity)
+          const { defaultMasterParas, defaultMasterHouseNames, defaultMasterProfessions } = await import('../constants/masterLookups');
+          const masterKeys = [
+            'masterGenders', 'masterReligions', 'masterBloodGroups', 'masterNationalities',
+            'masterMaritalStatuses', 'masterDisabilities', 'masterProfessions', 'masterRelations',
+            'masterInstitutions', 'masterBoards', 'masterFacilities', 'masterPublicExams',
+            'masterCommitteeTypes', 'masterBankPayments', 'masterParas', 'masterHouseNames'
+          ] as const;
+
+          for (const mk of masterKeys) {
+            try {
+              const fromDbMaster = await DatabaseProvider.getSettings(mk);
+              if (Array.isArray(fromDbMaster)) {
+                if (mk === 'masterParas') {
+                  const seenIds = new Set(fromDbMaster.map((i: any) => i?.id));
+                  const missingDefaults = defaultMasterParas.filter(d => !seenIds.has(d.id));
+                  patch[mk] = [...fromDbMaster, ...missingDefaults];
+                } else if (mk === 'masterProfessions') {
+                  const seenIds = new Set(fromDbMaster.map((i: any) => i?.id));
+                  const missingDefaults = defaultMasterProfessions.filter(d => d.id === 'prof_na' && !seenIds.has(d.id));
+                  patch[mk] = fromDbMaster.length > 0 ? [...fromDbMaster, ...missingDefaults] : defaultMasterProfessions;
+                } else if (mk === 'masterHouseNames') {
+                  const cur = Array.isArray((currentStore as any)[mk]) ? (currentStore as any)[mk] : defaultMasterHouseNames;
+                  const map = new Map<string, any>();
+                  [...fromDbMaster, ...cur].forEach((i: any) => { if (i?.id) map.set(i.id, i); });
+                  patch[mk] = Array.from(map.values());
+                } else if (fromDbMaster.length > 0) {
+                  patch[mk] = fromDbMaster;
+                }
+              }
+            } catch {}
+          }
         } catch (e) {}
 
         if (Object.keys(patch).length > 0) {
