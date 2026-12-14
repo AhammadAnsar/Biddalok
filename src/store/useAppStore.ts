@@ -4927,28 +4927,141 @@ export const useAppStore = create<AppState>()(
        assertPermission('backup:import', 'Import System Backup');
      }
      const incoming = options.payload;
-     const mode = options.mode || 'replace';
+     const mode: 'replace' | 'merge_keep_current' | 'merge_overwrite' =
+       options.mode === 'merge_keep_current' || options.mode === 'merge_overwrite' || options.mode === 'replace'
+         ? options.mode
+         : 'replace';
      const currentState = get() as any;
      const nextPatch: Record<string, any> = {};
-     for (const [key, val] of Object.entries(incoming)) {
-       if (key === 'settings' && val && typeof val === 'object') {
-         Object.assign(nextPatch, val);
+
+     // Build unified source map where settings entries take priority over empty SQLite placeholder arrays
+     const combinedEntries = new Map<string, any>();
+     for (const [k, v] of Object.entries(incoming)) {
+       if (k === 'settings' || k === 'authData' || k === 'auditEvents' || k === 'mediaFiles' || k === 'moduleLocalSettings') {
          continue;
        }
-       if (!(key in currentState)) continue;
-       if (Array.isArray(val) && Array.isArray(currentState[key])) {
-         if (mode === 'merge_overwrite') {
-           const map = new Map(currentState[key].map((r: any) => [r?.id, r]));
-           val.forEach((r: any) => { if (r?.id) map.set(r.id, r); });
-           nextPatch[key] = Array.from(map.values());
-         } else {
-           nextPatch[key] = val;
+       combinedEntries.set(k, v);
+     }
+     if (incoming.settings && typeof incoming.settings === 'object' && !Array.isArray(incoming.settings)) {
+       for (const [sk, sv] of Object.entries(incoming.settings)) {
+         const existingTop = combinedEntries.get(sk);
+         const topIsEmptyArray = Array.isArray(existingTop) && existingTop.length === 0;
+         const topTypeMismatch =
+           sk in currentState &&
+           !Array.isArray(currentState[sk]) &&
+           Array.isArray(existingTop);
+         if (existingTop === undefined || topIsEmptyArray || topTypeMismatch || !Array.isArray(sv)) {
+           combinedEntries.set(sk, sv);
+         } else if (Array.isArray(sv) && sv.length > (Array.isArray(existingTop) ? existingTop.length : 0)) {
+           combinedEntries.set(sk, sv);
          }
-       } else if (val !== undefined) {
-         nextPatch[key] = val;
        }
      }
+
+     // Legacy alias support
+     if (!combinedEntries.has('academicClasses') && Array.isArray(incoming.classes)) {
+       combinedEntries.set('academicClasses', incoming.classes);
+     }
+     if (!combinedEntries.has('academicSections') && Array.isArray(incoming.sections)) {
+       combinedEntries.set('academicSections', incoming.sections);
+     }
+     if (!combinedEntries.has('academicGroups') && Array.isArray(incoming.groups)) {
+       combinedEntries.set('academicGroups', incoming.groups);
+     }
+     if (!combinedEntries.has('academicSessions') && Array.isArray(incoming.sessions)) {
+       combinedEntries.set('academicSessions', incoming.sessions);
+     }
+
+     const mergeArrayByMode = (curArr: any[], incArr: any[]) => {
+       if (mode === 'replace') return incArr;
+       const isPrimitiveList =
+         incArr.some((x) => typeof x === 'string' || typeof x === 'number') ||
+         curArr.some((x) => typeof x === 'string' || typeof x === 'number');
+       if (isPrimitiveList) {
+         return Array.from(new Set([...curArr, ...incArr]));
+       }
+       const map = new Map<string, any>();
+       if (mode === 'merge_keep_current') {
+         incArr.forEach((r: any) => {
+           if (r && typeof r === 'object' && r.id) map.set(String(r.id), r);
+         });
+         curArr.forEach((r: any) => {
+           if (r && typeof r === 'object' && r.id) map.set(String(r.id), r);
+         });
+       } else {
+         curArr.forEach((r: any) => {
+           if (r && typeof r === 'object' && r.id) map.set(String(r.id), r);
+         });
+         incArr.forEach((r: any) => {
+           if (r && typeof r === 'object' && r.id) map.set(String(r.id), r);
+         });
+       }
+       return Array.from(map.values());
+     };
+
+     for (const [key, val] of combinedEntries.entries()) {
+       if (!(key in currentState)) continue;
+       const currentVal = currentState[key];
+       if (typeof currentVal === 'function') continue;
+
+       if (Array.isArray(currentVal)) {
+         if (!Array.isArray(val)) continue;
+         nextPatch[key] = mergeArrayByMode(currentVal, val);
+       } else if (currentVal && typeof currentVal === 'object') {
+         // Never overwrite an object state slice (e.g. studentIdCardSettings, institution) with an array
+         if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+         if (mode === 'merge_keep_current') {
+           const filled = { ...val };
+           for (const [fk, fv] of Object.entries(currentVal)) {
+             if (fv !== '' && fv !== null && fv !== undefined) {
+               filled[fk] = fv;
+             }
+           }
+           nextPatch[key] = filled;
+         } else {
+           nextPatch[key] = { ...currentVal, ...val };
+         }
+       } else if (val !== undefined && typeof val === typeof currentVal) {
+         if (mode !== 'merge_keep_current' || !currentVal) {
+           nextPatch[key] = val;
+         }
+       }
+     }
+
+     // Guarantee mandatory structural arrays are never left completely empty after replace
+     if (Array.isArray(nextPatch.academicClasses) && nextPatch.academicClasses.length === 0) {
+       nextPatch.academicClasses = currentState.academicClasses?.length ? currentState.academicClasses : defaultClasses;
+     }
+     if (Array.isArray(nextPatch.academicSections) && nextPatch.academicSections.length === 0) {
+       nextPatch.academicSections = currentState.academicSections?.length ? currentState.academicSections : defaultSections;
+     }
+     if (Array.isArray(nextPatch.academicGroups) && nextPatch.academicGroups.length === 0) {
+       nextPatch.academicGroups = currentState.academicGroups?.length ? currentState.academicGroups : defaultGroups;
+     }
+     if (Array.isArray(nextPatch.academicSessions) && nextPatch.academicSessions.length === 0) {
+       nextPatch.academicSessions = currentState.academicSessions?.length ? currentState.academicSessions : defaultSessions;
+     }
+     if (Array.isArray(nextPatch.admissionYears) && nextPatch.admissionYears.length === 0) {
+       nextPatch.admissionYears = currentState.admissionYears?.length ? currentState.admissionYears : defaultAdmissionYears;
+     }
+     if (Array.isArray(nextPatch.authorityLogos)) {
+       nextPatch.authorityLogos = mergeAuthorityLogoSlots(nextPatch.authorityLogos);
+     }
+     if (Array.isArray(nextPatch.learnedLocations)) {
+       const defaults = [...defaultDivisions, ...defaultDistricts, ...defaultUpazilas, ...defaultUnions];
+       const seenIds = new Set(nextPatch.learnedLocations.map((l: any) => l?.id));
+       const missing = defaults.filter((d) => !seenIds.has(d.id));
+       if (missing.length > 0) {
+         nextPatch.learnedLocations = [...nextPatch.learnedLocations, ...missing];
+       }
+     }
+
      set(nextPatch as any);
+     try {
+       get().syncCurriculumToExamSubjects();
+     } catch {
+       // non-fatal
+     }
      return { success: true };
    }
    assertPermission('backup:import', 'Import System Backup');

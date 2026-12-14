@@ -20,6 +20,7 @@ import { DatabaseProvider } from '../db/DatabaseProvider';
 import { APP_VERSION } from '../constants/version';
 import { BiddalokOnboardingShell } from '../components/ui/biddalok-onboarding-shell';
 import { Button, Input, cn } from '../components/ui/biddalok-signin-card';
+import { OnboardingBackupRestoreModal } from '../components/system/OnboardingBackupRestoreModal';
 
 // Helper to guarantee pure language text (no mixed English/Bangla in parenthetical formats)
 const cleanPureTitle = (title: string, isBangla: boolean): string => {
@@ -85,6 +86,7 @@ export default function OnboardingWizard() {
   const [step, setStep] = useState(1);
   const [showPassword, setShowPassword] = useState(false);
   const [isCtaHovered, setIsCtaHovered] = useState(false);
+  const [isBackupRestoreOpen, setIsBackupRestoreOpen] = useState(false);
   const { 
     updateInstitution, 
     institution, 
@@ -772,6 +774,28 @@ export default function OnboardingWizard() {
       {/* STEP 1: Institution Basic Info */}
       {step === 1 && (
         <form onSubmit={handleNextStep1} className="space-y-4">
+          {/* Quick Disaster Recovery Callout for Existing Institutions on a New PC */}
+          <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="text-xs text-slate-700">
+              <strong className="text-indigo-900 block">
+                {isBn ? 'পূর্বে সংরক্ষিত ব্যাকআপ ফাইল আছে?' : 'Already have an encrypted backup?'}
+              </strong>
+              <span className="text-[11px] text-slate-500">
+                {isBn
+                  ? 'নতুন সেটআপ না করে সরাসরি .bdlk / .bak ফাইল থেকে সম্পূর্ণ প্রতিষ্ঠান রিস্টোর করুন।'
+                  : 'Skip manual setup and restore your institution directly from a .bdlk / .bak file.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsBackupRestoreOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{isBn ? 'ব্যাকআপ থেকে রিস্টোর' : 'Restore Backup'}</span>
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5 sm:col-span-2">
               <div className="flex items-center justify-between">
@@ -1768,6 +1792,11 @@ export default function OnboardingWizard() {
           </div>
         </form>
       )}
+      <OnboardingBackupRestoreModal
+        isOpen={isBackupRestoreOpen}
+        onClose={() => setIsBackupRestoreOpen(false)}
+        isBn={isBn}
+      />
     </BiddalokOnboardingShell>
   );
 }

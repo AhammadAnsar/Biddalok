@@ -148,25 +148,36 @@ export function normalizeWithdrawalSettings(
   };
 }
 
+let memoryWithdrawalSettings: WithdrawalModuleSettings | null = null;
+
 export async function loadWithdrawalSettings(): Promise<WithdrawalModuleSettings> {
   try {
     const stored = await DatabaseProvider.getSettings(WITHDRAWAL_SETTINGS_KEY);
     if (stored) {
-      return normalizeWithdrawalSettings(stored as Partial<WithdrawalModuleSettings>);
+      const normalized = normalizeWithdrawalSettings(stored as Partial<WithdrawalModuleSettings>);
+      memoryWithdrawalSettings = normalized;
+      return normalized;
     }
   } catch {
     // Fallback to localStorage below
   }
 
-  if (typeof window !== 'undefined') {
-    try {
-      const raw = window.localStorage.getItem(LOCAL_SETTINGS_FALLBACK_KEY);
+  try {
+    const ls = typeof window !== 'undefined' ? window.localStorage : (globalThis as any).localStorage;
+    if (ls && typeof ls.getItem === 'function') {
+      const raw = ls.getItem(LOCAL_SETTINGS_FALLBACK_KEY);
       if (raw) {
-        return normalizeWithdrawalSettings(JSON.parse(raw));
+        const normalized = normalizeWithdrawalSettings(JSON.parse(raw));
+        memoryWithdrawalSettings = normalized;
+        return normalized;
       }
-    } catch {
-      // Ignore corrupt localStorage
     }
+  } catch {
+    // Ignore corrupt or unavailable localStorage
+  }
+
+  if (memoryWithdrawalSettings) {
+    return normalizeWithdrawalSettings(memoryWithdrawalSettings);
   }
 
   return normalizeWithdrawalSettings(null);
@@ -176,17 +187,19 @@ export async function saveWithdrawalSettings(
   settings: WithdrawalModuleSettings
 ): Promise<WithdrawalModuleSettings> {
   const normalized = normalizeWithdrawalSettings(settings);
+  memoryWithdrawalSettings = normalized;
   try {
     await DatabaseProvider.saveSettings(WITHDRAWAL_SETTINGS_KEY, normalized);
   } catch {
     // Fallback below
   }
-  if (typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem(LOCAL_SETTINGS_FALLBACK_KEY, JSON.stringify(normalized));
-    } catch {
-      // Ignore storage quota issues
+  try {
+    const ls = typeof window !== 'undefined' ? window.localStorage : (globalThis as any).localStorage;
+    if (ls && typeof ls.setItem === 'function') {
+      ls.setItem(LOCAL_SETTINGS_FALLBACK_KEY, JSON.stringify(normalized));
     }
+  } catch {
+    // Ignore storage quota or headless localStorage issues
   }
   return normalized;
 }

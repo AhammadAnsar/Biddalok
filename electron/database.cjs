@@ -52,9 +52,26 @@ function hashPassword(password, salt) {
 }
 function verifyPasswordHash(password, salt, storedHash) {
   if (!password || !salt || !storedHash) return false;
+  const hashStr = String(storedHash);
+  // Cross-platform support for portable WebCrypto PBKDF2-SHA-256 hashes (format: pbkdf2:<iterations>:<hex>)
+  if (hashStr.startsWith('pbkdf2:')) {
+    const parts = hashStr.split(':');
+    if (parts.length === 3) {
+      const iterations = Math.min(1000000, Math.max(1000, parseInt(parts[1], 10) || 100000));
+      const expectedHex = parts[2];
+      const computedSha256 = crypto
+        .pbkdf2Sync(String(password).trim(), String(salt).trim(), iterations, 32, 'sha256')
+        .toString('hex');
+      const a256 = Buffer.from(computedSha256, 'utf8');
+      const b256 = Buffer.from(expectedHex, 'utf8');
+      if (a256.length !== b256.length) return false;
+      return crypto.timingSafeEqual(a256, b256);
+    }
+    return false;
+  }
   const computed = hashPassword(password, salt);
   const a = Buffer.from(computed, 'utf8');
-  const b = Buffer.from(storedHash, 'utf8');
+  const b = Buffer.from(hashStr, 'utf8');
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
 }
@@ -84,6 +101,308 @@ function generateSalt() {
 }
 function generateSessionToken() {
   return crypto.randomBytes(64).toString('base64url'); // 512 bits of entropy
+}
+
+const MAX_BACKUP_MEDIA_FILE_BYTES = 15 * 1024 * 1024; // 15MB per file safety ceiling
+
+// Canonical mapping between payload domain keys and SQLite table names
+const SQLITE_DOMAIN_TABLE_MAP = [
+  { payloadKey: 'students', tableName: 'students' },
+  { payloadKey: 'staff', tableName: 'staff' },
+  { payloadKey: 'documents', tableName: 'documents' },
+  { payloadKey: 'enrollments', tableName: 'enrollments' },
+  { payloadKey: 'guardians', tableName: 'guardians' },
+  { payloadKey: 'student_guardians', tableName: 'student_guardians' },
+  { payloadKey: 'studentAttendance', tableName: 'studentAttendance' },
+  { payloadKey: 'hspStipendApplications', tableName: 'hsp_stipend_applications', legacyKey: 'hsp_stipend_applications' },
+  { payloadKey: 'hspStipendEvidences', tableName: 'hsp_stipend_evidences', legacyKey: 'hsp_stipend_evidences' },
+  { payloadKey: 'ccaItemsMaster', tableName: 'ccaItemsMaster' },
+  { payloadKey: 'ccaClubs', tableName: 'ccaClubs' },
+  { payloadKey: 'ccaClubMembers', tableName: 'ccaClubMembers' },
+  { payloadKey: 'ccaEventsCalendar', tableName: 'ccaEventsCalendar' },
+  { payloadKey: 'ccaCompetitionGroups', tableName: 'ccaCompetitionGroups' },
+  { payloadKey: 'ccaEventItems', tableName: 'ccaEventItems' },
+  { payloadKey: 'ccaTeamEntries', tableName: 'ccaTeamEntries' },
+  { payloadKey: 'ccaEventParticipants', tableName: 'ccaEventParticipants' },
+  { payloadKey: 'ccaJudgeScores', tableName: 'ccaJudgeScores' },
+  { payloadKey: 'ccaDailyAssemblyLogs', tableName: 'ccaDailyAssemblyLogs' },
+  { payloadKey: 'quarantineRecords', tableName: 'quarantineRecords' },
+  { payloadKey: 'students_v2', tableName: 'students_v2' },
+];
+
+const ALL_PAYLOAD_DOMAINS = [
+  'studentIdCardSettings', 'staffIdCardSettings', 'rooms', 'documents', 'students_v2',
+  'enrollments', 'guardians', 'student_guardians', 'admission_events', 'students', 'staff',
+  'academicClasses', 'academicSections', 'academicGroups', 'academicSessions', 'admissionYears',
+  'examResults', 'issuedTestimonials', 'financialTransactions', 'followupCampaigns',
+  'followupTeams', 'followupAssignments', 'followupVisits', 'studentAttendance',
+  'staffAttendance', 'accounts', 'fiscalPeriods', 'feeHeads', 'invoices', 'invoiceLines',
+  'receipts', 'receiptAllocations', 'journals', 'journalLines', 'concessions', 'refunds',
+  'employmentTerms', 'holidays', 'leaveEntitlements', 'leaveRequests', 'payrollDisbursements',
+  'payrollSlips', 'payrollRuns', 'payPolicies', 'curriculums', 'curriculumMappings',
+  'masterSubjects', 'examRoutines', 'classTeacherAssignments', 'subjectTeacherAssignments',
+  'payrollMonthlySheets', 'communicationDrafts', 'quarantineRecords', 'scholarships',
+  'hspStipendApplications', 'hspStipendEvidences', 'managingCommitteesList', 'subCommittees',
+  'committeeMemberRoles', 'committeeSettings', 'examTerms', 'subjects', 'gradingRules',
+  'admitCardSettings', 'learnedLocations', 'savedProfessions', 'savedInstitutions', 'savedBoards',
+  'masterGenders', 'masterReligions', 'masterBloodGroups', 'masterNationalities',
+  'masterMaritalStatuses', 'masterDisabilities', 'masterProfessions', 'masterRelations',
+  'masterInstitutions', 'masterBoards', 'masterFacilities', 'masterPublicExams',
+  'masterCommitteeTypes', 'masterBankPayments', 'masterParas', 'masterHouseNames',
+  'staffDesignations', 'staffSubjects', 'shifts', 'ccaItemsMaster', 'ccaClubs',
+  'ccaClubMembers', 'ccaEventsCalendar', 'ccaCompetitionGroups', 'ccaEventItems',
+  'ccaTeamEntries', 'ccaEventParticipants', 'ccaJudgeScores', 'ccaDailyAssemblyLogs',
+  'ccaJerseyAssignments', 'tcApplications', 'transferCertificates', 'transferDeliveries',
+  'documentSequences'
+];
+
+function collectMediaFilesRecursive(rootMediaDir) {
+  const collected = {};
+  if (!rootMediaDir || !fs.existsSync(rootMediaDir)) return collected;
+
+  function walk(currentDir) {
+    let entries;
+    try {
+      entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (!isPathContained(fullPath, rootMediaDir)) continue;
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).replace(/^\./, '').toLowerCase();
+        if (!ALLOWED_DOCUMENT_EXTS.has(ext)) continue;
+        try {
+          const stat = fs.statSync(fullPath);
+          if (stat.size <= MAX_BACKUP_MEDIA_FILE_BYTES) {
+            const relKey = path.relative(rootMediaDir, fullPath).split(path.sep).join('/');
+            collected[relKey] = fs.readFileSync(fullPath).toString('base64');
+          }
+        } catch {
+          // ignore transient locked/unreadable file
+        }
+      }
+    }
+  }
+
+  walk(rootMediaDir);
+  return collected;
+}
+
+function restoreMediaFilesMap(rootMediaDir, mediaFiles, mode) {
+  if (!rootMediaDir) return 0;
+  if (mode === 'replace' && fs.existsSync(rootMediaDir)) {
+    try {
+      fs.rmSync(rootMediaDir, { recursive: true, force: true });
+    } catch {}
+  }
+  if (!fs.existsSync(rootMediaDir)) {
+    fs.mkdirSync(rootMediaDir, { recursive: true });
+  }
+  if (!mediaFiles || typeof mediaFiles !== 'object') return 0;
+
+  let writtenCount = 0;
+  for (const [rawRelKey, base64Str] of Object.entries(mediaFiles)) {
+    if (typeof base64Str !== 'string' || !base64Str) continue;
+    const normalizedRel = String(rawRelKey || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+    if (!normalizedRel || normalizedRel.includes('..') || path.isAbsolute(normalizedRel)) {
+      throw new Error(`Security Exception: Blocked unsafe media path in backup archive (${rawRelKey}).`);
+    }
+    const segments = normalizedRel.split('/').filter(Boolean);
+    if (segments.length === 0 || segments.some((seg) => seg === '.' || seg === '..')) {
+      throw new Error(`Security Exception: Blocked traversal segment in media archive (${rawRelKey}).`);
+    }
+    const ext = path.extname(segments[segments.length - 1]).replace(/^\./, '').toLowerCase();
+    if (!ALLOWED_DOCUMENT_EXTS.has(ext)) {
+      continue;
+    }
+    const targetPath = path.resolve(rootMediaDir, ...segments);
+    if (!isPathContained(targetPath, rootMediaDir)) {
+      throw new Error(`Security Exception: Path escapes media root (${rawRelKey}).`);
+    }
+    if (mode === 'merge_keep_current' && fs.existsSync(targetPath)) {
+      continue;
+    }
+    const buf = Buffer.from(base64Str, 'base64');
+    if (buf.length > MAX_BACKUP_MEDIA_FILE_BYTES) {
+      continue;
+    }
+    const parentDir = path.dirname(targetPath);
+    if (!fs.existsSync(parentDir)) {
+      fs.mkdirSync(parentDir, { recursive: true });
+    }
+    fs.writeFileSync(targetPath, buf);
+    writtenCount++;
+  }
+  return writtenCount;
+}
+
+function parseSqliteRowToEntity(row) {
+  if (!row || typeof row !== 'object') return null;
+  if (typeof row.rawJson === 'string' && row.rawJson.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(row.rawJson);
+      if (parsed && typeof parsed === 'object') {
+        if (!parsed.id && row.id) parsed.id = row.id;
+        return parsed;
+      }
+    } catch {
+      // fall back to structured columns below
+    }
+  }
+  const copy = { ...row };
+  delete copy.rawJson;
+  return copy;
+}
+
+function unquoteSqliteDefault(dflt) {
+  if (dflt === null || dflt === undefined) return null;
+  const str = String(dflt).trim();
+  if ((str.startsWith("'") && str.endsWith("'")) || (str.startsWith('"') && str.endsWith('"'))) {
+    return str.slice(1, -1);
+  }
+  const num = Number(str);
+  if (!Number.isNaN(num)) return num;
+  return str;
+}
+
+function coerceSqliteParam(rawVal, colInfo, nowIso) {
+  if (typeof rawVal === 'boolean') {
+    return rawVal ? 1 : 0;
+  }
+  if (rawVal !== undefined && rawVal !== null) {
+    if (typeof rawVal === 'object') {
+      return Buffer.isBuffer(rawVal) ? rawVal : JSON.stringify(rawVal);
+    }
+    return rawVal;
+  }
+  // Value is null or undefined
+  if (colInfo.notnull === 1 || colInfo.pk === 1) {
+    const dflt = unquoteSqliteDefault(colInfo.dflt_value);
+    if (dflt !== null) return dflt;
+    const upperType = String(colInfo.type || '').toUpperCase();
+    if (upperType.includes('INT') || upperType.includes('REAL') || upperType.includes('NUM')) {
+      return 0;
+    }
+    const lowerName = String(colInfo.name || '').toLowerCase();
+    if (lowerName.endsWith('at') || lowerName.endsWith('date')) {
+      return nowIso;
+    }
+    return '';
+  }
+  return null;
+}
+
+function resolveEntityColumnValue(tableName, colInfo, item, nowIso) {
+  const col = colInfo.name;
+  if (col === 'rawJson') {
+    return JSON.stringify(item);
+  }
+
+  let val = item[col];
+
+  if (tableName === 'students') {
+    if (col === 'name') val = item.name || item.nameBn || 'Student';
+    else if (col === 'className') val = item.className || item.class || '';
+    else if (col === 'sectionName') val = item.sectionName || item.section || '';
+    else if (col === 'groupName') val = item.groupName || item.group || '';
+    else if (col === 'roll') val = String(item.roll ?? '');
+    else if (col === 'mobile') val = item.mobile || item.fatherMobile || '';
+    else if (col === 'studentStatus') val = item.studentStatus || item.status || 'active';
+  } else if (tableName === 'staff') {
+    if (col === 'name') val = item.name || item.nameBn || 'Staff';
+  } else if (tableName === 'documents') {
+    if (col === 'mimeType') val = item.mimeType || 'application/octet-stream';
+    else if (col === 'byteSize') val = Number(item.byteSize) || 0;
+    else if (col === 'storageKey') val = item.storageKey || '';
+    else if (col === 'source') val = item.source || 'restore';
+    else if (col === 'createdAt') val = item.createdAt || nowIso;
+    else if (col === 'version') val = Number(item.version) || 1;
+    else if (col === 'status') val = item.status || 'active';
+  } else if (tableName === 'guardians') {
+    if (col === 'name') val = item.name || item.nameBn || 'Guardian';
+    else if (col === 'primaryContact') val = item.primaryContact || item.mobile || '';
+  } else if (tableName === 'enrollments') {
+    if (col === 'roll') val = String(item.roll ?? '0');
+    else if (col === 'status') val = item.status || 'active';
+  } else if (tableName === 'hsp_stipend_applications') {
+    if (col === 'institutionId') val = item.institutionId || 'local_institution';
+    else if (col === 'admissionSession') val = item.admissionSession || item.session || '2026';
+    else if (col === 'templateVersion') val = item.templateVersion || '1.0';
+  }
+
+  return coerceSqliteParam(val, colInfo, nowIso);
+}
+
+function upsertSqliteTableRecords(dbInstance, tableName, items, mode, tableInfoCache) {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  let cols = tableInfoCache.get(tableName);
+  if (!cols) {
+    cols = dbInstance.prepare(`PRAGMA table_info("${tableName}")`).all();
+    tableInfoCache.set(tableName, cols);
+  }
+  if (!cols || cols.length === 0) return 0;
+
+  const colNamesSql = cols.map((c) => `"${c.name}"`).join(', ');
+  const placeholdersSql = cols.map(() => '?').join(', ');
+  const pkCols = cols.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk);
+  const nonPkCols = cols.filter((c) => c.pk === 0);
+
+  let stmt;
+  let fallbackReplaceStmt = null;
+  if (mode === 'merge_keep_current') {
+    stmt = dbInstance.prepare(
+      `INSERT OR IGNORE INTO "${tableName}" (${colNamesSql}) VALUES (${placeholdersSql})`
+    );
+  } else if (pkCols.length > 0 && nonPkCols.length > 0) {
+    // Use ON CONFLICT(pk) DO UPDATE instead of INSERT OR REPLACE so updating existing
+    // parent rows (e.g. students, staff) NEVER triggers ON DELETE CASCADE (wiping child
+    // attendance/guardian links) or ON DELETE RESTRICT foreign key errors.
+    const pkTargetSql = pkCols.map((c) => `"${c.name}"`).join(', ');
+    const updateSetSql = nonPkCols
+      .map((c) => `"${c.name}" = excluded."${c.name}"`)
+      .join(', ');
+    stmt = dbInstance.prepare(
+      `INSERT INTO "${tableName}" (${colNamesSql}) VALUES (${placeholdersSql}) ON CONFLICT(${pkTargetSql}) DO UPDATE SET ${updateSetSql}`
+    );
+    fallbackReplaceStmt = dbInstance.prepare(
+      `INSERT OR REPLACE INTO "${tableName}" (${colNamesSql}) VALUES (${placeholdersSql})`
+    );
+  } else {
+    stmt = dbInstance.prepare(
+      `INSERT OR REPLACE INTO "${tableName}" (${colNamesSql}) VALUES (${placeholdersSql})`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+
+  let affected = 0;
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || !item.id) continue;
+    const bindValues = cols.map((colInfo) => resolveEntityColumnValue(tableName, colInfo, item, nowIso));
+    try {
+      const res = stmt.run(...bindValues);
+      affected += res.changes || 0;
+    } catch (err) {
+      if (
+        fallbackReplaceStmt &&
+        err &&
+        (err.code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+          String(err.message || '').includes('UNIQUE constraint failed'))
+      ) {
+        const res = fallbackReplaceStmt.run(...bindValues);
+        affected += res.changes || 0;
+      } else {
+        throw err;
+      }
+    }
+  }
+  return affected;
 }
 
 function runMigrations(dbInstance) {
@@ -896,149 +1215,425 @@ function initDatabase(mainWindow) {
 
   // --- Narrow Domain IPC Boundary ---
   
-    ipcMain.handle('db:backup', (event, token, password) => {
+    function getPrimaryMediaDir() {
+      const userDataPath = app.getPath('userData');
+      return path.join(userDataPath, 'biddalok_media');
+    }
+
+    function getSafetySnapshotsDir() {
+      const dir = path.join(app.getPath('userData'), 'SafetySnapshots');
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      return dir;
+    }
+
+    function executeSqliteRestoreInternal(payload, rawMode, activeUser, options = {}) {
+      if (!payload || typeof payload !== 'object') {
+        throw new Error('Invalid backup payload object.');
+      }
+      const mode =
+        rawMode === 'merge_keep_current' || rawMode === 'merge_overwrite' || rawMode === 'replace'
+          ? rawMode
+          : 'replace';
+
+      ensureDocumentsTable(db);
+      const restoredCounts = {};
+      let totalUpserted = 0;
+
+      db.exec('BEGIN EXCLUSIVE TRANSACTION');
       try {
-        validateSender(event);
-        const user = validateSession(token);
-        if (!user || user.role !== 'super_admin') return { success: false, error: 'Unauthorized' };
-        
-        // Export all domains
-        db.exec('BEGIN DEFERRED TRANSACTION');
-        const payload = {};
-        const allDomains = ["studentIdCardSettings","staffIdCardSettings","rooms","documents","students_v2","enrollments","guardians","student_guardians","admission_events","students","staff","academicClasses","academicSections","academicGroups","academicSessions","examResults","issuedTestimonials","financialTransactions","followupCampaigns","followupTeams","followupAssignments","followupVisits","studentAttendance","staffAttendance","invoices","journals","journalLines","employmentTerms","payrollDisbursements","payrollSlips","payrollRuns","payPolicies","curriculums","curriculumMappings","masterSubjects","examRoutines","classTeacherAssignments","subjectTeacherAssignments","payrollMonthlySheets","communicationDrafts","quarantineRecords","scholarships","managingCommitteesList","committeeMemberRoles","committeeSettings","examTerms","subjects","gradingRules","admitCardSettings","learnedLocations","savedProfessions","savedInstitutions","savedBoards","masterGenders","masterReligions","masterBloodGroups","masterNationalities","masterMaritalStatuses","masterDisabilities","masterProfessions","masterRelations","masterInstitutions","masterBoards","masterFacilities","masterPublicExams","masterCommitteeTypes","masterBankPayments","staffDesignations","staffSubjects","shifts"];
-        
-        for (const domain of allDomains) {
-          try {
-            const rows = db.prepare(`SELECT rawJson FROM ${domain}`).all();
-            payload[domain] = rows.map(r => JSON.parse(r.rawJson));
-          } catch (e) {
-            payload[domain] = []; // Table might not exist or stored in system_settings
+        db.pragma('defer_foreign_keys = ON');
+        const tableInfoCache = new Map();
+        const handledTables = new Set();
+
+        for (const mapping of SQLITE_DOMAIN_TABLE_MAP) {
+          const { payloadKey, tableName, legacyKey } = mapping;
+          const tableExists = db
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?")
+            .get(tableName);
+          if (!tableExists) continue;
+          handledTables.add(tableName);
+
+          if (mode === 'replace') {
+            db.prepare(`DELETE FROM "${tableName}"`).run();
           }
-        }
-        // System settings
-        const settingsRows = db.prepare('SELECT key, value FROM system_settings').all();
-        payload.settings = {};
-          
-        payload.mediaFiles = {};
-        const userDataPath = app.getPath('userData');
-        const mediaDir = path.join(userDataPath, 'biddalok_media');
-        if (fs.existsSync(mediaDir)) {
-          const files = fs.readdirSync(mediaDir);
-          for (const f of files) {
-            const b = fs.readFileSync(path.join(mediaDir, f));
-            payload.mediaFiles[f] = b.toString('base64');
+
+          const incomingRows = Array.isArray(payload[payloadKey])
+            ? payload[payloadKey]
+            : legacyKey && Array.isArray(payload[legacyKey])
+              ? payload[legacyKey]
+              : [];
+
+          if (incomingRows.length > 0) {
+            const count = upsertSqliteTableRecords(db, tableName, incomingRows, mode, tableInfoCache);
+            restoredCounts[payloadKey] = count;
+            totalUpserted += count;
+          } else {
+            restoredCounts[payloadKey] = 0;
           }
         }
 
+        // Handle any additional custom domain tables if present in sqlite_master
+        for (const domain of ALL_PAYLOAD_DOMAINS) {
+          if (handledTables.has(domain)) continue;
+          const tableExists = db
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?")
+            .get(domain);
+          if (!tableExists) continue;
+          handledTables.add(domain);
+
+          if (mode === 'replace') {
+            db.prepare(`DELETE FROM "${domain}"`).run();
+          }
+          if (Array.isArray(payload[domain]) && payload[domain].length > 0) {
+            const count = upsertSqliteTableRecords(db, domain, payload[domain], mode, tableInfoCache);
+            restoredCounts[domain] = count;
+            totalUpserted += count;
+          }
+        }
+
+        // System settings
+        if (payload.settings && typeof payload.settings === 'object') {
+          if (mode === 'replace') {
+            db.prepare('DELETE FROM system_settings').run();
+          }
+          const settingVerb = mode === 'merge_keep_current' ? 'INSERT OR IGNORE' : 'INSERT OR REPLACE';
+          const settingStmt = db.prepare(`${settingVerb} INTO system_settings (key, value) VALUES (?, ?)`);
+          for (const [k, v] of Object.entries(payload.settings)) {
+            if (!k) continue;
+            const serializedVal = typeof v === 'string' ? v : JSON.stringify(v);
+            settingStmt.run(k, serializedVal);
+          }
+        }
+
+        // Restore delegated / institutional user accounts safely
+        const incomingUsers = Array.isArray(payload.authData?.users) ? payload.authData.users : [];
+        let onboardingSession = null;
+
+        if (options.isFreshOnboarding) {
+          // Fresh machine onboarding recovery (verified 0 existing auth_users before entering transaction)
+          let primaryAdminCreated = false;
+          if (options.adminCreds && options.adminCreds.username && options.adminCreds.password) {
+            const cleanAdminUser = String(options.adminCreds.username).trim();
+            const policy = validateDesktopPasswordPolicy(options.adminCreds.password);
+            if (!policy.valid) {
+              throw new Error(policy.error);
+            }
+            const salt = generateSalt();
+            const passHash = hashPassword(String(options.adminCreds.password).trim(), salt);
+            const adminId = 'usr_admin_001';
+            db.prepare(
+              'INSERT OR REPLACE INTO auth_users (id, username, passHash, salt, role, mustChangePassword, isActive) VALUES (?, ?, ?, ?, ?, 0, 1)'
+            ).run(adminId, cleanAdminUser, passHash, salt, 'super_admin');
+            const token = generateSessionToken();
+            const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
+            db.prepare('INSERT INTO auth_sessions (token, userId, expiresAt) VALUES (?, ?, ?)').run(
+              token,
+              adminId,
+              expiresAt
+            );
+            onboardingSession = {
+              token,
+              user: { id: adminId, username: cleanAdminUser, role: 'super_admin', mustChangePassword: false },
+            };
+            primaryAdminCreated = true;
+          }
+
+          for (const u of incomingUsers) {
+            if (!u || !u.username || !u.passHash || !u.salt) continue;
+            const cleanName = String(u.username).trim();
+            if (!cleanName) continue;
+            if (
+              primaryAdminCreated &&
+              onboardingSession &&
+              cleanName.toLowerCase() === onboardingSession.user.username.toLowerCase()
+            ) {
+              continue;
+            }
+            const uid = sanitizeSafeId(u.id) || `usr_${crypto.randomBytes(6).toString('hex')}`;
+            const role = u.role || 'teacher';
+            db.prepare(
+              'INSERT OR IGNORE INTO auth_users (id, username, passHash, salt, role, mustChangePassword, isActive) VALUES (?, ?, ?, ?, ?, ?, ?)'
+            ).run(uid, cleanName, String(u.passHash), String(u.salt), role, u.mustChangePassword ? 1 : 0, u.isActive === false || u.isActive === 0 ? 0 : 1);
+
+            if (!primaryAdminCreated && role === 'super_admin') {
+              const token = generateSessionToken();
+              const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
+              db.prepare('INSERT INTO auth_sessions (token, userId, expiresAt) VALUES (?, ?, ?)').run(
+                token,
+                uid,
+                expiresAt
+              );
+              onboardingSession = {
+                token,
+                user: { id: uid, username: cleanName, role: 'super_admin', mustChangePassword: false },
+              };
+              primaryAdminCreated = true;
+            }
+          }
+
+          if (!primaryAdminCreated) {
+            throw new Error(
+              'এই ব্যাকআপে অ্যাডমিন লগইন হ্যাশ সংরক্ষিত নেই। অনুগ্রহ করে নতুন অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড প্রদান করে রিস্টোর করুন।'
+            );
+          }
+        } else if (incomingUsers.length > 0) {
+          // Active authenticated session restore: never overwrite or lock out the currently active super_admin
+          for (const u of incomingUsers) {
+            if (!u || !u.username || !u.passHash || !u.salt) continue;
+            const cleanName = String(u.username).trim();
+            if (!cleanName) continue;
+            if (
+              activeUser &&
+              (u.id === activeUser.id || cleanName.toLowerCase() === String(activeUser.username).toLowerCase())
+            ) {
+              continue;
+            }
+            const uid = sanitizeSafeId(u.id) || `usr_${crypto.randomBytes(6).toString('hex')}`;
+            const userVerb =
+              mode === 'merge_keep_current' || !options.restoreAuthCredentials
+                ? 'INSERT OR IGNORE'
+                : 'INSERT OR REPLACE';
+            db.prepare(
+              `${userVerb} INTO auth_users (id, username, passHash, salt, role, mustChangePassword, isActive) VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).run(
+              uid,
+              cleanName,
+              String(u.passHash),
+              String(u.salt),
+              u.role || 'teacher',
+              u.mustChangePassword ? 1 : 0,
+              u.isActive === false || u.isActive === 0 ? 0 : 1
+            );
+          }
+        }
+
+        db.exec('COMMIT');
+
+        const mediaRestoredCount = restoreMediaFilesMap(
+          getPrimaryMediaDir(),
+          payload.mediaFiles,
+          mode
+        );
+        checkpointDatabase(db);
+
+        return {
+          success: true,
+          restoredCount: totalUpserted,
+          restoredCounts,
+          mediaRestoredCount,
+          onboardingSession,
+        };
+      } catch (txErr) {
+        try {
+          if (db && db.inTransaction) db.exec('ROLLBACK');
+        } catch {}
+        throw txErr;
+      }
+    }
+
+    ipcMain.handle('db:backup', (event, token) => {
+      try {
+        validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized' };
+        const user = validateSession(token);
+        if (!user || (user.role !== 'super_admin' && user.role !== 'admin')) {
+          return { success: false, error: 'Unauthorized' };
+        }
+
+        ensureDocumentsTable(db);
+        db.exec('BEGIN DEFERRED TRANSACTION');
+        const payload = {};
+        const sqliteDomains = [];
+
+        for (const domain of ALL_PAYLOAD_DOMAINS) {
+          payload[domain] = [];
+        }
+
+        for (const mapping of SQLITE_DOMAIN_TABLE_MAP) {
+          const { payloadKey, tableName } = mapping;
+          try {
+            const exists = db
+              .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?")
+              .get(tableName);
+            if (!exists) continue;
+            const rows = db.prepare(`SELECT * FROM "${tableName}"`).all();
+            payload[payloadKey] = rows.map(parseSqliteRowToEntity).filter(Boolean);
+            sqliteDomains.push(payloadKey);
+          } catch {
+            payload[payloadKey] = [];
+          }
+        }
+
+        // System settings
+        const settingsRows = db.prepare('SELECT key, value FROM system_settings').all();
+        payload.settings = {};
         for (const r of settingsRows) {
           try {
             payload.settings[r.key] = JSON.parse(r.value);
-          } catch (e) {
+          } catch {
             payload.settings[r.key] = r.value;
           }
         }
-        
-        // Auth data
-        const users = db.prepare('SELECT id, username, role, isActive FROM auth_users').all();
-        payload.authData = { users };
-        
-        // Audit events
-        payload.auditEvents = db.prepare('SELECT * FROM audit_logs').all();
-        
-        // Quarantine (safe fallback if table does not exist)
-        try {
-          payload.quarantineRecords = db.prepare('SELECT * FROM quarantineRecords').all().map(r => JSON.parse(r.rawJson));
-        } catch (e) {
-          payload.quarantineRecords = payload.quarantineRecords || [];
+
+        // Media files (recursive directory-safe walk; never calls readFileSync on subdirectories)
+        const primaryMediaFiles = collectMediaFilesRecursive(getPrimaryMediaDir());
+        if (app.isPackaged === false) {
+          const devMediaDir = path.join(process.cwd(), 'biddalok_media');
+          if (path.resolve(devMediaDir) !== path.resolve(getPrimaryMediaDir()) && fs.existsSync(devMediaDir)) {
+            const devFiles = collectMediaFilesRecursive(devMediaDir);
+            payload.mediaFiles = { ...devFiles, ...primaryMediaFiles };
+          } else {
+            payload.mediaFiles = primaryMediaFiles;
+          }
+        } else {
+          payload.mediaFiles = primaryMediaFiles;
         }
-        
+
+        // Auth data (salted PBKDF2 hashes preserved strictly inside AES-256-GCM encrypted archive)
+        const users = db
+          .prepare('SELECT id, username, role, isActive, mustChangePassword, passHash, salt FROM auth_users')
+          .all()
+          .map((u) => ({
+            id: u.id,
+            username: u.username,
+            role: u.role,
+            isActive: Boolean(u.isActive),
+            mustChangePassword: Boolean(u.mustChangePassword),
+            passHash: u.passHash,
+            salt: u.salt,
+          }));
+        const primaryAdmin = users.find((u) => u.role === 'super_admin');
+        payload.authData = {
+          isOnboarded: users.length > 0,
+          adminUser: primaryAdmin ? primaryAdmin.username : '',
+          adminPassHash: primaryAdmin ? primaryAdmin.passHash : '',
+          adminSalt: primaryAdmin ? primaryAdmin.salt : '',
+          users,
+        };
+
+        // Audit events
+        payload.auditEvents = db.prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 1000').all();
+
         db.exec('COMMIT');
-        return { success: true, payload };
+        return {
+          success: true,
+          engine: 'SQLITE_IPC_V2',
+          sqliteDomains,
+          payload,
+        };
       } catch (e) {
-        try { if (db && db.inTransaction) db.exec('ROLLBACK'); } catch (err) {}
+        try {
+          if (db && db.inTransaction) db.exec('ROLLBACK');
+        } catch {}
         return { success: false, error: e.message };
       }
     });
 
-    ipcMain.handle('db:restore', (event, token, payload, mode) => {
+    ipcMain.handle('db:restore', (event, token, payload, mode, options) => {
       try {
         validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized' };
+        const user = validateSession(token);
+        if (!user || user.role !== 'super_admin') {
+          return { success: false, error: 'Unauthorized' };
+        }
+        return executeSqliteRestoreInternal(payload, mode, user, {
+          isFreshOnboarding: false,
+          restoreAuthCredentials: Boolean(options && options.restoreAuthCredentials),
+        });
+      } catch (e) {
+        return { success: false, error: e.message };
+      }
+    });
+
+    ipcMain.handle('db:restore-onboarding', (event, payload, adminCreds) => {
+      try {
+        validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized' };
+
+        // Strict security gate: unauthenticated onboarding restore is ONLY permitted when 0 completed admins exist
+        const existingUsers = db.prepare('SELECT id, role, mustChangePassword FROM auth_users').all();
+        const hasCompletedAdmin = existingUsers.some(
+          (u) => u.role === 'super_admin' && !u.mustChangePassword
+        );
+        if (hasCompletedAdmin) {
+          return {
+            success: false,
+            error: 'Administrator onboarding is already completed. Log in as Super Admin to restore backups.',
+          };
+        }
+
+        return executeSqliteRestoreInternal(payload, 'replace', null, {
+          isFreshOnboarding: true,
+          adminCreds: adminCreds || null,
+        });
+      } catch (e) {
+        return { success: false, error: e.message };
+      }
+    });
+
+    ipcMain.handle('db:save-safety-snapshot', (event, token, snapshotId, serialized) => {
+      try {
+        validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized' };
         const user = validateSession(token);
         if (!user || user.role !== 'super_admin') return { success: false, error: 'Unauthorized' };
-        
-        db.exec('BEGIN EXCLUSIVE TRANSACTION');
-        
-        const allDomains = ["studentIdCardSettings","staffIdCardSettings","rooms","documents","students_v2","enrollments","guardians","student_guardians","admission_events","students","staff","academicClasses","academicSections","academicGroups","academicSessions","examResults","issuedTestimonials","financialTransactions","followupCampaigns","followupTeams","followupAssignments","followupVisits","studentAttendance","staffAttendance","invoices","journals","journalLines","employmentTerms","payrollDisbursements","payrollSlips","payrollRuns","payPolicies","curriculums","curriculumMappings","masterSubjects","examRoutines","classTeacherAssignments","subjectTeacherAssignments","payrollMonthlySheets","communicationDrafts","quarantineRecords","scholarships","managingCommitteesList","committeeMemberRoles","committeeSettings","examTerms","subjects","gradingRules","admitCardSettings","learnedLocations","savedProfessions","savedInstitutions","savedBoards","masterGenders","masterReligions","masterBloodGroups","masterNationalities","masterMaritalStatuses","masterDisabilities","masterProfessions","masterRelations","masterInstitutions","masterBoards","masterFacilities","masterPublicExams","masterCommitteeTypes","masterBankPayments","staffDesignations","staffSubjects","shifts"];
-        
-        if (payload && payload.mediaFiles) {
-          const userDataPath = app.getPath('userData');
-          const mediaDir = path.join(userDataPath, 'biddalok_media');
-          if (!fs.existsSync(mediaDir)) fs.mkdirSync(mediaDir, { recursive: true });
-          for (const [fName, base64Str] of Object.entries(payload.mediaFiles)) {
-            const safeName = path.basename(String(fName || ''));
-            if (!safeName || safeName.includes('..')) continue;
-            const targetPath = path.join(mediaDir, safeName);
-            if (!isPathContained(targetPath, mediaDir)) {
-              throw new Error(`Security Exception: Blocked unsafe media path in backup archive (${safeName}).`);
-            }
-            fs.writeFileSync(targetPath, Buffer.from(String(base64Str), 'base64'));
-          }
+
+        const safeId = sanitizeSafeId(snapshotId);
+        if (!safeId || typeof serialized !== 'string') {
+          return { success: false, error: 'Invalid safety snapshot parameters.' };
         }
-        for (const domain of allDomains) {
-          if (!payload[domain]) continue;
-          const tableExists = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(domain);
-          if (!tableExists) continue;
-          
-          if (mode === 'replace') {
-            db.prepare(`DELETE FROM ${domain}`).run();
-          }
-          
-          if (domain === 'documents') {
-            ensureDocumentsTable(db);
-            const insertDocStmt = db.prepare(
-              'INSERT OR REPLACE INTO documents (id, ownerType, ownerId, mimeType, byteSize, sha256, storageKey, source, createdAt, version, status, rawJson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-            );
-            for (const item of payload[domain]) {
-              if (item && item.id) {
-                insertDocStmt.run(
-                  item.id,
-                  item.ownerType || '',
-                  item.ownerId || '',
-                  item.mimeType || 'application/octet-stream',
-                  Number(item.byteSize) || 0,
-                  item.sha256 || '',
-                  item.storageKey || '',
-                  item.source || 'restore',
-                  item.createdAt || new Date().toISOString(),
-                  Number(item.version) || 1,
-                  item.status || 'active',
-                  JSON.stringify(item)
-                );
-              }
-            }
-            continue;
-          }
-          const insertStmt = db.prepare(`INSERT OR REPLACE INTO ${domain} (id, rawJson) VALUES (?, ?)`);
-          for (const item of payload[domain]) {
-            if (item && item.id) {
-              insertStmt.run(item.id, JSON.stringify(item));
-            }
-          }
+        const dir = getSafetySnapshotsDir();
+        const filePath = path.join(dir, `${safeId}.json`);
+        if (!isPathContained(filePath, dir)) {
+          return { success: false, error: 'Security Exception: Invalid snapshot path.' };
         }
-        if (payload && payload.settings && typeof payload.settings === 'object') {
-          if (mode === 'replace') {
-            db.prepare('DELETE FROM system_settings').run();
-          }
-          const settingStmt = db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)');
-          for (const [k, v] of Object.entries(payload.settings)) {
-            settingStmt.run(k, JSON.stringify(v));
-          }
+        fs.writeFileSync(filePath, serialized, 'utf8');
+        return { success: true, path: filePath };
+      } catch (e) {
+        return { success: false, error: e.message };
+      }
+    });
+
+    ipcMain.handle('db:read-safety-snapshot', (event, token, snapshotId) => {
+      try {
+        validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized' };
+        const user = validateSession(token);
+        if (!user || user.role !== 'super_admin') return { success: false, error: 'Unauthorized' };
+
+        const safeId = sanitizeSafeId(snapshotId);
+        if (!safeId) return { success: false, error: 'Invalid snapshot identifier.' };
+        const dir = getSafetySnapshotsDir();
+        const filePath = path.join(dir, `${safeId}.json`);
+        if (!isPathContained(filePath, dir) || !fs.existsSync(filePath)) {
+          return { success: false, error: 'Safety snapshot file not found.' };
         }
-        
-        db.exec('COMMIT');
+        const content = fs.readFileSync(filePath, 'utf8');
+        return { success: true, content };
+      } catch (e) {
+        return { success: false, error: e.message };
+      }
+    });
+
+    ipcMain.handle('db:delete-safety-snapshot', (event, token, snapshotId) => {
+      try {
+        validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized' };
+        const user = validateSession(token);
+        if (!user || user.role !== 'super_admin') return { success: false, error: 'Unauthorized' };
+
+        const safeId = sanitizeSafeId(snapshotId);
+        if (!safeId) return { success: false, error: 'Invalid snapshot identifier.' };
+        const dir = getSafetySnapshotsDir();
+        const filePath = path.join(dir, `${safeId}.json`);
+        if (isPathContained(filePath, dir) && fs.existsSync(filePath)) {
+          fs.unlinkSync(filePath);
+        }
         return { success: true };
       } catch (e) {
-        try { if (db && db.inTransaction) db.exec('ROLLBACK'); } catch (err) {}
         return { success: false, error: e.message };
       }
     });
@@ -1046,28 +1641,43 @@ function initDatabase(mainWindow) {
     ipcMain.handle('db:reset', (event, token) => {
       try {
         validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized' };
         const user = validateSession(token);
         if (!user || user.role !== 'super_admin') return { success: false, error: 'Unauthorized' };
-        
+
         db.exec('BEGIN EXCLUSIVE TRANSACTION');
-        const allDomains = ["studentIdCardSettings","staffIdCardSettings","rooms","documents","students_v2","enrollments","guardians","student_guardians","admission_events","students","staff","academicClasses","academicSections","academicGroups","academicSessions","examResults","issuedTestimonials","financialTransactions","followupCampaigns","followupTeams","followupAssignments","followupVisits","studentAttendance","staffAttendance","invoices","journals","journalLines","employmentTerms","payrollDisbursements","payrollSlips","payrollRuns","payPolicies","curriculums","curriculumMappings","masterSubjects","examRoutines","classTeacherAssignments","subjectTeacherAssignments","payrollMonthlySheets","communicationDrafts","quarantineRecords","scholarships","managingCommitteesList","committeeMemberRoles","committeeSettings","examTerms","subjects","gradingRules","admitCardSettings","learnedLocations","savedProfessions","savedInstitutions","savedBoards","masterGenders","masterReligions","masterBloodGroups","masterNationalities","masterMaritalStatuses","masterDisabilities","masterProfessions","masterRelations","masterInstitutions","masterBoards","masterFacilities","masterPublicExams","masterCommitteeTypes","masterBankPayments","staffDesignations","staffSubjects","shifts"];
-        
-        const userDataPath = app.getPath('userData');
-        const mediaDir = path.join(userDataPath, 'biddalok_media');
-        if (fs.existsSync(mediaDir)) {
-          try { fs.rmSync(mediaDir, { recursive: true, force: true }); } catch (e) {}
-        }
-        for (const domain of allDomains) {
-          const tableExists = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(domain);
+        db.pragma('defer_foreign_keys = ON');
+
+        const tablesToClear = new Set([
+          ...SQLITE_DOMAIN_TABLE_MAP.map((m) => m.tableName),
+          ...ALL_PAYLOAD_DOMAINS,
+          'sync_outbox',
+          'sync_metadata',
+        ]);
+
+        for (const tbl of tablesToClear) {
+          const tableExists = db
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?")
+            .get(tbl);
           if (tableExists) {
-            db.prepare(`DELETE FROM ${domain}`).run();
+            db.prepare(`DELETE FROM "${tbl}"`).run();
           }
         }
         db.prepare('DELETE FROM system_settings').run();
         db.exec('COMMIT');
+
+        const mediaDir = getPrimaryMediaDir();
+        if (fs.existsSync(mediaDir)) {
+          try {
+            fs.rmSync(mediaDir, { recursive: true, force: true });
+          } catch {}
+        }
+        checkpointDatabase(db);
         return { success: true };
       } catch (e) {
-        try { if (db && db.inTransaction) db.exec('ROLLBACK'); } catch (err) {}
+        try {
+          if (db && db.inTransaction) db.exec('ROLLBACK');
+        } catch {}
         return { success: false, error: e.message };
       }
     });
@@ -1387,8 +1997,8 @@ function initDatabase(mainWindow) {
         const stmt = db.prepare(`SELECT * FROM ${domain}`);
         const rows = stmt.all();
         let data = rows;
-        if (domain === 'students' || domain === 'staff') {
-          data = rows.map(r => r.rawJson ? JSON.parse(r.rawJson) : r);
+        if (domain !== 'system_settings') {
+          data = rows.map(parseSqliteRowToEntity).filter(Boolean);
         }
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
           .run('SUCCESS', action, domain, userId, 'PENDING');
@@ -1437,60 +2047,8 @@ function initDatabase(mainWindow) {
         if (domain === 'system_settings') {
           const valStr = typeof payload.value === 'string' ? payload.value : JSON.stringify(payload.value);
           db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(payload.key, valStr);
-        } else if (domain === 'students') {
-          const rawJsonStr = JSON.stringify(payload);
-          const studentStmt = db.prepare(`
-            INSERT OR REPLACE INTO students (
-              id, studentId, name, nameBn, classId, className, sectionId, sectionName,
-              groupId, groupName, roll, session, gender, mobile, religion, bloodGroup,
-              studentStatus, rawJson
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `);
-          studentStmt.run(
-            payload.id,
-            payload.studentId || '',
-            payload.name || payload.nameBn || 'Student',
-            payload.nameBn || '',
-            payload.classId || '',
-            payload.class || payload.className || '',
-            payload.sectionId || '',
-            payload.section || payload.sectionName || '',
-            payload.groupId || '',
-            payload.group || payload.groupName || '',
-            String(payload.roll || ''),
-            payload.session || '',
-            payload.gender || '',
-            payload.mobile || payload.fatherMobile || '',
-            payload.religion || '',
-            payload.bloodGroup || '',
-            payload.studentStatus || payload.status || 'active',
-            rawJsonStr
-          );
-        } else if (domain === 'staff') {
-          const rawJsonStr = JSON.stringify(payload);
-          const staffStmt = db.prepare(`
-            INSERT OR REPLACE INTO staff (
-              id, name, nameBn, designationId, mobile, staffType, rawJson
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-          `);
-          staffStmt.run(
-            payload.id,
-            payload.name || payload.nameBn || 'Staff',
-            payload.nameBn || '',
-            payload.designationId || '',
-            payload.mobile || '',
-            payload.staffType || '',
-            rawJsonStr
-          );
         } else {
-          const keys = Object.keys(payload);
-          const values = Object.values(payload);
-          const placeholders = keys.map(() => '?').join(', ');
-          try {
-            db.prepare(`INSERT OR REPLACE INTO ${domain} (${keys.join(', ')}) VALUES (${placeholders})`).run(...values);
-          } catch(e) {
-            db.prepare(`INSERT OR REPLACE INTO ${domain} (id, rawJson) VALUES (?, ?)`).run(payload.id, JSON.stringify(payload));
-          }
+          upsertSqliteTableRecords(db, domain, [payload], 'merge_overwrite', new Map());
         }
         
         // Outbox logging
@@ -1525,56 +2083,21 @@ function initDatabase(mainWindow) {
         const items = Array.isArray(payload) ? payload : (payload.items || []);
         if (items.length === 0) return { success: true, count: 0 };
 
-        if (domain === 'students') {
-          const insertStmt = db.prepare(`
-            INSERT OR REPLACE INTO students (
-              id, studentId, name, nameBn, classId, className, sectionId, sectionName,
-              groupId, groupName, roll, session, gender, mobile, religion, bloodGroup,
-              studentStatus, rawJson
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `);
-          const insertMany = db.transaction((studentList) => {
-            for (const s of studentList) {
-              insertStmt.run(
-                s.id,
-                s.studentId || '',
-                s.name || s.nameBn || 'Student',
-                s.nameBn || '',
-                s.classId || '',
-                s.class || s.className || '',
-                s.sectionId || '',
-                s.section || s.sectionName || '',
-                s.groupId || '',
-                s.group || s.groupName || '',
-                String(s.roll || ''),
-                s.session || '',
-                s.gender || '',
-                s.mobile || s.fatherMobile || '',
-                s.religion || '',
-                s.bloodGroup || '',
-                s.studentStatus || s.status || 'active',
-                JSON.stringify(s)
-              );
-            }
+        if (domain === 'students' || domain === 'staff') {
+          const tableInfoCache = new Map();
+          const insertMany = db.transaction((list) => {
+            upsertSqliteTableRecords(db, domain, list, 'merge_overwrite', tableInfoCache);
           });
           insertMany(items);
-        } else if (domain === 'staff') {
-          const insertStmt = db.prepare(`
-            INSERT OR REPLACE INTO staff (
-              id, name, nameBn, designationId, mobile, staffType, rawJson
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-          `);
-          const insertMany = db.transaction((staffList) => {
-            for (const st of staffList) {
-              insertStmt.run(
-                st.id,
-                st.name || st.nameBn || 'Staff',
-                st.nameBn || '',
-                st.designationId || '',
-                st.mobile || '',
-                st.staffType || '',
-                JSON.stringify(st)
-              );
+        } else if (domain === 'system_settings') {
+          const stmt = db.prepare(
+            'INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+          );
+          const insertMany = db.transaction((entries) => {
+            for (const entry of entries) {
+              if (!entry || !entry.key) continue;
+              const valStr = typeof entry.value === 'string' ? entry.value : JSON.stringify(entry.value);
+              stmt.run(entry.key, valStr);
             }
           });
           insertMany(items);
@@ -1618,9 +2141,96 @@ function initDatabase(mainWindow) {
     }
   });
 
-  // Keep existing location API
-  ipcMain.handle('db:get-location-info', async () => { /* unchanged */ return { success: false }; });
-  ipcMain.handle('db:open-folder', async () => { /* unchanged */ return { success: false }; });
+  ipcMain.handle('db:get-location-info', async (event) => {
+    try {
+      validateSender(event);
+      const activePath = getActiveDbPath();
+      const defaultPath = getDefaultDbPath();
+      const exists = fs.existsSync(activePath);
+      const sizeBytes = exists ? fs.statSync(activePath).size : 0;
+      return {
+        success: true,
+        path: activePath,
+        directory: path.dirname(activePath),
+        isCustom: path.resolve(activePath) !== path.resolve(defaultPath),
+        exists,
+        sizeBytes,
+      };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('db:open-folder', async (event, token) => {
+    try {
+      validateSender(event);
+      const user = validateSession(token);
+      if (!user || user.role !== 'super_admin') {
+        return { success: false, error: 'Unauthorized: Super Admin session required.' };
+      }
+      const activePath = getActiveDbPath();
+      if (fs.existsSync(activePath) && shell && typeof shell.showItemInFolder === 'function') {
+        shell.showItemInFolder(activePath);
+      } else if (shell && typeof shell.openPath === 'function') {
+        await shell.openPath(path.dirname(activePath));
+      }
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('db:select-location', async (event, token) => {
+    try {
+      validateSender(event);
+      const user = validateSession(token);
+      if (!user || user.role !== 'super_admin') {
+        return { success: false, error: 'Unauthorized: Super Admin session required.' };
+      }
+      if (!dialog || typeof dialog.showOpenDialog !== 'function') {
+        return { success: false, error: 'Native folder dialog unavailable.' };
+      }
+      const result = await dialog.showOpenDialog(mainWindow || undefined, {
+        title: 'বিদ্যালোক ডাটাবেজ সংরক্ষণের ফোল্ডার নির্বাচন করুন',
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
+        return { success: false, canceled: true };
+      }
+      const chosenDir = result.filePaths[0];
+      const nextDbPath = path.join(chosenDir, 'biddalok_offline.sqlite');
+      const prevDbPath = getActiveDbPath();
+
+      if (path.resolve(nextDbPath) === path.resolve(prevDbPath)) {
+        return { success: true, path: nextDbPath, directory: chosenDir };
+      }
+
+      if (db) {
+        checkpointDatabase(db);
+        db.close();
+        db = null;
+      }
+
+      if (fs.existsSync(prevDbPath)) {
+        fs.copyFileSync(prevDbPath, nextDbPath);
+      }
+
+      fs.writeFileSync(configPath, JSON.stringify({ dbPath: nextDbPath }, null, 2), 'utf8');
+
+      if (Database) {
+        db = new Database(nextDbPath);
+        db.pragma('journal_mode = WAL');
+        db.pragma('synchronous = FULL');
+        db.pragma('busy_timeout = 5000');
+        runMigrations(db);
+        checkpointDatabase(db);
+      }
+
+      return { success: true, path: nextDbPath, directory: chosenDir };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
 }
 
 function checkpointDatabase(dbInstance) {

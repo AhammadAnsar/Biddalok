@@ -1337,6 +1337,10 @@ export async function clearAllDexieTables(): Promise<void> {
       db.ccaJerseyAssignments.clear(),
       db.hspStipendApplications.clear(),
       db.hspStipendEvidences.clear(),
+      db.tcApplications.clear(),
+      db.transferCertificates.clear(),
+      db.transferDeliveries.clear(),
+      db.documentSequences.clear(),
     ]);
     console.log('[DexieSync] All Dexie tables cleared with 100% domain coverage.');
   } catch (error) {

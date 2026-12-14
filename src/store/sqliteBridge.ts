@@ -25,22 +25,38 @@ export const getDatabaseLocationInfo = async (): Promise<DbLocationInfo> => {
   if (isDesktopApp() && (window as any).desktopApi?.db?.getLocationInfo) {
     try {
       const info = await (window as any).desktopApi.db.getLocationInfo();
-      return {
-        ...info,
-        engine: 'DESKTOP_FS',
-      };
+      if (info && info.success !== false) {
+        return {
+          path: info.path || '',
+          directory: info.directory || '',
+          isCustom: Boolean(info.isCustom),
+          exists: Boolean(info.exists),
+          sizeBytes: Number(info.sizeBytes) || 0,
+          engine: 'DESKTOP_FS',
+        };
+      }
     } catch (e) {
       console.warn('Failed to get desktop DB location info:', e);
     }
   }
 
-  // Fallback for Web/Browser Preview
+  let estimatedBytes = 0;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.estimate) {
+      const est = await navigator.storage.estimate();
+      estimatedBytes = Number(est?.usage) || 0;
+    }
+  } catch {
+    // non-fatal
+  }
+
+  // Fallback for Web/Browser Mode
   return {
-    path: 'IndexedDB (Browser Storage Sandbox)',
-    directory: 'Browser Managed Storage',
+    path: 'indexeddb://biddalok/BiddalokDB',
+    directory: 'Browser Managed Persistent Storage',
     isCustom: false,
     exists: true,
-    sizeBytes: 0,
+    sizeBytes: estimatedBytes,
     engine: 'INDEXED_DB',
   };
 };
@@ -48,7 +64,8 @@ export const getDatabaseLocationInfo = async (): Promise<DbLocationInfo> => {
 export const selectCustomDatabaseLocation = async (): Promise<{ success: boolean; path?: string; directory?: string; error?: string; canceled?: boolean }> => {
   if (isDesktopApp() && (window as any).desktopApi?.db?.selectLocation) {
     try {
-      return await (window as any).desktopApi.db.selectLocation();
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('sessionToken') || '' : '';
+      return await (window as any).desktopApi.db.selectLocation(token);
     } catch (e: any) {
       return { success: false, error: e?.message || 'Error selecting location' };
     }
@@ -63,7 +80,8 @@ export const selectCustomDatabaseLocation = async (): Promise<{ success: boolean
 export const openDatabaseFolder = async (): Promise<{ success: boolean; error?: string }> => {
   if (isDesktopApp() && (window as any).desktopApi?.db?.openFolder) {
     try {
-      return await (window as any).desktopApi.db.openFolder();
+      const token = typeof localStorage !== 'undefined' ? localStorage.getItem('sessionToken') || '' : '';
+      return await (window as any).desktopApi.db.openFolder(token);
     } catch (e: any) {
       return { success: false, error: e?.message };
     }
