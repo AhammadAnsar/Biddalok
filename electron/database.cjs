@@ -128,6 +128,14 @@ const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'ccaDailyAssemblyLogs', tableName: 'ccaDailyAssemblyLogs' },
   { payloadKey: 'quarantineRecords', tableName: 'quarantineRecords' },
   { payloadKey: 'students_v2', tableName: 'students_v2' },
+  { payloadKey: 'promotionBatches', tableName: 'promotionBatches' },
+  { payloadKey: 'internalTransfers', tableName: 'internalTransfers' },
+  { payloadKey: 'disciplineRecords', tableName: 'disciplineRecords' },
+  { payloadKey: 'alumniRecords', tableName: 'alumniRecords' },
+  { payloadKey: 'hostelBuildings', tableName: 'hostelBuildings' },
+  { payloadKey: 'hostelRooms', tableName: 'hostelRooms' },
+  { payloadKey: 'hostelAllocations', tableName: 'hostelAllocations' },
+  { payloadKey: 'examOperationRecords', tableName: 'examOperationRecords' },
 ];
 
 const ALL_PAYLOAD_DOMAINS = [
@@ -142,18 +150,20 @@ const ALL_PAYLOAD_DOMAINS = [
   'payrollSlips', 'payrollRuns', 'payPolicies', 'curriculums', 'curriculumMappings',
   'masterSubjects', 'examRoutines', 'classTeacherAssignments', 'subjectTeacherAssignments',
   'payrollMonthlySheets', 'communicationDrafts', 'quarantineRecords', 'scholarships',
-  'hspStipendApplications', 'hspStipendEvidences', 'managingCommitteesList', 'subCommittees',
-  'committeeMemberRoles', 'committeeSettings', 'examTerms', 'subjects', 'gradingRules',
+  'hspStipends', 'otherScholarships', 'hspStipendApplications', 'hspStipendEvidences',
+  'managingCommitteesList', 'subCommittees', 'committeeMemberRoles', 'committeeSettings',
+  'examTerms', 'subjects', 'gradingRules', 'examineeSelections', 'examDailyAttendances',
   'admitCardSettings', 'learnedLocations', 'savedProfessions', 'savedInstitutions', 'savedBoards',
   'masterGenders', 'masterReligions', 'masterBloodGroups', 'masterNationalities',
   'masterMaritalStatuses', 'masterDisabilities', 'masterProfessions', 'masterRelations',
   'masterInstitutions', 'masterBoards', 'masterFacilities', 'masterPublicExams',
   'masterCommitteeTypes', 'masterBankPayments', 'masterParas', 'masterHouseNames',
-  'staffDesignations', 'staffSubjects', 'shifts', 'ccaItemsMaster', 'ccaClubs',
+  'masterBanks', 'staffDesignations', 'staffSubjects', 'shifts', 'ccaItemsMaster', 'ccaClubs',
   'ccaClubMembers', 'ccaEventsCalendar', 'ccaCompetitionGroups', 'ccaEventItems',
   'ccaTeamEntries', 'ccaEventParticipants', 'ccaJudgeScores', 'ccaDailyAssemblyLogs',
   'ccaJerseyAssignments', 'tcApplications', 'transferCertificates', 'transferDeliveries',
-  'documentSequences'
+  'documentSequences', 'promotionBatches', 'internalTransfers', 'disciplineRecords',
+  'alumniRecords', 'hostelBuildings', 'hostelRooms', 'hostelAllocations', 'examOperationRecords'
 ];
 
 function collectMediaFilesRecursive(rootMediaDir) {
@@ -867,6 +877,118 @@ function runMigrations(dbInstance) {
     dbInstance.exec(`
       BEGIN TRANSACTION;
       INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (7, datetime('now'));
+      COMMIT;
+    `);
+  }
+
+  if (currentVersion < 8) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+
+      CREATE TABLE IF NOT EXISTS promotionBatches (
+        id TEXT PRIMARY KEY,
+        batchNo TEXT,
+        fromSession TEXT,
+        toSession TEXT,
+        fromClassId TEXT,
+        toClassId TEXT,
+        examTermId TEXT,
+        createdAt TEXT NOT NULL,
+        rawJson TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS internalTransfers (
+        id TEXT PRIMARY KEY,
+        orderNo TEXT,
+        studentId TEXT NOT NULL,
+        transferType TEXT NOT NULL,
+        effectiveDate TEXT NOT NULL,
+        fromClassId TEXT,
+        toClassId TEXT,
+        createdAt TEXT NOT NULL,
+        rawJson TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS disciplineRecords (
+        id TEXT PRIMARY KEY,
+        caseNo TEXT UNIQUE NOT NULL,
+        studentId TEXT NOT NULL,
+        classId TEXT,
+        sessionId TEXT,
+        category TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        incidentDate TEXT NOT NULL,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS alumniRecords (
+        id TEXT PRIMARY KEY,
+        studentId TEXT,
+        name TEXT NOT NULL,
+        graduationYear TEXT NOT NULL,
+        passingExam TEXT NOT NULL,
+        gender TEXT,
+        isNotable INTEGER DEFAULT 0,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS hostelBuildings (
+        id TEXT PRIMARY KEY,
+        code TEXT,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        wardenStaffId TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS hostelRooms (
+        id TEXT PRIMARY KEY,
+        buildingId TEXT NOT NULL,
+        roomNumber TEXT NOT NULL,
+        capacity INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'available',
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT,
+        UNIQUE(buildingId, roomNumber),
+        FOREIGN KEY(buildingId) REFERENCES hostelBuildings(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS hostelAllocations (
+        id TEXT PRIMARY KEY,
+        allocationNo TEXT,
+        buildingId TEXT NOT NULL,
+        roomId TEXT NOT NULL,
+        studentId TEXT NOT NULL,
+        sessionId TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT,
+        FOREIGN KEY(buildingId) REFERENCES hostelBuildings(id) ON DELETE RESTRICT,
+        FOREIGN KEY(roomId) REFERENCES hostelRooms(id) ON DELETE RESTRICT
+      );
+
+      CREATE TABLE IF NOT EXISTS examOperationRecords (
+        id TEXT PRIMARY KEY,
+        examId TEXT NOT NULL,
+        recordType TEXT NOT NULL,
+        roomId TEXT,
+        staffId TEXT,
+        date TEXT,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT
+      );
+
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (8, datetime('now'));
       COMMIT;
     `);
   }

@@ -29,9 +29,7 @@ import {
  isSessionMatch, 
  findClass, 
  findGroup, 
- findSection, 
- findSession, 
- linkStudentIds 
+ findSection
 } from '../utils/academicRelations';
 
 interface StudentTransferModalProps {
@@ -53,7 +51,6 @@ export const StudentTransferModal: React.FC<StudentTransferModalProps> = ({
  const academicClasses = useAppStore(state => state.academicClasses);
  const academicGroups = useAppStore(state => state.academicGroups);
  const academicSections = useAppStore(state => state.academicSections);
- const bulkUpdateStudents = useAppStore(state => state.bulkUpdateStudents);
 
  const isBn = language === 'bn';
 
@@ -220,7 +217,7 @@ export const StudentTransferModal: React.FC<StudentTransferModalProps> = ({
  };
 
  // Execution: Batch Transfer
- const handleExecuteBatchTransfer = () => {
+ const handleExecuteBatchTransfer = async () => {
  if (selectedIds.size === 0) return;
  if (!targetClass) {
  toast.error(isBn ? BN_DICT['please_select_target_class'] : EN_DICT['please_select_target_class']);
@@ -229,7 +226,6 @@ export const StudentTransferModal: React.FC<StudentTransferModalProps> = ({
 
  setIsProcessing(true);
 
- const studentsToUpdate: Student[] = [];
  const selectedArray = studentList.filter(s => selectedIds.has(s.id));
 
  // Sort by roll ascending if auto renumbering
@@ -242,54 +238,48 @@ export const StudentTransferModal: React.FC<StudentTransferModalProps> = ({
  const matchedClass = findClass(targetClass, classesList);
  const matchedGroup = findGroup(targetGroup, groupsList);
  const matchedSection = findSection(targetSection, sectionsList);
- const matchedSession = findSession(targetSession, academicSessions || []);
 
- selectedArray.forEach((student, index) => {
+ try {
+ const { executeInternalTransfer } = await import('../services/institutionalOperationsService');
+ await executeInternalTransfer({
+ reason: isBn ? 'শিক্ষার্থী তালিকা থেকে ব্যাচ স্থানান্তর' : 'Batch migration from Student Directory',
+ items: selectedArray.map((student, index) => {
  let newRoll = student.roll;
  if (rollOption === 'auto_1') {
  newRoll = (index + 1).toString();
  } else if (rollOption === 'custom_start') {
  newRoll = (currentRollSeq + index).toString();
  }
-
- const raw = {
- ...student,
- year: targetYear || student.year || student.admissionYear,
- admissionYear: targetYear || student.admissionYear || student.year,
- session: targetSession || student.session,
- sessionId: matchedSession?.id || student.sessionId,
- class: targetClass,
- classId: matchedClass?.id || student.classId,
- group: targetGroup || student.group,
- groupId: matchedGroup?.id || student.groupId,
- section: targetSection || student.section,
- sectionId: matchedSection?.id || student.sectionId,
- roll: newRoll
+ return {
+ studentId: student.id,
+ toYear: targetYear || student.year || student.admissionYear,
+ toSession: targetSession || student.session,
+ toClassId: matchedClass?.id || targetClass,
+ toSectionId: matchedSection?.id || targetSection || undefined,
+ toGroupId: matchedGroup?.id || targetGroup || undefined,
+ toRoll: newRoll
  };
-
- studentsToUpdate.push(linkStudentIds(raw, {
- classes: classesList,
- groups: groupsList,
- sections: sectionsList,
- sessions: academicSessions || []
- }));
+ })
  });
 
- bulkUpdateStudents(studentsToUpdate);
  setIsProcessing(false);
  const msg = isBn 
- ? `${studentsToUpdate.length} জন শিক্ষার্থীর সাল, সেশন, শ্রেণি, বিভাগ ও শাখা সফলভাবে স্থানান্তরিত ও মাইগ্রেট হয়েছে!`
- : `Successfully transferred ${studentsToUpdate.length} students!`;
+ ? `${selectedArray.length} জন শিক্ষার্থীর সাল, সেশন, শ্রেণি, বিভাগ ও শাখা সফলভাবে স্থানান্তরিত ও মাইগ্রেট হয়েছে!`
+ : `Successfully transferred ${selectedArray.length} students!`;
  setSuccessMessage(msg);
  toast.success(msg);
 
  setTimeout(() => {
  onClose();
  }, 1400);
+ } catch (err) {
+ setIsProcessing(false);
+ toast.error((err as Error).message || 'Transfer failed');
+ }
  };
 
  // Execution: Single Student Transfer
- const handleExecuteSingleTransfer = () => {
+ const handleExecuteSingleTransfer = async () => {
  if (!singleStudent || !targetClass) return;
 
  setIsProcessing(true);
@@ -297,29 +287,24 @@ export const StudentTransferModal: React.FC<StudentTransferModalProps> = ({
  const matchedClass = findClass(targetClass, classesList);
  const matchedGroup = findGroup(targetGroup, groupsList);
  const matchedSection = findSection(targetSection, sectionsList);
- const matchedSession = findSession(targetSession, academicSessions || []);
 
- const updated: Student = linkStudentIds({
- ...singleStudent,
- year: targetYear || singleYear || singleStudent.year || singleStudent.admissionYear,
- admissionYear: targetYear || singleYear || singleStudent.admissionYear || singleStudent.year,
- session: targetSession || singleStudent.session,
- sessionId: matchedSession?.id || singleStudent.sessionId,
- class: targetClass,
- classId: matchedClass?.id || singleStudent.classId,
- group: targetGroup || singleStudent.group,
- groupId: matchedGroup?.id || singleStudent.groupId,
- section: targetSection || singleStudent.section,
- sectionId: matchedSection?.id || singleStudent.sectionId,
- roll: singleRoll || singleStudent.roll
- }, {
- classes: classesList,
- groups: groupsList,
- sections: sectionsList,
- sessions: academicSessions || []
+ try {
+ const { executeInternalTransfer } = await import('../services/institutionalOperationsService');
+ await executeInternalTransfer({
+ reason: isBn ? 'শিক্ষার্থী প্রোফাইল থেকে অভ্যন্তরীণ স্থানান্তর' : 'Individual transfer from Student Directory',
+ items: [
+ {
+ studentId: singleStudent.id,
+ toYear: targetYear || singleYear || singleStudent.year || singleStudent.admissionYear,
+ toSession: targetSession || singleStudent.session,
+ toClassId: matchedClass?.id || targetClass,
+ toSectionId: matchedSection?.id || targetSection || undefined,
+ toGroupId: matchedGroup?.id || targetGroup || undefined,
+ toRoll: singleRoll || singleStudent.roll
+ }
+ ]
  });
 
- bulkUpdateStudents([updated]);
  setIsProcessing(false);
  const singleMsg = isBn 
  ? `শিক্ষার্থী ${singleStudent.name}-এর স্থানান্তর সফলভাবে সম্পন্ন হয়েছে!`
@@ -330,6 +315,10 @@ export const StudentTransferModal: React.FC<StudentTransferModalProps> = ({
  setTimeout(() => {
  onClose();
  }, 1200);
+ } catch (err) {
+ setIsProcessing(false);
+ toast.error((err as Error).message || 'Transfer failed');
+ }
  };
 
  if (!isOpen) return null;

@@ -26,7 +26,6 @@ import {
   ArrowDownRight,
   Wallet,
   Building,
-  Sparkles,
   RefreshCw,
   X
 } from 'lucide-react';
@@ -63,7 +62,6 @@ export const FinancialTransactionsLedger: React.FC = () => {
     addFinancialTransaction,
     updateFinancialTransaction,
     deleteFinancialTransaction,
-    bulkAddFinancialTransactions,
     institution,
     whiteLabel
   } = useAppStore();
@@ -247,57 +245,6 @@ export const FinancialTransactionsLedger: React.FC = () => {
     }
   };
 
-  // Generate 1000 sample transactions for virtualization performance stress test
-  const handleGenerateThousandRecords = () => {
-    const categories: { cat: TransactionCategory; type: TransactionType; label: string; amt: number }[] = [
-      { cat: 'tuition_fee', type: 'income', label: 'শিক্ষার্থী মাসিক বেতন আদায়', amt: 1200 },
-      { cat: 'admission_fee', type: 'income', label: 'ভর্তি ও সেশন ফি সংগ্রহ', amt: 3500 },
-      { cat: 'exam_fee', type: 'income', label: 'টার্ম পরীক্ষা ফি আদায়', amt: 600 },
-      { cat: 'donation_grant', type: 'income', label: 'স্থানীয় শুভাকাঙ্ক্ষী অনুদান', amt: 5000 },
-      { cat: 'stationery_printing', type: 'expense', label: 'পরীক্ষার প্রশ্ন ও খাতা ক্রয়', amt: 2400 },
-      { cat: 'utility_bills', type: 'expense', label: 'বিদ্যুৎ ও ইন্টারনেট বিল পরিশোধ', amt: 1800 },
-      { cat: 'building_maintenance', type: 'expense', label: 'শ্রেণিকক্ষ চুনকাম ও ফার্নিচার মেরামত', amt: 4500 },
-      { cat: 'salary_payroll', type: 'expense', label: 'স্টাফ দৈনিক সম্মানী ভাতা', amt: 3000 },
-      { cat: 'lab_sports', type: 'expense', label: 'খেলাধুলা ও শরীরচর্চা সামগ্রী', amt: 1500 }
-    ];
-
-    const methods: ('cash' | 'bank' | 'bkash' | 'nagad')[] = ['cash', 'bank', 'bkash', 'nagad'];
-    const bulkList: FinancialTransaction[] = [];
-    const baseCount = financialTransactions?.length || 0;
-
-    for (let i = 1; i <= 1000; i++) {
-      const pick = categories[Math.floor(Math.random() * categories.length)];
-      const method = methods[Math.floor(Math.random() * methods.length)];
-      const dateOffset = Math.floor(Math.random() * 90);
-      const d = new Date();
-      d.setDate(d.getDate() - dateOffset);
-      const dateStr = d.toISOString().split('T')[0];
-
-      const vNum = baseCount + i;
-      const voucherNo = `VR-BULK-${String(vNum).padStart(5, '0')}`;
-
-      bulkList.push({
-        id: `tx_bulk_${Date.now()}_${i}_${Math.random().toString(36).substring(2, 6)}`,
-        voucherNo,
-        date: dateStr,
-        type: pick.type,
-        category: pick.cat,
-        categoryBn: CATEGORY_LABELS[pick.cat] || pick.cat,
-        title: `${pick.label} - ব্যাচ #${i}`,
-        titleBn: `${pick.label} - ব্যাচ #${i}`,
-        amount: pick.amt + Math.floor(Math.random() * 800),
-        paymentMethod: method,
-        reference: `TrxID-${Math.random().toString(36).substring(2, 9).toUpperCase()}`,
-        status: 'completed',
-        note: `ভার্চুয়ালাইজেশন পারফরম্যান্স পরীক্ষার জন্য স্বয়ংক্রিয়ভাবে তৈরি রেকর্ড #${i}`,
-        createdAt: d.toISOString()
-      });
-    }
-
-    bulkAddFinancialTransactions(bulkList);
-    toast.success(`সফলভাবে ১,০০০টি পরীক্ষামূলক ভাউচার যোগ করা হয়েছে! মোট রেকর্ড: ${baseCount + 1000} টি।`);
-  };
-
   const handlePrintReceipt = () => {
     window.print();
   };
@@ -388,17 +335,6 @@ export const FinancialTransactionsLedger: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {import.meta.env.DEV && (
-              <button
-                onClick={handleGenerateThousandRecords}
-                className="px-3 py-2 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-xl border border-emerald-200 flex items-center gap-1.5 transition-colors cursor-pointer"
-                title="[DEV ONLY] ভার্চুয়ালাইজেশনের গতি পরীক্ষা করতে ১০০০ ডেমো রেকর্ড যোগ করুন"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                <span>[DEV] +১,০০০ টেস্ট ভাউচার</span>
-              </button>
-            )}
-
             <button
               onClick={handleOpenAddModal}
               className="px-4 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl shadow-xs flex items-center gap-1.5 transition-all cursor-pointer"

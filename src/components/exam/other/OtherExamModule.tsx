@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
 import { isClassMatch, isSessionMatch, isGroupMatch, isSectionMatch, findClass } from '../../../utils/academicRelations';
+import { isActiveStudent } from '../../../utils/studentStatus';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { downloadExamReportPDF } from '../../../utils/pdfGenerator';
 
@@ -61,9 +62,10 @@ export const OtherExamModule: React.FC = () => {
     return (curriculumMappings || []).filter(m => m.classId === currentClassObj.id || m.className === selectedClass);
   }, [currentClassObj, curriculumMappings, selectedClass]);
 
-  // Filter students
+  // Filter students (active only)
   const filteredStudents = useMemo(() => {
     return (students || []).filter(st => {
+      if (!isActiveStudent(st)) return false;
       const matchCls = isClassMatch(st, selectedClass, academicClasses);
       const matchSes = isSessionMatch(st, selectedSession, academicSessions);
       const matchGrp = selectedGroup === 'all' || isGroupMatch(st, selectedGroup, academicGroups);

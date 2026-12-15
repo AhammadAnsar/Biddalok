@@ -50,9 +50,11 @@ export async function createPayrollRun(
       // Simplistic Proration
       const prorationFactor = Math.max(0, (totalDays - absentDays) / totalDays);
 
-      // Example Base Calculation (in a real app, this is mapped per-staff or from payScale)
-      // For this spec: basic 10,000 yields net 10,000 when zeroes
-      const basicSalaryMinor = 10000 * 100; // 1,000,000 minor units
+      const staffDoc = await db.staff.get(staffId);
+      const basicSalaryMinor =
+        staffDoc?.basicSalary && Number(staffDoc.basicSalary) > 0
+          ? Math.round(Number(staffDoc.basicSalary) * 100)
+          : 10000 * 100;
       
       let allowancesMinor = 0;
       let deductionsMinor = 0;

@@ -60,4 +60,36 @@ describe('Page Modules Import & Integrity Verification', () => {
     const mod = await import('../pages/ClassAndSection');
     expect(mod.default).toBeDefined();
   });
+
+  it('imports StudentPromotionPage successfully', async () => {
+    const mod = await import('../pages/students/promotion/StudentPromotionPage');
+    expect(mod.default).toBeDefined();
+  });
+
+  it('imports StudentTransferPage successfully', async () => {
+    const mod = await import('../pages/students/transfer/StudentTransferPage');
+    expect(mod.default).toBeDefined();
+  });
+
+  it('imports StudentDisciplinePage successfully', async () => {
+    const mod = await import('../pages/students/discipline/StudentDisciplinePage');
+    expect(mod.default).toBeDefined();
+  });
+
+  it('imports StudentAlumniPage successfully', async () => {
+    const mod = await import('../pages/students/alumni/StudentAlumniPage');
+    expect(mod.default).toBeDefined();
+  });
+
+  it('imports HostelManagementPage successfully', async () => {
+    const mod = await import('../pages/institution/HostelManagementPage');
+    expect(mod.default).toBeDefined();
+  });
+
+  it('imports Finance and Reports workspaces successfully', async () => {
+    const financeMod = await import('../pages/Finance');
+    const reportsMod = await import('../pages/Reports');
+    expect(financeMod.default).toBeDefined();
+    expect(reportsMod.default).toBeDefined();
+  });
 });

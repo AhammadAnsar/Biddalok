@@ -1,16 +1,21 @@
 import { describe, it, expect } from 'vitest';
-import { CAPABILITY_REGISTRY as MODULE_MANIFEST, getModuleById, getModulesByCategory } from '../data/capabilityRegistry';
-import { FEATURE_FLAGS, isExplicitDemoMode } from '../constants/featureFlags';
+import { CAPABILITY_REGISTRY as MODULE_MANIFEST, getModuleById, getModulesByCategory, getModuleStats } from '../data/capabilityRegistry';
+import { FEATURE_FLAGS } from '../constants/featureFlags';
 
 describe('Bidyalok Module Manifest & Truthful Architecture Tests', () => {
-  it('contains exactly 121 registered modules across the ecosystem', () => {
+  it('contains registered module categories across the ecosystem with zero planned placeholders remaining', () => {
     expect(MODULE_MANIFEST.length).toBeGreaterThan(0);
+    const stats = getModuleStats();
+    expect(stats.total).toBeGreaterThan(0);
+    expect(stats.planned).toBe(0);
+    expect(stats.implemented).toBe(stats.total);
   });
 
-  it('verifies that every module has valid status and release milestone', () => {
-    const validStatuses = ['implemented', 'beta', 'planned'];
+  it('verifies that every module is implemented with a valid route path and release milestone', () => {
     MODULE_MANIFEST.flatMap(c => c.modules).forEach((mod) => {
-      expect(validStatuses).toContain(mod.status);
+      expect(mod.status).toBe('implemented');
+      expect(mod.path).toBeTruthy();
+      expect(mod.path?.startsWith('/')).toBe(true);
       expect(mod.releaseMilestone).toBeDefined();
       expect(typeof mod.releaseMilestone).toBe('string');
       expect(mod.titleEn).toBeTruthy();
@@ -30,16 +35,26 @@ describe('Bidyalok Module Manifest & Truthful Architecture Tests', () => {
     });
   });
 
-  it('correctly resolves module by ID via getModuleById', () => {
+  it('correctly resolves all newly activated modules by ID via getModuleById', () => {
     const admission = getModuleById('admission');
     expect(admission).toBeDefined();
     expect(admission?.titleEn).toBe('Admission & Enrollment');
     expect(admission?.status).toBe('implemented');
 
-    const hostel = getModuleById('hostel');
-    expect(hostel).toBeDefined();
-    expect(hostel?.titleEn).toContain('Hostel');
-    expect(hostel?.status).toBe('planned');
+    const expectedActivated: Array<{ id: string; path: string }> = [
+      { id: 'promotion', path: '/students/promotion' },
+      { id: 'transfer', path: '/students/transfer' },
+      { id: 'discipline', path: '/students/discipline' },
+      { id: 'alumni', path: '/students/alumni' },
+      { id: 'hostel', path: '/institution/hostel' }
+    ];
+
+    for (const item of expectedActivated) {
+      const mod = getModuleById(item.id);
+      expect(mod).toBeDefined();
+      expect(mod?.status).toBe('implemented');
+      expect(mod?.path).toBe(item.path);
+    }
   });
 
   it('guarantees that demo data is strictly disabled by default', () => {

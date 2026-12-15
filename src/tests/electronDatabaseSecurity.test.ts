@@ -224,18 +224,29 @@ describe('Electron SQLite & IPC Security Integration (electron/database.cjs)', (
     expect(studentsRes.data).toHaveLength(1);
     expect(studentsRes.data[0].name).toBe('Preserved Student');
 
-    // Verify schema upgraded to v7, studentId column added, and documents table exists cleanly
+    // Verify schema upgraded to v8, studentId column added, documents table and activated-module tables exist cleanly
     const checkDb = new Database(dbPath, { readonly: true });
     const latestVer = checkDb.prepare('SELECT MAX(version) as v FROM schema_version').get() as { v: number };
     const cols = checkDb.prepare('PRAGMA table_info(students)').all() as Array<{ name: string }>;
     const hspTable = checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='hsp_stipend_applications'").get();
     const docsTable = checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='documents'").get();
+    const activatedTables = [
+      'promotionBatches',
+      'internalTransfers',
+      'disciplineRecords',
+      'alumniRecords',
+      'hostelBuildings',
+      'hostelRooms',
+      'hostelAllocations',
+      'examOperationRecords',
+    ].map((t) => checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(t));
     checkDb.close();
 
-    expect(latestVer.v).toBe(7);
+    expect(latestVer.v).toBe(8);
     expect(cols.some((c) => c.name === 'studentId')).toBe(true);
     expect(hspTable).toBeTruthy();
     expect(docsTable).toBeTruthy();
+    expect(activatedTables.every(Boolean)).toBe(true);
 
     // Verify db:store-document & db:read-document succeed on upgraded DB (no 'no such table: documents')
     const storeDocument = upgradeHandlers.get('db:store-document')!;

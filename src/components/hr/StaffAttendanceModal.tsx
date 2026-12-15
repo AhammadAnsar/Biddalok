@@ -11,11 +11,12 @@ import {
   Printer, Download, UserCheck, AlertTriangle, 
   Calendar, Building, Filter, Edit2
 } from 'lucide-react';
+import { toast } from '../../utils/toast';
 
 interface StaffAttendanceModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialTab?: 'present' | 'absent_leave';
+  initialTab?: 'present' | 'absent_leave' | 'unmarked' | 'monthly';
 }
 
 export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
@@ -35,11 +36,10 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
 
   const attendanceRecords = useLiveQuery(() => db.staffAttendance.where('date').equals(selectedDate).toArray(), [selectedDate]);
-  const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7));
   const monthStart = `${selectedMonth}-01`;
   const monthEnd = `${selectedMonth}-31`;
   const monthlyRecords = useLiveQuery(() => db.staffAttendance.where('date').between(monthStart, monthEnd, true, true).toArray(), [selectedMonth]);
-
 
   if (!isOpen) return null;
 
@@ -51,7 +51,6 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     day: 'numeric'
   });
 
-  // Helper to determine status from real database
   const getAttendanceStatus = (s: StaffMember): { status: 'unmarked' | 'present' | 'absent' | 'leave'; inTime?: string; reason?: string } => {
     const rec = (attendanceRecords || []).find(r => r.staffId === s.id);
     if (rec) {
@@ -71,7 +70,14 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
   });
   const unmarkedStaff = staffList.filter(s => getAttendanceStatus(s).status === 'unmarked');
 
-  const currentList = activeTab === 'present' ? presentStaff : (activeTab === 'absent_leave' ? absentStaff : unmarkedStaff);
+  const currentList =
+    activeTab === 'present'
+      ? presentStaff
+      : activeTab === 'absent_leave'
+      ? absentStaff
+      : activeTab === 'unmarked'
+      ? unmarkedStaff
+      : staffList;
 
   const filteredList = currentList.filter(s => {
     if (filterType === 'teaching' && s.staffType !== 'teaching') return false;
@@ -105,8 +111,9 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         newStatus !== 'present' ? newReason : ''
       );
       setEditingStaffId(null);
-    } catch (e) {
-      alert(e);
+      toast.success('উপস্থিতি সংরক্ষিত হয়েছে');
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to save attendance');
     }
   };
   
@@ -118,8 +125,9 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         inTime: '08:45 AM'
       }));
       await bulkMarkAttendance(records, selectedDate, 'admin');
-    } catch (e) {
-      alert(e);
+      toast.success('সকল অচিহ্নিত স্টাফ উপস্থিত হিসেবে সংরক্ষিত হয়েছে');
+    } catch (e: any) {
+      toast.error(e?.message || 'Failed to bulk mark attendance');
     }
   };
 
@@ -139,13 +147,13 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         `"${(s.name || '').replace(/"/g, '""')}"`,
         `"${(s.designationBn || s.designation || '').replace(/"/g, '""')}"`,
         `"${s.staffType === 'teaching' ? 'শিক্ষক' : 'কর্মচারী'}"`,
-        `"${att.status === 'present' ? 'উপস্থিত' : att.status === 'leave' ? 'ছুটি' : 'অনুপস্থিত'}"`,
+        `"${att.status === 'present' ? 'উপস্থিত' : att.status === 'leave' ? 'ছুটি' : att.status === 'absent' ? 'অনুপস্থিত' : 'অচিহ্নিত'}"`,
         `"${(att.inTime || att.reason || '').replace(/"/g, '""')}"`,
         `"${s.mobile || ''}"`
       ];
     });
 
-    const titlePrefix = activeTab === 'present' ? 'উপস্থিত_শিক্ষক_কর্মচারী_তালিকা' : 'অনুপস্থিত_ও_ছুটি_তালিকা';
+    const titlePrefix = activeTab === 'present' ? 'উপস্থিত_শিক্ষক_কর্মচারী_তালিকা' : 'শিক্ষক_কর্মচারী_হাজিরা';
     const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -161,11 +169,18 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
       <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-5xl my-auto flex flex-col max-h-[92vh] overflow-hidden animate-in fade-in zoom-in-95 duration-200">
         
-        {/* Modal Header */}
-        {activeTab === 'unmarked' && unmarkedStaff.length > 0 && (
-          <div className="px-6 py-3 bg-indigo-50/50 border-b border-indigo-100 flex justify-between items-center">
-            <span className="text-sm font-medium text-indigo-800">আজকের {unmarkedStaff.length} জনের হাজিরা বাকি আছে।</span>
-            <button onClick={handleBulkMarkPresent} className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-xs font-bold hover:bg-indigo-700">সবাইকে 'উপস্থিত' মার্ক করুন</button>
+        {/* Unmarked Quick Banner */}
+        {unmarkedStaff.length > 0 && activeTab !== 'monthly' && (
+          <div className="px-6 py-2.5 bg-indigo-50/70 border-b border-indigo-100 flex flex-wrap justify-between items-center gap-2 print:hidden">
+            <span className="text-xs font-semibold text-indigo-900">
+              নির্বাচিত তারিখে {unmarkedStaff.length} জনের হাজিরা চিহ্নিত করা বাকি আছে।
+            </span>
+            <button
+              onClick={handleBulkMarkPresent}
+              className="px-3.5 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold hover:bg-indigo-700 cursor-pointer"
+            >
+              বাকি সবাইকে 'উপস্থিত' মার্ক করুন
+            </button>
           </div>
         )}
         <div className="p-5 sm:p-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-slate-50 via-white to-slate-50">
@@ -173,17 +188,32 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
             <div className="flex items-center gap-2 text-xs font-semibold text-indigo-600 uppercase tracking-wider mb-1">
               <Building className="w-3.5 h-3.5" />
               <span>{institution?.nameBn || institution?.name || 'বিদ্যালয়'}</span>
-              <span className="text-slate-300">•</span>
-              <span>EIIN: {institution?.eiin || '105820'}</span>
+              {institution?.eiin && (
+                <>
+                  <span className="text-slate-300">•</span>
+                  <span>EIIN: {institution.eiin}</span>
+                </>
+              )}
             </div>
-            <div className="flex items-center gap-3">
-              <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-                শিক্ষক-কর্মচারী দৈনিক উপস্থিতি রেজিস্টার
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-lg sm:text-xl font-black text-slate-900 tracking-tight">
+                শিক্ষক-কর্মচারী উপস্থিতি রেজিস্টার
               </h2>
-              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                <Calendar className="w-3 h-3 mr-1 text-indigo-500" />
-                {todayDate}
-              </span>
+              {activeTab === 'monthly' ? (
+                <input
+                  type="month"
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(e.target.value)}
+                  className="px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 outline-none"
+                />
+              ) : (
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 outline-none"
+                />
+              )}
             </div>
           </div>
 
@@ -214,35 +244,57 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         </div>
 
         {/* Tab Switcher & Metrics Banner */}
-        <div className="p-5 border-b border-slate-100 bg-slate-50/50 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
-          <div className="flex items-center gap-2 bg-slate-200/70 p-1 rounded-2xl w-full sm:w-auto">
+        <div className="p-4 border-b border-slate-100 bg-slate-50/50 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 print:hidden">
+          <div className="flex flex-wrap items-center gap-1.5 bg-slate-200/70 p-1 rounded-2xl w-full lg:w-auto">
             <button
               onClick={() => setActiveTab('present')}
-              className={`flex-1 sm:flex-initial px-4 py-2 text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition-all ${
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all ${
                 activeTab === 'present'
-                  ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/20'
+                  ? 'bg-emerald-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>আজকে উপস্থিত ({presentStaff.length})</span>
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>উপস্থিত ({presentStaff.length})</span>
             </button>
             <button
               onClick={() => setActiveTab('absent_leave')}
-              className={`flex-1 sm:flex-initial px-4 py-2 text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition-all ${
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all ${
                 activeTab === 'absent_leave'
-                  ? 'bg-rose-600 text-white shadow-md shadow-rose-600/20'
+                  ? 'bg-rose-600 text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <XCircle className="w-4 h-4" />
+              <XCircle className="w-3.5 h-3.5" />
               <span>অনুপস্থিত ও ছুটি ({absentStaff.length})</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('unmarked')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all ${
+                activeTab === 'unmarked'
+                  ? 'bg-amber-500 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>অচিহ্নিত ({unmarkedStaff.length})</span>
+            </button>
+            <button
+              onClick={() => setActiveTab('monthly')}
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all ${
+                activeTab === 'monthly'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              <span>মাসিক সারসংক্ষেপ</span>
             </button>
           </div>
 
           {/* Search & Filter */}
           <div className="flex flex-col sm:flex-row items-center gap-2.5">
-            <div className="relative w-full sm:w-64">
+            <div className="relative w-full sm:w-56">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
               <input
                 type="text"
@@ -267,19 +319,56 @@ export const StaffAttendanceModal: React.FC<StaffAttendanceModalProps> = ({
         {/* Modal Body / Table */}
         <div className="flex-1 overflow-y-auto p-5" id="printable-attendance-area">
           
-          {/* Print Letterhead (Hidden on screen, shown in print) */}
+          {/* Print Letterhead */}
           <div className="hidden print:block mb-6 text-center border-b-2 border-slate-900 pb-4">
             <h1 className="text-2xl font-black text-slate-900">{institution?.nameBn || institution?.name || 'বিদ্যালয়'}</h1>
             <p className="text-xs text-slate-600">
-              EIIN: {institution?.eiin || '105820'} | স্থাপিত: {institution?.establishedYear || '১৯৯৫'} | {institution?.district || 'ঢাকা'}
+              {[institution?.eiin ? `EIIN: ${institution.eiin}` : '', institution?.district || institution?.addressBn || institution?.address || ''].filter(Boolean).join(' | ')}
             </p>
             <div className="mt-2 text-sm font-bold text-slate-900 underline">
-              {activeTab === 'present' ? 'আজকের উপস্থিত শিক্ষক-কর্মচারীদের তালিকা' : 'আজকের অনুপস্থিত ও ছুটিতে থাকা শিক্ষক-কর্মচারীদের তালিকা'}
+              {activeTab === 'monthly'
+                ? `মাসিক উপস্থিতি সারসংক্ষেপ (${selectedMonth})`
+                : activeTab === 'present'
+                ? 'উপস্থিত শিক্ষক-কর্মচারীদের তালিকা'
+                : 'শিক্ষক-কর্মচারী দৈনিক হাজিরা তালিকা'}
             </div>
             <p className="text-xs text-slate-500 mt-1">তারিখ: {todayDate}</p>
           </div>
 
-          {filteredList.length === 0 ? (
+          {activeTab === 'monthly' ? (
+            <div className="overflow-x-auto rounded-2xl border border-slate-200/80 shadow-xs">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 font-bold text-slate-600 border-b border-slate-200">
+                    <th className="py-3 px-4">#</th>
+                    <th className="py-3 px-4">শিক্ষক / কর্মচারী</th>
+                    <th className="py-3 px-4">পদবি</th>
+                    <th className="py-3 px-4 text-center">উপস্থিত দিন</th>
+                    <th className="py-3 px-4 text-center">অনুপস্থিত দিন</th>
+                    <th className="py-3 px-4 text-center">ছুটি</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredList.map((m, idx) => {
+                    const recs = (monthlyRecords || []).filter(r => r.staffId === m.id);
+                    const pDays = recs.filter(r => r.status === 'present').length;
+                    const aDays = recs.filter(r => r.status === 'absent').length;
+                    const lDays = recs.filter(r => r.status === 'leave').length;
+                    return (
+                      <tr key={m.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 text-slate-400 font-bold">{idx + 1}</td>
+                        <td className="py-3 px-4 font-bold text-slate-900">{m.nameBn || m.name}</td>
+                        <td className="py-3 px-4 text-slate-600">{m.designationBn || m.designation}</td>
+                        <td className="py-3 px-4 text-center font-mono font-bold text-emerald-700">{pDays}</td>
+                        <td className="py-3 px-4 text-center font-mono font-bold text-rose-600">{aDays}</td>
+                        <td className="py-3 px-4 text-center font-mono font-bold text-amber-600">{lDays}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : filteredList.length === 0 ? (
             <div className="py-16 text-center">
               <div className="w-14 h-14 bg-slate-100 text-slate-400 rounded-full flex items-center justify-center mx-auto mb-3">
                 <UserCheck className="w-7 h-7" />

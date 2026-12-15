@@ -1,5 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db } from '../db/database';
 import { useAppStore } from '../store/useAppStore';
 import { generateReport } from '../services/exportService';
 import { StaffMember } from '../types';
@@ -83,7 +85,7 @@ const HumanResources: React.FC = () => {
 
   // New sub-module modals
   const [isAttendanceModalOpen, setIsAttendanceModalOpen] = useState(false);
-  const [attendanceModalTab, setAttendanceModalTab] = useState<'present' | 'absent_leave'>('present');
+  const [attendanceModalTab, setAttendanceModalTab] = useState<'present' | 'absent_leave' | 'unmarked' | 'monthly'>('present');
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [settingsModalTab, setSettingsModalTab] = useState<'designations' | 'subjects'>('designations');
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
@@ -91,6 +93,9 @@ const HumanResources: React.FC = () => {
   const [showDesignationBreakdown, setShowDesignationBreakdown] = useState(false);
 
   const staffList = staff || [];
+  const todayIso = new Date().toISOString().split('T')[0];
+  const todayDbAttendance =
+    useLiveQuery(() => db.staffAttendance.where('date').equals(todayIso).toArray(), [todayIso]) || [];
 
   // Get unique departments/subjects for filter dropdown
   const departments = Array.from(
@@ -99,20 +104,17 @@ const HumanResources: React.FC = () => {
 
   // Filtered staff calculation
   const filteredStaff = staffList.filter(s => {
-    // Type/Category Filter
     if (filterType === 'teaching' && s.staffType !== 'teaching') return false;
     if (filterType === 'non_teaching' && s.staffType !== 'non_teaching') return false;
     if (filterType === 'mpo' && s.employmentType !== 'mpo') return false;
     if (filterType === 'non_mpo' && s.employmentType === 'mpo') return false;
     if (filterType === 'incomplete' && (s.profileCompletion || 0) >= 100) return false;
 
-    // Department Filter
     if (selectedDepartment !== 'all') {
       const staffDept = s.department || s.subject;
       if (staffDept !== selectedDepartment) return false;
     }
 
-    // Search Query
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
       return (
@@ -143,12 +145,17 @@ const HumanResources: React.FC = () => {
   const totalWorkingPosts = staffList.length;
   const totalVacantPosts = Math.max(0, totalSanctionedPosts - totalWorkingPosts);
 
+  const todayAttMap = new Map(todayDbAttendance.map(r => [r.staffId, r.status]));
   const todayPresentCount = staffList.filter(s => {
+    const dbSt = todayAttMap.get(s.id);
+    if (dbSt) return dbSt === 'present';
     if (s.todayAttendanceStatus) return s.todayAttendanceStatus === 'present';
     return s.status !== 'on_leave';
   }).length;
 
   const todayAbsentCount = staffList.filter(s => {
+    const dbSt = todayAttMap.get(s.id);
+    if (dbSt) return dbSt === 'absent' || dbSt === 'leave';
     if (s.todayAttendanceStatus) return s.todayAttendanceStatus === 'absent' || s.todayAttendanceStatus === 'leave';
     return s.status === 'on_leave';
   }).length;

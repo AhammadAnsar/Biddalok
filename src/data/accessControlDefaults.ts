@@ -50,11 +50,51 @@ export const SYSTEM_MODULES: AppModuleDefinition[] = [
     path: '/testimonial'
   },
   {
+    id: 'communication',
+    labelBn: 'যোগাযোগ ও দাপ্তরিক পত্র',
+    labelEn: 'Communication',
+    descriptionBn: 'আমন্ত্রণপত্র, নোটিশ বোর্ড, সার্কুলার ও অগ্রগামী পত্র',
+    descriptionEn: 'Invitations, notices, circulars and forwarding letters',
+    path: '/communication'
+  },
+  {
+    id: 'activities',
+    labelBn: 'সহ-পাঠক্রমিক কার্যক্রম',
+    labelEn: 'Co-Curricular',
+    descriptionBn: 'ক্রীড়া, সাংস্কৃতিক, ক্লাব, স্কাউট ও প্রাত্যহিক সমাবেশ',
+    descriptionEn: 'Sports, cultural events, clubs, scouts and daily assembly',
+    path: '/activities'
+  },
+  {
+    id: 'committee',
+    labelBn: 'পরিচালনা কমিটি',
+    labelEn: 'Managing Committee',
+    descriptionBn: 'পরিচালনা পর্ষদ, উপ-কমিটি, সভা ও রেজুলেশন ব্যবস্থাপনা',
+    descriptionEn: 'Managing committee, sub-committees, meetings and resolutions',
+    path: '/committee'
+  },
+  {
+    id: 'finance',
+    labelBn: 'অর্থ ও হিসাব ব্যবস্থাপনা',
+    labelEn: 'Finance & Accounts',
+    descriptionBn: 'ফি আদায়, দৈনিক আয়-ব্যয় ভাউচার, হিসাব খাত ও বকেয়া লেজার',
+    descriptionEn: 'Fee collection, daily vouchers, chart of accounts and dues ledger',
+    path: '/finance'
+  },
+  {
+    id: 'reports',
+    labelBn: 'রিপোর্ট ও বিশ্লেষণ',
+    labelEn: 'Reports & Analytics',
+    descriptionBn: 'এক্সিকিউটিভ কেপিআই সারসংক্ষেপ ও সমন্বিত প্রতিবেদন এক্সপোর্ট',
+    descriptionEn: 'Executive KPI summary and unified institutional report exports',
+    path: '/reports'
+  },
+  {
     id: 'institution',
-    labelBn: 'প্রতিষ্ঠান সেটিংস',
-    labelEn: 'Institution',
-    descriptionBn: 'প্রতিষ্ঠানের নাম, EIIN, লোগো ও মূল পরিচিতি',
-    descriptionEn: 'Institution profile, EIIN, logo and basic details',
+    labelBn: 'প্রতিষ্ঠান ও আবাসন',
+    labelEn: 'Institution & Hostel',
+    descriptionBn: 'প্রতিষ্ঠানের তথ্য, ঠিকানা, মাস্টার ডাটা ও হোস্টেল ব্যবস্থাপনা',
+    descriptionEn: 'Institution profile, address, master data and hostel management',
     path: '/institution'
   },
   {
@@ -91,63 +131,63 @@ export const DEFAULT_DESIGNATION_PERMISSIONS: DesignationPermission[] = [
     designationName: 'Head Teacher / Principal',
     designationNameBn: 'প্রধান শিক্ষক / অধ্যক্ষ',
     role: 'admin',
-    allowedModules: ['dashboard', 'students', 'academic', 'hr', 'examination', 'testimonial', 'institution', 'system', 'support']
+    allowedModules: ['dashboard', 'students', 'academic', 'activities', 'hr', 'committee', 'finance', 'examination', 'testimonial', 'communication', 'reports', 'institution', 'website', 'system', 'support']
   },
   {
     designationId: 'des_asst_head_teacher',
     designationName: 'Assistant Head Teacher',
     designationNameBn: 'সহকারী প্রধান শিক্ষক / উপাধ্যক্ষ',
     role: 'admin',
-    allowedModules: ['dashboard', 'students', 'academic', 'hr', 'examination', 'testimonial', 'institution', 'support']
+    allowedModules: ['dashboard', 'students', 'academic', 'activities', 'hr', 'committee', 'finance', 'examination', 'testimonial', 'communication', 'reports', 'institution', 'website', 'support']
   },
   {
     designationId: 'des_asst_teacher',
     designationName: 'Assistant Teacher',
     designationNameBn: 'সহকারী শিক্ষক',
     role: 'teacher',
-    allowedModules: ['dashboard', 'students', 'academic', 'examination', 'support']
+    allowedModules: ['dashboard', 'students', 'academic', 'activities', 'examination', 'testimonial', 'communication', 'reports', 'support']
   },
   {
     designationId: 'des_senior_teacher',
     designationName: 'Senior Teacher',
     designationNameBn: 'সিনিয়র শিক্ষক',
     role: 'teacher',
-    allowedModules: ['dashboard', 'students', 'academic', 'examination', 'support']
+    allowedModules: ['dashboard', 'students', 'academic', 'activities', 'examination', 'testimonial', 'communication', 'reports', 'support']
   },
   {
     designationId: 'des_trade_instructor',
     designationName: 'Trade Instructor',
     designationNameBn: 'ট্রেড ইনস্ট্রাক্টর',
     role: 'teacher',
-    allowedModules: ['dashboard', 'students', 'academic', 'examination', 'support']
+    allowedModules: ['dashboard', 'students', 'academic', 'activities', 'examination', 'reports', 'support']
   },
   {
     designationId: 'des_computer_lab_operator',
     designationName: 'Computer Lab Operator',
     designationNameBn: 'কম্পিউটার ল্যাব অপারেটর',
     role: 'teacher',
-    allowedModules: ['dashboard', 'students', 'examination', 'support']
+    allowedModules: ['dashboard', 'students', 'examination', 'communication', 'website', 'reports', 'support']
   },
   {
     designationId: 'des_office_assistant_computer',
     designationName: 'Office Assistant cum Computer Operator',
     designationNameBn: 'অফিস সহকারী কাম কম্পিউটার অপারেটর',
     role: 'admin',
-    allowedModules: ['dashboard', 'students', 'hr', 'testimonial', 'support']
+    allowedModules: ['dashboard', 'students', 'hr', 'committee', 'finance', 'testimonial', 'communication', 'reports', 'website', 'support']
   },
   {
     designationId: 'des_accountant',
     designationName: 'Accountant',
     designationNameBn: 'হিসাবরক্ষক',
     role: 'accountant',
-    allowedModules: ['dashboard', 'students', 'hr', 'support']
+    allowedModules: ['dashboard', 'students', 'finance', 'hr', 'reports', 'support']
   },
   {
     designationId: 'des_trade_assistant',
     designationName: 'Trade Assistant',
     designationNameBn: 'ট্রেড অ্যাসিস্ট্যান্ট',
     role: 'staff',
-    allowedModules: ['dashboard', 'students', 'support']
+    allowedModules: ['dashboard', 'students', 'activities', 'support']
   },
   {
     designationId: 'des_security_guard',
@@ -175,10 +215,10 @@ export const DEFAULT_DESIGNATION_PERMISSIONS: DesignationPermission[] = [
 // Fallback role mappings
 export const DEFAULT_ROLE_PERMISSIONS: Record<Role, string[]> = {
   super_admin: ALL_MODULE_IDS,
-  admin: ['dashboard', 'students', 'academic', 'hr', 'examination', 'testimonial', 'institution', 'support'],
-  teacher: ['dashboard', 'students', 'academic', 'examination', 'support'],
-  accountant: ['dashboard', 'students', 'hr', 'support'],
-  staff: ['dashboard', 'support'],
+  admin: ['dashboard', 'students', 'academic', 'activities', 'hr', 'committee', 'finance', 'examination', 'testimonial', 'communication', 'reports', 'institution', 'website', 'support'],
+  teacher: ['dashboard', 'students', 'academic', 'activities', 'examination', 'testimonial', 'communication', 'reports', 'support'],
+  accountant: ['dashboard', 'students', 'finance', 'hr', 'reports', 'support'],
+  staff: ['dashboard', 'students', 'hr', 'committee', 'support'],
   student: ['dashboard', 'students', 'examination', 'support']
 };
 

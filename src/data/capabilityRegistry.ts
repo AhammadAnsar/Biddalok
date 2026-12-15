@@ -66,13 +66,13 @@ export const CAPABILITY_REGISTRY: AppCategory[] = [
       { id: 'guardian', categoryId: 'students', category: 'students', titleEn: 'Guardian & Family', titleBn: 'অভিভাবক ও পরিবার', icon: Users, path: '/students/guardian', color: 'bg-sky-50 text-sky-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
       { id: 'attendance', categoryId: 'students', category: 'students', titleEn: 'Student Attendance', titleBn: 'শিক্ষার্থী উপস্থিতি', icon: CalendarCheck, path: '/students/attendance', color: 'bg-teal-50 text-teal-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
       { id: 'id-card', categoryId: 'students', category: 'students', titleEn: 'Student ID', titleBn: 'শিক্ষার্থী আইডি', icon: IdCard, path: '/students/id-card', color: 'bg-indigo-50 text-indigo-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
-      { id: 'promotion', categoryId: 'students', category: 'students', titleEn: 'Student Promotion', titleBn: 'শিক্ষার্থী প্রমোশন', icon: TrendingUp, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
-      { id: 'transfer', categoryId: 'students', category: 'students', titleEn: 'Student Transfer', titleBn: 'শিক্ষার্থী বদলি', icon: ArrowRightLeft, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
+      { id: 'promotion', categoryId: 'students', category: 'students', titleEn: 'Student Promotion', titleBn: 'শিক্ষার্থী প্রমোশন', descriptionEn: 'Merit-based session promotion, roll assignment & batch rollback', descriptionBn: 'মেধাক্রম ভিত্তিক শ্রেণি উন্নীতকরণ, রোল নির্ধারণ ও ব্যাচ রোলব্যাক', icon: TrendingUp, path: '/students/promotion', color: 'bg-emerald-50 text-emerald-700', status: 'implemented', releaseMilestone: 'v1.2 (Live)', offlineAutonomous: true },
+      { id: 'transfer', categoryId: 'students', category: 'students', titleEn: 'Student Transfer', titleBn: 'শিক্ষার্থী বদলি', descriptionEn: 'Internal section, shift & group transfer with order PDF', descriptionBn: 'অভ্যন্তরীণ শাখা, শিফট ও বিভাগ বদলি এবং অফিস আদেশ পিডিএফ', icon: ArrowRightLeft, path: '/students/transfer', color: 'bg-violet-50 text-violet-700', status: 'implemented', releaseMilestone: 'v1.2 (Live)', offlineAutonomous: true },
       { id: 'withdrawal', categoryId: 'students', category: 'students', titleEn: 'Student Withdrawal', titleBn: 'শিক্ষার্থী প্রত্যাহার', icon: LogOut, path: '/students/withdrawal', color: 'bg-rose-50 text-rose-700', status: 'implemented', releaseMilestone: 'v1.2 (Live)', offlineAutonomous: true },
-      { id: 'discipline', categoryId: 'students', category: 'students', titleEn: 'Student Discipline', titleBn: 'শিক্ষার্থী শৃঙ্খলা', icon: AlertTriangle, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
+      { id: 'discipline', categoryId: 'students', category: 'students', titleEn: 'Student Discipline', titleBn: 'শিক্ষার্থী শৃঙ্খলা', descriptionEn: 'Behavioral incident log, guardian notice & show-cause PDF', descriptionBn: 'আচরণগত ঘটনা নিবন্ধন, অভিভাবক নোটিশ ও কারণ দর্শানো চিঠি', icon: AlertTriangle, path: '/students/discipline', color: 'bg-amber-50 text-amber-700', status: 'implemented', releaseMilestone: 'v1.2 (Live)', offlineAutonomous: true },
       { id: 'followup', categoryId: 'students', category: 'students', titleEn: 'Student Follow-up', titleBn: 'শিক্ষার্থী ফলোআপ', icon: UserCheck, path: '/students/followup', color: 'bg-rose-50 text-rose-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
       { id: 'scholarship', categoryId: 'students', category: 'students', titleEn: 'Scholarship & Stipend', titleBn: 'বৃত্তি ও উপবৃত্তি', icon: Award, path: '/students/scholarships', color: 'bg-amber-50 text-amber-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
-      { id: 'alumni', categoryId: 'students', category: 'students', titleEn: 'Alumni', titleBn: 'অ্যালামনাই', icon: GraduationCap, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
+      { id: 'alumni', categoryId: 'students', category: 'students', titleEn: 'Alumni', titleBn: 'অ্যালামনাই', descriptionEn: 'Graduated student directory, career tracking & ERP auto-sync', descriptionBn: 'প্রাক্তন শিক্ষার্থী ডিরেক্টরি, উচ্চশিক্ষা ও পেশাগত তথ্য সংরক্ষণ', icon: GraduationCap, path: '/students/alumni', color: 'bg-cyan-50 text-cyan-700', status: 'implemented', releaseMilestone: 'v1.2 (Live)', offlineAutonomous: true },
     ]
   },
   {
@@ -130,8 +130,8 @@ export const CAPABILITY_REGISTRY: AppCategory[] = [
     path: '/finance',
     allowedRoles: ['super_admin', 'admin', 'accountant'],
     modules: [
-      { id: 'chart', categoryId: 'finance', category: 'finance', titleEn: 'Accounts', titleBn: 'হিসাব খাত (Chart of Accounts)', icon: List, path: '/finance', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
-      { id: 'fees', categoryId: 'finance', category: 'finance', titleEn: 'Fees', titleBn: 'ফি আদায়', icon: CreditCard, path: '/finance', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
+      { id: 'chart', categoryId: 'finance', category: 'finance', titleEn: 'Accounts', titleBn: 'হিসাব খাত (Chart of Accounts)', icon: List, path: '/finance?tab=accounts', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
+      { id: 'fees', categoryId: 'finance', category: 'finance', titleEn: 'Fees', titleBn: 'ফি আদায়', icon: CreditCard, path: '/finance?tab=fees', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
     ]
   },
   {
@@ -153,8 +153,8 @@ export const CAPABILITY_REGISTRY: AppCategory[] = [
     path: '/reports',
     allowedRoles: ['super_admin', 'admin', 'accountant', 'teacher'],
     modules: [
-      { id: 'dashboard', categoryId: 'reports', category: 'reports', titleEn: 'Executive Dashboard', titleBn: 'এক্সিকিউটিভ ড্যাশবোর্ড', icon: LayoutDashboard, path: '/reports', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
-      { id: 'student-rep', categoryId: 'reports', category: 'reports', titleEn: 'Student Reports', titleBn: 'শিক্ষার্থী রিপোর্ট', icon: Users, path: '/reports', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
+      { id: 'dashboard', categoryId: 'reports', category: 'reports', titleEn: 'Executive Dashboard', titleBn: 'এক্সিকিউটিভ ড্যাশবোর্ড', icon: LayoutDashboard, path: '/reports?tab=executive', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
+      { id: 'student-rep', categoryId: 'reports', category: 'reports', titleEn: 'Student Reports', titleBn: 'শিক্ষার্থী রিপোর্ট', icon: Users, path: '/reports?tab=generator', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
     ]
   },
   {
@@ -165,8 +165,7 @@ export const CAPABILITY_REGISTRY: AppCategory[] = [
     path: '/communication',
     allowedRoles: ['super_admin', 'admin', 'teacher'],
     modules: [
-      { id: 'messaging', categoryId: 'communication', category: 'website', titleEn: 'Messaging & Notices', titleBn: 'বার্তা ও নোটিশ', icon: MessageSquare, path: '/communication', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
-      { id: 'co-curricular', categoryId: 'communication', category: 'activity', titleEn: 'Student Activities & Clubs', titleBn: 'সহপাঠ্যক্রমিক কার্যক্রম', icon: Trophy, path: '/activities', color: 'bg-teal-50 text-teal-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
+      { id: 'messaging', categoryId: 'communication', category: 'communication', titleEn: 'Messaging, Notices & Circulars', titleBn: 'বার্তা, নোটিশ ও পরিপত্র', icon: MessageSquare, path: '/communication', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
     ]
   },
   {
@@ -175,7 +174,7 @@ export const CAPABILITY_REGISTRY: AppCategory[] = [
     titleBn: 'সহ-পাঠক্রমিক',
     icon: Trophy,
     path: '/activities',
-    allowedRoles: ['super_admin', 'admin', 'teacher'],
+    allowedRoles: ['super_admin', 'admin', 'teacher', 'staff'],
     modules: [
       { id: 'cca-plan', categoryId: 'activities', category: 'activities', titleEn: 'Annual Plan & Events', titleBn: 'কর্মপরিকল্পনা ও কার্যক্রম', icon: Trophy, path: '/activities', color: 'bg-teal-50 text-teal-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
       { id: 'cca-clubs', categoryId: 'activities', category: 'activities', titleEn: 'Clubs & Scouts', titleBn: 'ক্লাব ও স্কাউট', icon: Shield, path: '/activities', color: 'bg-indigo-50 text-indigo-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
@@ -194,7 +193,7 @@ export const CAPABILITY_REGISTRY: AppCategory[] = [
       { id: 'info', categoryId: 'institution', category: 'institution', titleEn: 'Institute Information', titleBn: 'প্রতিষ্ঠানের তথ্য', icon: Info, path: '/institution/settings', color: 'bg-blue-50 text-blue-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
       { id: 'address', categoryId: 'institution', category: 'institution', titleEn: 'Address & Location Data', titleBn: 'ঠিকানা ও লোকেশন ডাটা', icon: MapPin, path: '/institution/address', color: 'bg-emerald-50 text-emerald-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
       { id: 'master-data', categoryId: 'institution', category: 'institution', titleEn: 'Master Data Settings', titleBn: 'মাস্টার ডেটা সেটিংস', icon: Layers, path: '/institution/master-data', color: 'bg-amber-50 text-amber-600', status: 'implemented', releaseMilestone: 'v1.0 (Live)', offlineAutonomous: true },
-      { id: 'hostel', categoryId: 'institution', category: 'institution', titleEn: 'Hostel & Dormitory Management', titleBn: 'হোস্টেল ও আবাসন ব্যবস্থাপনা', icon: Home, status: 'planned', releaseMilestone: 'v1.2 (Roadmap)', offlineAutonomous: true },
+      { id: 'hostel', categoryId: 'institution', category: 'institution', titleEn: 'Hostel & Dormitory Management', titleBn: 'হোস্টেল ও আবাসন ব্যবস্থাপনা', descriptionEn: 'Buildings, rooms, seat allocation & monthly fee billing', descriptionBn: 'হোস্টেল ভবন, কক্ষ, সিট বরাদ্দ ও মাসিক আবাসন ফি বিলিং', icon: Home, path: '/institution/hostel', color: 'bg-indigo-50 text-indigo-600', status: 'implemented', releaseMilestone: 'v1.2 (Live)', offlineAutonomous: true },
     ]
   },
   {
@@ -241,8 +240,7 @@ export function getModulesByCategory(categoryId: string): AppModule[] {
   const aliasMap: Record<string, string> = {
     exam: 'examination',
     admin: 'committee',
-    activity: 'communication',
-    activities: 'communication',
+    activity: 'activities',
   };
   const resolvedId = aliasMap[categoryId] || categoryId;
   const category = CAPABILITY_REGISTRY.find(c => c.id === categoryId || c.id === resolvedId);

@@ -136,6 +136,14 @@ const DEXIE_TABLE_ENTRIES: ReadonlyArray<{ payloadKey: string; dexieTable: strin
   { payloadKey: 'transferCertificates', dexieTable: 'transferCertificates' },
   { payloadKey: 'transferDeliveries', dexieTable: 'transferDeliveries' },
   { payloadKey: 'documentSequences', dexieTable: 'documentSequences' },
+  { payloadKey: 'promotionBatches', dexieTable: 'promotionBatches' },
+  { payloadKey: 'internalTransfers', dexieTable: 'internalTransfers' },
+  { payloadKey: 'disciplineRecords', dexieTable: 'disciplineRecords' },
+  { payloadKey: 'alumniRecords', dexieTable: 'alumniRecords' },
+  { payloadKey: 'hostelBuildings', dexieTable: 'hostelBuildings' },
+  { payloadKey: 'hostelRooms', dexieTable: 'hostelRooms' },
+  { payloadKey: 'hostelAllocations', dexieTable: 'hostelAllocations' },
+  { payloadKey: 'examOperationRecords', dexieTable: 'examOperationRecords' },
 ];
 
 /**
@@ -156,6 +164,8 @@ const DEXIE_UNIQUE_COMPOSITE_KEYS: Record<string, ReadonlyArray<ReadonlyArray<st
   transferCertificates: [['tcNumber'], ['verificationToken']],
   transferDeliveries: [['certificateId']],
   documentSequences: [['scopeKey']],
+  disciplineRecords: [['caseNo']],
+  hostelRooms: [['buildingId', 'roomNumber']],
 };
 
 /**
@@ -529,10 +539,15 @@ export async function collectLiveInstitutionPayload(): Promise<{
   } catch {}
 
   let publicWebsiteSnapshot: any = undefined;
+  let testimonialExams: any = undefined;
   if (typeof localStorage !== 'undefined') {
     try {
       const rawPub = localStorage.getItem('biddalok_public_website_snapshot');
       if (rawPub) publicWebsiteSnapshot = JSON.parse(rawPub);
+    } catch {}
+    try {
+      const rawTex = localStorage.getItem('bidyalok_testimonial_exams');
+      if (rawTex) testimonialExams = JSON.parse(rawTex);
     } catch {}
   }
 
@@ -653,6 +668,7 @@ export async function collectLiveInstitutionPayload(): Promise<{
       ...(scholarshipFormSettings ? { scholarshipFormSettings } : {}),
       ...(withdrawalSettings ? { withdrawalSettings } : {}),
       ...(publicWebsiteSnapshot ? { publicWebsiteSnapshot } : {}),
+      ...(testimonialExams ? { testimonialExams } : {}),
     },
     authData,
     auditEvents,
@@ -1304,6 +1320,19 @@ async function synchronizePostRestoreStores(
     } else if (mode === 'replace' && !updatedStoreState.websiteConfig?.publishedAt) {
       try {
         localStorage.removeItem('biddalok_public_website_snapshot');
+      } catch {}
+    }
+
+    if (Array.isArray(modSettings.testimonialExams)) {
+      try {
+        localStorage.setItem(
+          'bidyalok_testimonial_exams',
+          JSON.stringify(modSettings.testimonialExams)
+        );
+      } catch {}
+    } else if (mode === 'replace') {
+      try {
+        localStorage.removeItem('bidyalok_testimonial_exams');
       } catch {}
     }
 

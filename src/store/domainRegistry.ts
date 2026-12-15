@@ -106,6 +106,14 @@ export const DOMAIN_REGISTRY = [
   'transferCertificates',
   'transferDeliveries',
   'documentSequences',
+  'promotionBatches',
+  'internalTransfers',
+  'disciplineRecords',
+  'alumniRecords',
+  'hostelBuildings',
+  'hostelRooms',
+  'hostelAllocations',
+  'examOperationRecords',
 ] as const;
 
 export type DomainName = typeof DOMAIN_REGISTRY[number];

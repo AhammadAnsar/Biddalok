@@ -451,12 +451,69 @@ export const InternalExamSettings: React.FC = () => {
                     {(gradingRules || []).map((rule) => (
                       <tr key={rule.id} className="border-b border-slate-100 hover:bg-slate-50/80">
                         <td className="p-2 font-mono font-bold text-slate-800">
-                          {rule.minMarks} - {rule.maxMarks}
+                          <div className="inline-flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={rule.minMarks}
+                              onChange={(e) =>
+                                updateGradingRule(rule.id, { minMarks: Number(e.target.value) || 0 })
+                              }
+                              className="w-14 text-center border border-slate-200 rounded px-1 py-0.5 bg-white"
+                            />
+                            <span>-</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={rule.maxMarks}
+                              onChange={(e) =>
+                                updateGradingRule(rule.id, { maxMarks: Number(e.target.value) || 0 })
+                              }
+                              className="w-14 text-center border border-slate-200 rounded px-1 py-0.5 bg-white"
+                            />
+                          </div>
                         </td>
-                        <td className="p-2 font-black text-slate-900">{rule.grade}</td>
-                        <td className="p-2 font-mono font-bold text-emerald-700">{rule.gpa.toFixed(2)}</td>
-                        <td className="p-2 text-slate-600">{rule.remarks}</td>
-                        <td className="p-2 font-medium text-slate-800">{rule.remarksBn || rule.remarks}</td>
+                        <td className="p-2 font-black text-slate-900">
+                          <input
+                            type="text"
+                            value={rule.grade}
+                            onChange={(e) => updateGradingRule(rule.id, { grade: e.target.value })}
+                            className="w-14 text-center border border-slate-200 rounded px-1 py-0.5 bg-white font-black"
+                          />
+                        </td>
+                        <td className="p-2 font-mono font-bold text-emerald-700">
+                          <input
+                            type="number"
+                            step="0.25"
+                            min={0}
+                            max={5}
+                            value={rule.gpa}
+                            onChange={(e) =>
+                              updateGradingRule(rule.id, { gpa: Number(e.target.value) || 0 })
+                            }
+                            className="w-16 text-center border border-slate-200 rounded px-1 py-0.5 bg-white"
+                          />
+                        </td>
+                        <td className="p-2 text-slate-600">
+                          <input
+                            type="text"
+                            value={rule.remarks}
+                            onChange={(e) => updateGradingRule(rule.id, { remarks: e.target.value })}
+                            className="w-full min-w-[100px] text-center border border-slate-200 rounded px-1.5 py-0.5 bg-white"
+                          />
+                        </td>
+                        <td className="p-2 font-medium text-slate-800">
+                          <input
+                            type="text"
+                            value={rule.remarksBn || ''}
+                            onChange={(e) =>
+                              updateGradingRule(rule.id, { remarksBn: e.target.value })
+                            }
+                            className="w-full min-w-[110px] text-center border border-slate-200 rounded px-1.5 py-0.5 bg-white"
+                          />
+                        </td>
                       </tr>
                     ))}
                   </tbody>

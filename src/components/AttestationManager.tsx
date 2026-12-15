@@ -19,8 +19,17 @@ interface AttestationManagerProps {
  onBackToTestimonial?: () => void;
 }
 
-export const AttestationManager: React.FC<AttestationManagerProps> = () => {
- const { students, staff = [], institution, language } = useAppStore();
+export const AttestationManager: React.FC<AttestationManagerProps> = ({
+ onBackToTestimonial
+}) => {
+ const {
+   students,
+   staff = [],
+   institution,
+   language,
+   attestationSettings: storedAttestationSettings,
+   updateAttestationSettings
+ } = useAppStore();
  const isBn = language === 'bn';
 
  // Student Type: 'currently_studying' or 'previously_studied'
@@ -55,9 +64,9 @@ export const AttestationManager: React.FC<AttestationManagerProps> = () => {
  issueDate: getBengaliFormattedDate(),
  title: '‘প্রত্যয়নপত্র’',
  subtitle: 'যাহার জন্য প্রযোজ্য',
- frameStyle: 'none', // Default: No frame
+ frameStyle: 'none',
  showInstituteLogo: true,
- includePhoto: false, // Default: Without photo
+ includePhoto: false,
  rightLogoType: 'none',
  showQrCode: true,
  showSignature: true,
@@ -78,7 +87,20 @@ export const AttestationManager: React.FC<AttestationManagerProps> = () => {
  pageMarginRight: 0.4,
  };
 
- const [attestationSettings, setAttestationSettings] = useState<AttestationSettings>(defaultSettings);
+ const [attestationSettings, setAttestationSettingsState] = useState<AttestationSettings>(() => ({
+   ...defaultSettings,
+   ...(storedAttestationSettings || {}),
+ }));
+
+ const setAttestationSettings: React.Dispatch<React.SetStateAction<AttestationSettings>> = (
+   updater
+ ) => {
+   setAttestationSettingsState((prev) => {
+     const next = typeof updater === 'function' ? updater(prev) : updater;
+     updateAttestationSettings(next);
+     return next;
+   });
+ };
 
  // Extract available classes and sections from student list
  const availableClasses = useMemo(() => {
@@ -382,6 +404,16 @@ export const AttestationManager: React.FC<AttestationManagerProps> = () => {
  <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
  <div>
  <div className="flex items-center gap-2.5">
+ {onBackToTestimonial && (
+ <button
+ type="button"
+ onClick={onBackToTestimonial}
+ className="p-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+ title={isBn ? 'প্রশংসাপত্র মডিউলে ফিরে যান' : 'Back to Testimonial'}
+ >
+ <ChevronLeft className="w-5 h-5" />
+ </button>
+ )}
  <div className="p-2 bg-indigo-50 text-indigo-700 rounded-xl border border-indigo-100">
  <GraduationCap className="w-6 h-6" />
  </div>

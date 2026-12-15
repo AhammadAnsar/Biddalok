@@ -109,12 +109,12 @@ export const SystemAdmin: React.FC = () => {
       });
       return;
     }
-    if (newPassword.length < 4) {
+    if (newPassword.length < 10) {
       setPassFeedback({
         type: 'error',
         msg: isBn
-          ? BN_DICT['password_must_be_at_least_4_ch']
-          : EN_DICT['password_must_be_at_least_4_ch'],
+          ? 'পাসওয়ার্ড কমপক্ষে ১০ অক্ষরের হতে হবে।'
+          : 'Password must be at least 10 characters long.',
       });
       return;
     }
@@ -156,10 +156,26 @@ export const SystemAdmin: React.FC = () => {
   const handleAddUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUser.username || !newUser.name || !newUser.password) return;
+    if (newUser.password.trim().length < 10) {
+      setFeedback({
+        type: 'error',
+        msg: isBn ? 'পাসওয়ার্ড কমপক্ষে ১০ অক্ষরের হতে হবে।' : 'Password must be at least 10 characters long.',
+      });
+      setTimeout(() => setFeedback({ type: 'idle', msg: '' }), 3500);
+      return;
+    }
 
     try {
       if (addUser) {
-        await addUser(newUser);
+        const res = await addUser(newUser);
+        if (res && (res as any).success === false) {
+          setFeedback({
+            type: 'error',
+            msg: (res as any).message || (isBn ? BN_DICT['failed_to_create_user'] : EN_DICT['failed_to_create_user']),
+          });
+          setTimeout(() => setFeedback({ type: 'idle', msg: '' }), 3500);
+          return;
+        }
       }
       setIsAddUserOpen(false);
       setNewUser({ username: '', name: '', role: 'teacher', password: '', isActive: true });
@@ -430,7 +446,7 @@ export const SystemAdmin: React.FC = () => {
 
       {/* TAB 3: Access Control & Staff Logins */}
       {activeTab === 'users' && (
-        <AccessControlManager />
+        <AccessControlManager onOpenAddUser={() => setIsAddUserOpen(true)} />
       )}
 
       {/* Add User Modal */}
@@ -483,17 +499,18 @@ export const SystemAdmin: React.FC = () => {
                     <option value="admin">Admin</option>
                     <option value="teacher">Teacher</option>
                     <option value="accountant">Accountant</option>
+                    <option value="staff">Staff</option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">{isBn ? BN_DICT['login_password'] : EN_DICT['login_password']}</label>
                   <input 
-                    type="text" 
+                    type="password" 
                     required 
-                    minLength={4}
+                    minLength={10}
                     value={newUser.password}
                     onChange={e => setNewUser({...newUser, password: e.target.value})}
-                    placeholder="Min. 4 chars"
+                    placeholder={isBn ? 'কমপক্ষে ১০ অক্ষর' : 'Min. 10 chars'}
                     className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
                   />
                 </div>

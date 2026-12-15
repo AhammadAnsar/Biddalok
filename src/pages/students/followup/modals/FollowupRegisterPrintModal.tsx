@@ -6,6 +6,7 @@ import { MappedVisit } from '../utils/followupPdfExport';
 import { OfficialFollowupRegisterDoc } from '../components/OfficialFollowupRegisterDoc';
 import { downloadMultiPageDocumentPDF } from '../../../../utils/pdfGenerator';
 import { toBengaliNumber, getBengaliInstitutionAcronym } from '../../../../utils/bengaliUtils';
+import { toast } from '../../../../utils/toast';
 
 interface FollowupRegisterPrintModalProps {
   isOpen: boolean;
@@ -63,7 +64,7 @@ export const FollowupRegisterPrintModal: React.FC<FollowupRegisterPrintModalProp
       setTimeout(() => setDownloadSuccess(false), 4000);
     } catch (err) {
       console.error('PDF export failed:', err);
-      alert(isBn ? BN_DICT['failed_to_export_pdf_please_tr'] : EN_DICT['failed_to_export_pdf_please_tr']);
+      toast.error(isBn ? BN_DICT['failed_to_export_pdf_please_tr'] : EN_DICT['failed_to_export_pdf_please_tr']);
     } finally {
       setIsGeneratingPdf(false);
     }

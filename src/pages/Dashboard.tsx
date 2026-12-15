@@ -58,8 +58,6 @@ const Dashboard: React.FC = () => {
       if (dp) activeModules = dp.allowedModules;
     }
 
-    if (!activeModules) return true;
-
     let requiredModuleId = '';
     if (path.startsWith('/students')) requiredModuleId = 'students';
     else if (path.startsWith('/academic')) requiredModuleId = 'academic';
@@ -67,12 +65,39 @@ const Dashboard: React.FC = () => {
     else if (path.startsWith('/testimonial')) requiredModuleId = 'testimonial';
     else if (path.startsWith('/hr')) requiredModuleId = 'hr';
     else if (path.startsWith('/committee')) requiredModuleId = 'committee';
+    else if (path.startsWith('/finance')) requiredModuleId = 'finance';
+    else if (path.startsWith('/communication')) requiredModuleId = 'communication';
+    else if (path.startsWith('/reports')) requiredModuleId = 'reports';
     else if (path.startsWith('/institution')) requiredModuleId = 'institution';
+    else if (path.startsWith('/website')) requiredModuleId = 'website';
     else if (path.startsWith('/system')) requiredModuleId = 'system';
     else if (path.startsWith('/activities')) requiredModuleId = 'activities';
+    else if (path.startsWith('/support')) requiredModuleId = 'support';
     else if (path === '/') requiredModuleId = 'dashboard';
 
-    if (!requiredModuleId) return true;
+    const roleAllowedMap: Record<string, string[]> = {
+      dashboard: ['super_admin', 'admin', 'teacher', 'accountant', 'staff'],
+      students: ['super_admin', 'admin', 'teacher', 'accountant', 'staff'],
+      academic: ['super_admin', 'admin', 'teacher'],
+      examination: ['super_admin', 'admin', 'teacher'],
+      testimonial: ['super_admin', 'admin', 'teacher'],
+      hr: ['super_admin', 'admin', 'teacher', 'accountant', 'staff'],
+      committee: ['super_admin', 'admin', 'teacher', 'staff'],
+      finance: ['super_admin', 'admin', 'accountant'],
+      communication: ['super_admin', 'admin', 'teacher'],
+      reports: ['super_admin', 'admin', 'teacher', 'accountant'],
+      activities: ['super_admin', 'admin', 'teacher', 'staff'],
+      institution: ['super_admin', 'admin'],
+      website: ['super_admin', 'admin'],
+      system: ['super_admin'],
+      support: ['super_admin', 'admin', 'teacher', 'accountant', 'staff']
+    };
+
+    if (requiredModuleId && roleAllowedMap[requiredModuleId] && !roleAllowedMap[requiredModuleId].includes(activeRole)) {
+      return false;
+    }
+
+    if (!activeModules || !requiredModuleId || requiredModuleId === 'support') return true;
     if (requiredModuleId === 'committee' && activeModules.includes('hr')) return true;
     return activeModules.includes(requiredModuleId);
   };

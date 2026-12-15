@@ -38,7 +38,15 @@ import {
   TransferApplication,
   TransferCertificateRecord,
   TransferDeliveryRecord,
-  DocumentSequenceCounter
+  DocumentSequenceCounter,
+  PromotionBatchRecord,
+  InternalTransferRecord,
+  DisciplineIncidentRecord,
+  AlumniRecord,
+  HostelBuilding,
+  HostelRoom,
+  HostelAllocation,
+  ExamOperationRecord
 } from '../types';
 
 export class BiddalokDB extends Dexie {
@@ -121,6 +129,16 @@ export class BiddalokDB extends Dexie {
   transferCertificates!: Table<TransferCertificateRecord, string>;
   transferDeliveries!: Table<TransferDeliveryRecord, string>;
   documentSequences!: Table<DocumentSequenceCounter, string>;
+
+  // Activated Institutional ERP Modules Tables (Version 19)
+  promotionBatches!: Table<PromotionBatchRecord, string>;
+  internalTransfers!: Table<InternalTransferRecord, string>;
+  disciplineRecords!: Table<DisciplineIncidentRecord, string>;
+  alumniRecords!: Table<AlumniRecord, string>;
+  hostelBuildings!: Table<HostelBuilding, string>;
+  hostelRooms!: Table<HostelRoom, string>;
+  hostelAllocations!: Table<HostelAllocation, string>;
+  examOperationRecords!: Table<ExamOperationRecord, string>;
   
   constructor() {
     super('BiddalokDB');
@@ -537,6 +555,26 @@ export class BiddalokDB extends Dexie {
         'id, &certificateId, applicationId, institutionId, studentId, deliveryDate, confirmationStatus, [institutionId+confirmationStatus], [institutionId+deliveryDate]',
       documentSequences:
         'id, &scopeKey, year'
+    });
+
+    // Version 19 (Activated ERP Modules: Promotion, Internal Transfer, Discipline, Alumni, Hostel & Exam Operations)
+    this.version(19).stores({
+      promotionBatches:
+        'id, batchNo, fromSession, toSession, fromClassId, toClassId, examTermId, createdAt',
+      internalTransfers:
+        'id, orderNo, studentId, transferType, effectiveDate, fromClassId, toClassId, createdAt',
+      disciplineRecords:
+        'id, &caseNo, studentId, classId, sessionId, category, severity, status, incidentDate, [studentId+status]',
+      alumniRecords:
+        'id, studentId, graduationYear, passingExam, gender, isNotable, [graduationYear+passingExam]',
+      hostelBuildings:
+        'id, code, type, wardenStaffId, status',
+      hostelRooms:
+        'id, buildingId, roomNumber, status, &[buildingId+roomNumber]',
+      hostelAllocations:
+        'id, allocationNo, buildingId, roomId, studentId, sessionId, status, [buildingId+status], [roomId+status], [studentId+status]',
+      examOperationRecords:
+        'id, examId, recordType, roomId, staffId, date, [examId+recordType]'
     });
   }
 }
@@ -1341,6 +1379,14 @@ export async function clearAllDexieTables(): Promise<void> {
       db.transferCertificates.clear(),
       db.transferDeliveries.clear(),
       db.documentSequences.clear(),
+      db.promotionBatches.clear(),
+      db.internalTransfers.clear(),
+      db.disciplineRecords.clear(),
+      db.alumniRecords.clear(),
+      db.hostelBuildings.clear(),
+      db.hostelRooms.clear(),
+      db.hostelAllocations.clear(),
+      db.examOperationRecords.clear(),
     ]);
     console.log('[DexieSync] All Dexie tables cleared with 100% domain coverage.');
   } catch (error) {

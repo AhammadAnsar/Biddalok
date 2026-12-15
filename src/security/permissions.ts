@@ -16,6 +16,7 @@ export type ViewPermission =
   | 'view:scholarships'
   | 'view:communication'
   | 'view:activities'
+  | 'view:reports'
   | 'view:support'
   | 'view:institution'
   | 'view:website'
@@ -27,6 +28,10 @@ export type ActionPermission =
   | 'students:delete'
   | 'students:import'
   | 'students:export'
+  | 'students:promote'
+  | 'students:transfer'
+  | 'students:discipline'
+  | 'students:alumni'
   | 'withdrawal:view'
   | 'withdrawal:create'
   | 'withdrawal:review'
@@ -72,6 +77,7 @@ export type ActionPermission =
   | 'cca:verify_assembly'
   | 'institution:edit_settings'
   | 'institution:edit_branding'
+  | 'institution:hostel'
   | 'website:manage'
   | 'website:publish'
   | 'website:deploy'
@@ -108,6 +114,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:scholarships',
     'view:communication',
     'view:activities',
+    'view:reports',
     'view:support',
     'view:institution',
     'view:website',
@@ -118,6 +125,10 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'students:delete',
     'students:import',
     'students:export',
+    'students:promote',
+    'students:transfer',
+    'students:discipline',
+    'students:alumni',
     'withdrawal:view',
     'withdrawal:create',
     'withdrawal:review',
@@ -163,6 +174,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'cca:verify_assembly',
     'institution:edit_settings',
     'institution:edit_branding',
+    'institution:hostel',
     'website:manage',
     'website:publish',
     'website:deploy',
@@ -188,6 +200,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:scholarships',
     'view:communication',
     'view:activities',
+    'view:reports',
     'view:support',
     'view:institution',
     'view:website',
@@ -197,6 +210,10 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'students:delete',
     'students:import',
     'students:export',
+    'students:promote',
+    'students:transfer',
+    'students:discipline',
+    'students:alumni',
     'withdrawal:view',
     'withdrawal:create',
     'withdrawal:review',
@@ -241,6 +258,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'cca:manage_assembly',
     'cca:verify_assembly',
     'institution:edit_settings',
+    'institution:hostel',
     'website:manage',
     'website:publish',
     'website:deploy',
@@ -260,8 +278,11 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:scholarships',
     'view:communication',
     'view:activities',
+    'view:reports',
     'view:support',
     // Teacher specific actions (can draft/prepare HSP & TC applications, NOT approve/issue)
+    'students:discipline',
+    'students:alumni',
     'withdrawal:view',
     'withdrawal:create',
     'withdrawal:review',
@@ -286,6 +307,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:students',
     'view:finance',
     'view:hr',
+    'view:reports',
     'view:support',
     // Accountant actions (can verify financial clearance & export register, NOT approve/issue)
     'withdrawal:view',
@@ -331,6 +353,7 @@ export const MODULE_VIEW_PERMISSION_MAP: Record<string, ViewPermission> = {
   scholarships: 'view:scholarships',
   communication: 'view:communication',
   activities: 'view:activities',
+  reports: 'view:reports',
   support: 'view:support',
   institution: 'view:institution',
   website: 'view:website',

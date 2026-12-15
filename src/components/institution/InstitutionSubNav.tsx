@@ -1,12 +1,12 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { Info, MapPin, Layers } from 'lucide-react';
+import { Info, MapPin, Layers, Building2 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 
 /**
  * Shared sub-navigation bar for Institution settings pages.
  * Eliminates verbatim copy-pasted tab bars across InstitutionSettings,
- * AddressManagement, and MasterDataSettings.
+ * AddressManagement, MasterDataSettings, and HostelManagementPage.
  */
 export const InstitutionSubNav: React.FC = () => {
   const location = useLocation();
@@ -31,6 +31,12 @@ export const InstitutionSubNav: React.FC = () => {
       labelBn: 'মাস্টার ডাটা সেটিংস',
       labelEn: 'Master Data Settings',
       icon: Layers,
+    },
+    {
+      to: '/institution/hostel',
+      labelBn: 'হোস্টেল ও আবাসন',
+      labelEn: 'Hostel & Dormitory',
+      icon: Building2,
     },
   ];
 

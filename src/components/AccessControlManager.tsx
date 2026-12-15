@@ -8,15 +8,24 @@ const MODULES = [
  { id: 'dashboard', labelBn: 'ড্যাশবোর্ড', labelEn: 'Dashboard' },
  { id: 'students', labelBn: 'শিক্ষার্থী ব্যবস্থাপনা', labelEn: 'Students' },
  { id: 'academic', labelBn: 'একাডেমিক কাঠামো', labelEn: 'Academic' },
+ { id: 'activities', labelBn: 'সহ-পাঠক্রমিক কার্যক্রম', labelEn: 'Co-Curricular' },
  { id: 'examination', labelBn: 'পরীক্ষা ও ফলাফল', labelEn: 'Examination' },
- { id: 'testimonial', labelBn: 'প্রশংসাপত্র', labelEn: 'Testimonial' },
+ { id: 'testimonial', labelBn: 'প্রশংসাপত্র ও প্রত্যয়ন', labelEn: 'Testimonial' },
+ { id: 'communication', labelBn: 'যোগাযোগ ও পত্রালাপ', labelEn: 'Communication' },
  { id: 'hr', labelBn: 'শিক্ষক ও কর্মচারী (HR)', labelEn: 'Human Resources' },
- { id: 'committee', labelBn: 'কমিটি (SMC)', labelEn: 'Committee' },
- { id: 'institution', labelBn: 'প্রতিষ্ঠান সেটিংস', labelEn: 'Institution' },
+ { id: 'committee', labelBn: 'পরিচালনা কমিটি (SMC)', labelEn: 'Committee' },
+ { id: 'finance', labelBn: 'অর্থ ও হিসাব (Finance)', labelEn: 'Finance & Accounts' },
+ { id: 'reports', labelBn: 'রিপোর্ট ও বিশ্লেষণ', labelEn: 'Reports & Analytics' },
+ { id: 'institution', labelBn: 'প্রতিষ্ঠান ও হোস্টেল', labelEn: 'Institution & Hostel' },
+ { id: 'website', labelBn: 'ওয়েবসাইট ম্যানেজমেন্ট', labelEn: 'Website' },
  { id: 'system', labelBn: 'সিস্টেম অ্যাডমিন', labelEn: 'System Admin' }
 ];
 
-export const AccessControlManager: React.FC = () => {
+interface AccessControlManagerProps {
+ onOpenAddUser?: () => void;
+}
+
+export const AccessControlManager: React.FC<AccessControlManagerProps> = ({ onOpenAddUser }) => {
  const { language, staffDesignations, designationPermissions, updateDesignationPermission } = useAppStore();
  const { users, removeUser, updateUserRole, resetAuth } = useAuthStore();
  const isBn = language === 'bn';
@@ -206,13 +215,23 @@ export const AccessControlManager: React.FC = () => {
 
  {activeTab === 'users' && (
  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
- <div className="p-6 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+ <div className="p-6 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
  <div>
  <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
  <Users className="w-5 h-5 text-indigo-500" />
  {isBn ? BN_DICT['admins_users_list'] : EN_DICT['admins_users_list']}
  </h3>
  </div>
+ {onOpenAddUser && (
+ <button
+ type="button"
+ onClick={onOpenAddUser}
+ className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+ >
+ <UserCheck className="w-4 h-4" />
+ <span>{isBn ? 'নতুন ইউজার যুক্ত করুন' : 'Add New User'}</span>
+ </button>
+ )}
  </div>
  <div className="overflow-x-auto">
  <table className="w-full text-left border-collapse">

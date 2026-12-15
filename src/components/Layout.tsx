@@ -61,11 +61,16 @@ const SUBROUTE_LABELS: Record<string, { bn: string; en: string }> = {
   'id-card': { bn: 'আইডি কার্ড', en: 'ID Cards' },
   scholarships: { bn: 'বৃত্তি ও উপবৃত্তি', en: 'Scholarships' },
   withdrawal: { bn: 'ছাড়পত্র (TC)', en: 'Transfer / TC' },
+  promotion: { bn: 'শিক্ষার্থী প্রমোশন', en: 'Student Promotion' },
+  transfer: { bn: 'অভ্যন্তরীণ বদলি', en: 'Internal Transfer' },
+  discipline: { bn: 'শৃঙ্খলা ও আচরণ', en: 'Student Discipline' },
+  alumni: { bn: 'প্রাক্তন শিক্ষার্থী (অ্যালামনাই)', en: 'Alumni Directory' },
   'class-section': { bn: 'শ্রেণি ও শাখা', en: 'Classes & Sections' },
   curriculum: { bn: 'কারিকুলাম ও বিষয়', en: 'Curriculum' },
   settings: { bn: 'প্রতিষ্ঠান সেটিংস', en: 'Institution Settings' },
   'master-data': { bn: 'মাস্টার ডাটা', en: 'Master Data' },
   address: { bn: 'ঠিকানা ব্যবস্থাপনা', en: 'Address Manager' },
+  hostel: { bn: 'হোস্টেল ও আবাসন', en: 'Hostel & Dormitory' },
   staff: { bn: 'শিক্ষক ও কর্মচারী', en: 'Staff' }
 };
 
@@ -229,7 +234,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         sectionBn: 'মূল কার্যক্রম',
         sectionEn: 'Core Operations',
         group: 'core',
-        roles: ['super_admin', 'admin', 'teacher']
+        roles: ['super_admin', 'admin', 'teacher', 'staff']
       },
       {
         id: 'examination',

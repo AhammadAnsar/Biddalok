@@ -26,6 +26,7 @@ const Institution = lazyWithRetry(() => import('./pages/Institution'));
 const InstitutionSettings = lazyWithRetry(() => import('./pages/InstitutionSettings'));
 const MasterDataSettingsPage = lazyWithRetry(() => import('./pages/MasterDataSettings'));
 const AddressManagement = lazyWithRetry(() => import('./pages/AddressManagement'));
+const HostelManagementPage = lazyWithRetry(() => import('./pages/institution/HostelManagementPage'));
 
 const StudentsHome = lazyWithRetry(() => import('./pages/StudentsHome'));
 const AdmissionEnrollment = lazyWithRetry(() => import('./pages/AdmissionEnrollment'));
@@ -36,6 +37,10 @@ const StudentFollowup = lazyWithRetry(() => import('./pages/students/followup/St
 const StudentIdCard = lazyWithRetry(() => import('./pages/StudentIdCard').then(m => ({ default: m.StudentIdCard })));
 const ScholarshipsHome = lazyWithRetry(() => import('./pages/scholarships/ScholarshipsHome'));
 const StudentWithdrawalPage = lazyWithRetry(() => import('./pages/students/withdrawal/StudentWithdrawalPage'));
+const StudentPromotionPage = lazyWithRetry(() => import('./pages/students/promotion/StudentPromotionPage'));
+const StudentTransferPage = lazyWithRetry(() => import('./pages/students/transfer/StudentTransferPage'));
+const StudentDisciplinePage = lazyWithRetry(() => import('./pages/students/discipline/StudentDisciplinePage'));
+const StudentAlumniPage = lazyWithRetry(() => import('./pages/students/alumni/StudentAlumniPage'));
 
 const Testimonial = lazyWithRetry(() => import('./pages/Testimonial'));
 const Communication = lazyWithRetry(() => import('./pages/communication/Communication'));
@@ -302,16 +307,17 @@ export default function App() {
               
               {/* Institution Routes - Admins Only */}
               <Route path="/institution" element={<RequireRole allowedRoles={['super_admin', 'admin']}><Institution /></RequireRole>} />
-              <Route path="/institution/settings" element={<RequireRole allowedRoles={['super_admin']}><InstitutionSettings /></RequireRole>} />
+              <Route path="/institution/settings" element={<RequireRole allowedRoles={['super_admin', 'admin']}><InstitutionSettings /></RequireRole>} />
               <Route path="/institution/master-data" element={<RequireRole allowedRoles={['super_admin', 'admin']}><MasterDataSettingsPage /></RequireRole>} />
               <Route path="/institution/bank-payment" element={<Navigate to="/institution/master-data" replace />} />
               <Route path="/institution/address" element={<RequireRole allowedRoles={['super_admin', 'admin']}><AddressManagement /></RequireRole>} />
+              <Route path="/institution/hostel" element={<RequireRole allowedRoles={['super_admin', 'admin']}><HostelManagementPage /></RequireRole>} />
               <Route path="/system/master-data" element={<Navigate to="/institution/master-data" replace />} />
               
               {/* Student Routes */}
-              <Route path="/students" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><StudentsHome /></RequireRole>} />
+              <Route path="/students" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><StudentsHome /></RequireRole>} />
               <Route path="/students/admission" element={<RequireRole allowedRoles={['super_admin', 'admin']}><AdmissionEnrollment /></RequireRole>} />
-              <Route path="/students/list" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><Students /></RequireRole>} />
+              <Route path="/students/list" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><Students /></RequireRole>} />
               <Route path="/students/attendance" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><StudentAttendanceWorkspace /></RequireRole>} />
               <Route path="/students/guardian" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><GuardianWorkspace /></RequireRole>} />
               <Route path="/students/followup" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><StudentFollowup /></RequireRole>} />
@@ -319,6 +325,10 @@ export default function App() {
               <Route path="/students/id-card" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><StudentIdCard /></RequireRole>} />
               <Route path="/students/scholarships" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><ScholarshipsHome /></RequireRole>} />
               <Route path="/students/withdrawal" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><StudentWithdrawalPage /></RequireRole>} />
+              <Route path="/students/promotion" element={<RequireRole allowedRoles={['super_admin', 'admin']}><StudentPromotionPage /></RequireRole>} />
+              <Route path="/students/transfer" element={<RequireRole allowedRoles={['super_admin', 'admin']}><StudentTransferPage /></RequireRole>} />
+              <Route path="/students/discipline" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><StudentDisciplinePage /></RequireRole>} />
+              <Route path="/students/alumni" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><StudentAlumniPage /></RequireRole>} />
               
               {/* Testimonial & Certificates */}
               <Route path="/testimonial" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><Testimonial /></RequireRole>} />
@@ -340,10 +350,10 @@ export default function App() {
               <Route path="/exam/certificates" element={<Navigate to="/exam?tab=certificates" replace />} />
               
               {/* HR / Admin / Finance */}
-              <Route path="/hr" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><HumanResources /></RequireRole>} />
-              <Route path="/hr/staff" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><HumanResources /></RequireRole>} />
+              <Route path="/hr" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><HumanResources /></RequireRole>} />
+              <Route path="/hr/staff" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><HumanResources /></RequireRole>} />
               <Route path="/hr/committee" element={<Navigate to="/committee" replace />} />
-              <Route path="/hr/*" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><HumanResources /></RequireRole>} />
+              <Route path="/hr/*" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><HumanResources /></RequireRole>} />
 
               {/* Standalone Managing Committee (ব্যবস্থাপনা কমিটি) Module */}
               <Route path="/committee" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'staff']}><CommitteeModule /></RequireRole>} />
@@ -357,10 +367,10 @@ export default function App() {
               <Route path="/migration" element={<RequireRole allowedRoles={['super_admin']}><MigrationHub /></RequireRole>} />
               
               {/* General Support */}
-              <Route path="/support" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><Support /></RequireRole>} />
+              <Route path="/support" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><Support /></RequireRole>} />
               
-              {/* Placeholder routes left un-restricted for now */}
-              <Route path="/activities" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><Activities /></RequireRole>} />
+              {/* Operational Modules */}
+              <Route path="/activities" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'staff']}><Activities /></RequireRole>} />
               <Route path="/website" element={<RequireRole allowedRoles={['super_admin', 'admin']}><Website /></RequireRole>} />
               <Route path="/reports" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><Reports /></RequireRole>} />
 

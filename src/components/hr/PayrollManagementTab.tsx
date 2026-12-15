@@ -15,20 +15,25 @@ import {
 import { toast } from '../../utils/toast';
 
 export const PayrollManagementTab: React.FC = () => {
-  const { staff, institution, whiteLabel, payrollMonthlySheets, updatePayrollSheet } = useAppStore();
+  const { staff, institution, whiteLabel, payrollMonthlySheets, addPayrollSheet, updatePayrollSheet } = useAppStore();
 
-  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7)); // Defaults to current YYYY-MM dynamically, removing 2026-02 hardcode
+  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [activeSheet, setActiveSheet] = useState<any>(null);
   
-  // Fetch active run for month
+  // Fetch active run for month using valid compound key array [month, runScope]
   const activeRun = useLiveQuery(async () => {
-    return await db.payrollRuns.where('[month+runScope]').equals(selectedMonth + 'all').first() || null;
+    const runs = await db.payrollRuns.where('[month+runScope]').equals([selectedMonth, 'all']).toArray();
+    return runs.find(r => r.state !== 'reversed') || runs[0] || null;
   }, [selectedMonth]);
 
   const activeSlips = useLiveQuery(async () => {
     if (!activeRun) return [];
     return await db.payrollSlips.where('runId').equals(activeRun.id).toArray();
   }, [activeRun]);
+
+  useEffect(() => {
+    setActiveSheet(null);
+  }, [selectedMonth]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'paid' | 'pending'>('all');
@@ -40,66 +45,192 @@ export const PayrollManagementTab: React.FC = () => {
 
   const appName = whiteLabel?.enabled && whiteLabel.appName ? whiteLabel.appName : (institution?.name || 'Biddalok ERP');
 
-  // Generate or Fetch Sheet for selected month
+  const formatMonthNameBn = (ym: string) => {
+    const [yr, mo] = ym.split('-');
+    const names = ['জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন', 'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর'];
+    const idx = Math.max(0, Math.min(11, (parseInt(mo, 10) || 1) - 1));
+    return `${names[idx]} ${yr}`;
+  };
+
+  // Generate or Refresh Sheet for selected month
   const handleGenerateSheet = async () => {
     try {
-      // Create a default zero-allowance test policy if none exists
       let policy = await db.payPolicies.orderBy('effectiveDate').last();
       if (!policy) {
         policy = {
-          id: 'policy_test_v1',
-          effectiveDate: new Date().toISOString().split('T')[0],
+          id: 'policy_standard_v1',
+          effectiveDate: `${selectedMonth}-01`,
           currencyRounding: 'none',
           allowances: [],
           deductions: []
         };
-        await db.payPolicies.add(policy);
+        await db.payPolicies.put(policy);
       }
 
-      const activeStaffIds = (staff || []).map(s => s.id);
-      
-      await createPayrollRun(
-        selectedMonth, 
-        'all', 
-        'fp_current', 
-        policy.id,
-        activeStaffIds
+      const eligibleStaff = (staff || []).filter(
+        s => !s.status || s.status === 'active' || s.status === 'on_leave'
       );
-      toast.success('বেতন শিট সফলভাবে তৈরি হয়েছে');
+
+      // Auto-provision active employmentTerms for staff missing one so createPayrollRun includes all active staff
+      for (const s of eligibleStaff) {
+        const terms = await db.employmentTerms.where('staffId').equals(s.id).toArray();
+        if (!terms.some(t => t.status === 'active')) {
+          await db.employmentTerms.put({
+            id: `term_${s.id}`,
+            staffId: s.id,
+            employmentType: (s.employmentType as any) || 'permanent',
+            payScale: s.payCode || 'Grade-10',
+            startDate: s.joiningDate || '2020-01-01',
+            status: 'active',
+          } as any);
+        }
+      }
+
+      const existingRuns = await db.payrollRuns.where('[month+runScope]').equals([selectedMonth, 'all']).toArray();
+      let run = existingRuns.find(r => r.state !== 'reversed');
+      if (!run) {
+        run = await createPayrollRun(
+          selectedMonth,
+          'all',
+          `fp_${selectedMonth.slice(0, 4)}`,
+          policy.id,
+          eligibleStaff.map(s => s.id)
+        );
+      }
+
+      const slips = await db.payrollSlips.where('runId').equals(run.id).toArray();
+      const slipByStaff = new Map(slips.map(sl => [sl.staffId, sl]));
+
+      const items: PayrollRecordItem[] = eligibleStaff.map(s => {
+        const slip = slipByStaff.get(s.id);
+        const basic = s.basicSalary ?? (slip ? Math.round(slip.basicSalaryMinor / 100) : 16000);
+        const houseRent = s.houseRent ?? 1000;
+        const medical = s.medicalAllowance ?? 500;
+        const special = s.specialAllowance ?? 0;
+        const gpf = s.gpfDeduction ?? Math.round(basic * 0.1);
+        const welfare = s.welfareDeduction ?? Math.round(basic * 0.04);
+        const otherDed = s.otherDeductions ?? 0;
+        const proration = slip ? slip.prorationFactor : 1;
+        const gross = Math.round((basic + houseRent + medical + special) * proration);
+        const totalDed = Math.round((gpf + welfare + otherDed) * proration);
+        const net = Math.max(0, gross - totalDed);
+        const isPaid = slip?.state === 'paid';
+
+        return {
+          id: `pri_${selectedMonth}_${s.id}`,
+          staffId: s.id,
+          customStaffId: s.customStaffId || s.pdsId || s.id,
+          name: s.name,
+          nameBn: s.nameBn,
+          staffName: s.name,
+          staffNameBn: s.nameBn,
+          designation: s.designation,
+          designationBn: s.designationBn,
+          employmentType: s.employmentType || 'mpo',
+          bankName: s.bankName,
+          bankAccountNumber: s.bankAccountNumber,
+          payCode: s.payCode,
+          basicSalary: basic,
+          houseRent,
+          medicalAllowance: medical,
+          specialAllowance: special,
+          bonus: 0,
+          totalAllowances: houseRent + medical + special,
+          grossSalary: gross,
+          gpfDeduction: gpf,
+          welfareDeduction: welfare,
+          otherDeductions: otherDed,
+          totalDeductions: totalDed,
+          netPayable: net,
+          paymentStatus: isPaid ? 'paid' : 'pending',
+        };
+      });
+
+      const sheetPayload = {
+        id: `pay_${selectedMonth}`,
+        month: selectedMonth,
+        year: selectedMonth.slice(0, 4),
+        monthNameBn: formatMonthNameBn(selectedMonth),
+        totalStaff: items.length,
+        totalBasic: items.reduce((acc, i) => acc + i.basicSalary, 0),
+        totalAllowances: items.reduce((acc, i) => acc + (i.totalAllowances || 0), 0),
+        totalDeductions: items.reduce((acc, i) => acc + i.totalDeductions, 0),
+        totalNetPayable: items.reduce((acc, i) => acc + i.netPayable, 0),
+        status: (items.every(i => i.paymentStatus === 'paid') && items.length > 0 ? 'paid' : 'pending') as any,
+        generatedDate: new Date().toISOString().split('T')[0],
+        items,
+      };
+
+      const existingSheet = (payrollMonthlySheets || []).find(sh => sh.month === selectedMonth);
+      if (existingSheet) {
+        updatePayrollSheet(existingSheet.id, sheetPayload);
+      } else {
+        addPayrollSheet(sheetPayload as any);
+      }
+      setActiveSheet(sheetPayload);
+      toast.success('বেতন শিট সফলভাবে তৈরি ও হালনাগাদ হয়েছে');
     } catch (e: any) {
       toast.error(e.message || 'Failed to generate payroll run');
     }
   };
 
   const handleApproveRun = async () => {
-    if (confirm('Are you sure you want to approve this run? It will accrue balanced journals.')) {
-      try {
-        await approveAndAccruePayroll(activeRun!.id, 'admin');
-        toast.success('Payroll approved and journals accrued.');
-      } catch (e: any) {
-        toast.error(e.message);
-      }
+    if (!activeRun) return;
+    try {
+      await approveAndAccruePayroll(activeRun.id, 'admin');
+      toast.success('বেতন রান অনুমোদিত ও খতিয়ানে সমন্বয় (Accrued) হয়েছে।');
+    } catch (e: any) {
+      toast.error(e.message);
     }
   };
 
   const handleDisburseAll = async () => {
-    if (confirm('আপনি কি এই মাসের সকল শিক্ষক ও কর্মচারীর বেতন পরিশোধিত (Paid) হিসেবে চিহ্নিত করতে চান?')) {
-      try {
-        for (const slip of activeSlips || []) {
-           if (slip.state === 'payment_pending' || slip.state === 'partly_paid') {
-             await disburseSalary(slip.id, slip.netSalaryMinor - slip.paidAmountMinor, 'cash', 'acc_cash', 'BULK', 'bulk_' + slip.id);
-           }
-        }
-        toast.success('সকল শিক্ষক ও কর্মচারীর বেতন সফলভাবে পরিশোধিত হিসেবে চিহ্নিত হয়েছে');
-      } catch (e: any) {
-        toast.error(e.message);
+    try {
+      if (activeRun && activeRun.state === 'draft') {
+        await approveAndAccruePayroll(activeRun.id, 'admin');
       }
+      if (activeRun) {
+        const freshSlips = await db.payrollSlips.where('runId').equals(activeRun.id).toArray();
+        for (const slip of freshSlips) {
+          if (slip.state === 'payment_pending' || slip.state === 'partly_paid') {
+            await disburseSalary(
+              slip.id,
+              slip.netSalaryMinor - slip.paidAmountMinor,
+              'cash',
+              'acc_cash',
+              'BULK',
+              'bulk_' + slip.id
+            );
+          }
+        }
+      }
+      if (currentSheet) {
+        const today = new Date().toISOString().split('T')[0];
+        const paidItems = (currentSheet.items || []).map((it: PayrollRecordItem) => ({
+          ...it,
+          paymentStatus: 'paid' as const,
+          paymentDate: it.paymentDate || today,
+        }));
+        updatePayrollSheet(currentSheet.id, {
+          status: 'paid',
+          items: paidItems,
+        });
+        setActiveSheet({
+          ...currentSheet,
+          status: 'paid',
+          state: 'paid',
+          items: paidItems,
+        });
+      }
+      toast.success('সকল শিক্ষক ও কর্মচারীর বেতন সফলভাবে পরিশোধিত হিসেবে চিহ্নিত হয়েছে');
+    } catch (e: any) {
+      toast.error(e.message);
     }
   };
 
   const handleToggleIndividualPayment = (itemId: string) => {
     if (!currentSheet) return;
-    const updatedItems = currentSheet.items.map(item => {
+    const updatedItems = currentSheet.items.map((item: PayrollRecordItem) => {
       if (item.id === itemId) {
         const isPaid = item.paymentStatus === 'paid';
         return {
@@ -111,7 +242,7 @@ export const PayrollManagementTab: React.FC = () => {
       return item;
     });
 
-    const allPaid = updatedItems.every(i => i.paymentStatus === 'paid');
+    const allPaid = updatedItems.every((i: PayrollRecordItem) => i.paymentStatus === 'paid');
     const newStatus = allPaid ? 'paid' : 'pending';
 
     updatePayrollSheet(currentSheet.id, {
@@ -126,7 +257,7 @@ export const PayrollManagementTab: React.FC = () => {
     });
   };
 
-  const currentSheet = activeSheet || (payrollMonthlySheets || []).find(s => s.month === selectedMonth) || (payrollMonthlySheets || [])[0];
+  const currentSheet = activeSheet || (payrollMonthlySheets || []).find(s => s.month === selectedMonth) || null;
 
   // Filtered items
   const filteredItems = (currentSheet?.items || []).filter(item => {
@@ -224,6 +355,16 @@ export const PayrollManagementTab: React.FC = () => {
             <RefreshCw className="w-4 h-4" />
             <span>বেতন শিট তৈরি / রিফ্রেশ</span>
           </button>
+
+          {activeRun && activeRun.state === 'draft' && (
+            <button
+              onClick={handleApproveRun}
+              className="px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl flex items-center gap-1.5 transition-colors shrink-0"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>অনুমোদন (Accrue)</span>
+            </button>
+          )}
 
           {currentSheet && (
             <>

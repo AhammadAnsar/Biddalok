@@ -182,6 +182,14 @@ export interface BackupPayload {
   transferCertificates?: TransferCertificateRecord[];
   transferDeliveries?: TransferDeliveryRecord[];
   documentSequences?: DocumentSequenceCounter[];
+  promotionBatches?: any[];
+  internalTransfers?: any[];
+  disciplineRecords?: any[];
+  alumniRecords?: any[];
+  hostelBuildings?: any[];
+  hostelRooms?: any[];
+  hostelAllocations?: any[];
+  examOperationRecords?: any[];
   documents?: BackupDocumentRecord[];
   mediaFiles?: Record<string, string>;
   communicationDrafts: any[];
@@ -191,6 +199,7 @@ export interface BackupPayload {
     scholarshipFormSettings?: any;
     withdrawalSettings?: any;
     publicWebsiteSnapshot?: any;
+    testimonialExams?: any;
   };
   authData: BackupAuthData;
   auditEvents: AuditLogEntry[];

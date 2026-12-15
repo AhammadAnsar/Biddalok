@@ -26,17 +26,19 @@ interface SeatAllocation {
 export interface SeatPlanningProps {
   initialClass?: string;
   initialExamId?: string;
+  initialViewMode?: 'grid' | 'stickers';
   hideTopHeader?: boolean;
 }
 
 export const SeatPlanning: React.FC<SeatPlanningProps> = ({
   initialClass,
   initialExamId,
+  initialViewMode = 'grid',
   hideTopHeader = false
 }) => {
   const { 
     language, institution, examTerms, academicClasses, 
-    academicSections, students, rooms 
+    students, rooms, addRoom, updateRoom, deleteRoom
   } = useAppStore();
 
   const isBn = language === 'bn';
@@ -58,7 +60,13 @@ export const SeatPlanning: React.FC<SeatPlanningProps> = ({
   const [benchesCount, setBenchesCount] = useState<number>(rooms?.[0]?.benchesCount || 15);
   const [seatsPerBench, setSeatsPerBench] = useState<number>(rooms?.[0]?.benchCapacity || 2);
 
-  const [viewMode, setViewMode] = useState<'grid' | 'stickers'>('grid');
+  const [viewMode, setViewMode] = useState<'grid' | 'stickers'>(initialViewMode);
+  const [isRoomModalOpen, setIsRoomModalOpen] = useState(false);
+  const [editingRoomId, setEditingRoomId] = useState<string | null>(null);
+  const [rmName, setRmName] = useState('');
+  const [rmNameBn, setRmNameBn] = useState('');
+  const [rmBenches, setRmBenches] = useState(15);
+  const [rmBenchCap, setRmBenchCap] = useState(2);
 
   // Sync props
   React.useEffect(() => {
@@ -67,6 +75,9 @@ export const SeatPlanning: React.FC<SeatPlanningProps> = ({
   React.useEffect(() => {
     if (initialExamId !== undefined) setSelectedExamId(initialExamId);
   }, [initialExamId]);
+  React.useEffect(() => {
+    setViewMode(initialViewMode);
+  }, [initialViewMode]);
 
   const selectedExam = (examTerms || []).find(t => t.id === selectedExamId);
 
@@ -263,6 +274,22 @@ export const SeatPlanning: React.FC<SeatPlanningProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingRoomId(null);
+                setRmName('');
+                setRmNameBn('');
+                setRmBenches(15);
+                setRmBenchCap(2);
+                setIsRoomModalOpen(true);
+              }}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600" />
+              <span>{isBn ? 'কক্ষ সেটআপ' : 'Rooms'}</span>
+            </button>
+
             <div className="flex bg-slate-100 p-0.5 rounded-lg border border-slate-200">
               <button
                 type="button"
@@ -453,6 +480,163 @@ export const SeatPlanning: React.FC<SeatPlanningProps> = ({
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Room Management Modal */}
+      {isRoomModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 print:hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">
+                {isBn ? 'পরীক্ষা কক্ষ ও বেঞ্চ ব্যবস্থাপনা' : 'Manage Examination Rooms'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsRoomModalOpen(false)}
+                className="px-2 py-1 rounded text-xs font-bold text-slate-500 hover:bg-slate-100"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-4 space-y-4 overflow-y-auto">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!rmName.trim()) return;
+                  const cap = Math.max(1, rmBenches) * Math.max(1, rmBenchCap);
+                  if (editingRoomId) {
+                    updateRoom(editingRoomId, {
+                      name: rmName.trim(),
+                      nameBn: rmNameBn.trim() || rmName.trim(),
+                      benchesCount: rmBenches,
+                      benchCapacity: rmBenchCap,
+                      capacity: cap,
+                    });
+                  } else {
+                    addRoom({
+                      id: `room_${Date.now()}`,
+                      name: rmName.trim(),
+                      nameBn: rmNameBn.trim() || rmName.trim(),
+                      benchesCount: rmBenches,
+                      benchCapacity: rmBenchCap,
+                      capacity: cap,
+                    });
+                  }
+                  setEditingRoomId(null);
+                  setRmName('');
+                  setRmNameBn('');
+                }}
+                className="grid grid-cols-2 gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs"
+              >
+                <input
+                  type="text"
+                  required
+                  value={rmName}
+                  onChange={(e) => setRmName(e.target.value)}
+                  placeholder={isBn ? 'কক্ষ নাম (EN) যেমন: Room 101' : 'Room Name (EN)'}
+                  className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+                <input
+                  type="text"
+                  value={rmNameBn}
+                  onChange={(e) => setRmNameBn(e.target.value)}
+                  placeholder={isBn ? 'কক্ষ নাম (বাংলা) যেমন: কক্ষ ১০১' : 'Room Name (BN)'}
+                  className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5"
+                />
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-600 font-semibold">{isBn ? 'বেঞ্চ:' : 'Benches:'}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    value={rmBenches}
+                    onChange={(e) => setRmBenches(Number(e.target.value) || 15)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 font-mono"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-600 font-semibold">{isBn ? 'আসন/বেঞ্চ:' : 'Seats:'}</span>
+                  <select
+                    value={rmBenchCap}
+                    onChange={(e) => setRmBenchCap(Number(e.target.value) || 2)}
+                    className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 font-mono"
+                  >
+                    <option value={1}>1</option>
+                    <option value={2}>2</option>
+                    <option value={3}>3</option>
+                  </select>
+                </div>
+                <div className="col-span-2 flex justify-end gap-2">
+                  {editingRoomId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingRoomId(null);
+                        setRmName('');
+                        setRmNameBn('');
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white font-semibold"
+                    >
+                      {isBn ? 'নতুন মোড' : 'Cancel Edit'}
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold hover:bg-indigo-700"
+                  >
+                    {editingRoomId
+                      ? isBn
+                        ? 'হালনাগাদ করুন'
+                        : 'Update Room'
+                      : isBn
+                      ? '+ কক্ষ যোগ করুন'
+                      : '+ Add Room'}
+                  </button>
+                </div>
+              </form>
+
+              <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden text-xs">
+                {(rooms || []).map((r) => (
+                  <div
+                    key={r.id}
+                    className="px-3 py-2 flex items-center justify-between bg-white"
+                  >
+                    <div>
+                      <span className="font-bold text-slate-800">{r.nameBn || r.name}</span>
+                      <span className="text-slate-500 ml-2">
+                        ({r.benchesCount || 15} × {r.benchCapacity || 2} = {r.capacity}{' '}
+                        {isBn ? 'আসন' : 'Seats'})
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingRoomId(r.id);
+                          setRmName(r.name);
+                          setRmNameBn(r.nameBn || '');
+                          setRmBenches(r.benchesCount || 15);
+                          setRmBenchCap(r.benchCapacity || 2);
+                        }}
+                        className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200"
+                      >
+                        {isBn ? 'এডিট' : 'Edit'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteRoom(r.id)}
+                        className="px-2 py-0.5 rounded bg-rose-50 text-rose-600 font-semibold hover:bg-rose-100"
+                      >
+                        {isBn ? 'মুছুন' : 'Delete'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       )}

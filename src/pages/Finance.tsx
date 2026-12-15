@@ -1,74 +1,95 @@
-import React, { useState } from 'react';
-import { SubModuleGrid } from '../components/SubModuleGrid';
-import { getModulesByCategory } from '../data/capabilityRegistry';
-import { FinancialTransactionsLedger } from '../components/finance/FinancialTransactionsLedger';
-import { FinanceDashboardWidget } from '../components/finance/FinanceDashboardWidget';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { BookOpen, CreditCard, DollarSign, FileText } from 'lucide-react';
 import { ModulePageHeader } from '../components/common/ModulePageHeader';
+import { ChartOfAccountsWorkspace } from '../components/finance/ChartOfAccountsWorkspace';
+import { FinanceDashboardWidget } from '../components/finance/FinanceDashboardWidget';
+import { FinancialTransactionsLedger } from '../components/finance/FinancialTransactionsLedger';
+import { StudentFeeCollectionWorkspace } from '../components/finance/StudentFeeCollectionWorkspace';
 import { useAppStore } from '../store/useAppStore';
-import { FileText, LayoutGrid, DollarSign } from 'lucide-react';
+
+type FinanceTab = 'ledger' | 'fees' | 'accounts';
 
 const Finance: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'ledger' | 'modules'>('ledger');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const resolveTab = (raw: string | null): FinanceTab => {
+    if (raw === 'fees' || raw === 'accounts') return raw;
+    return 'ledger';
+  };
+
+  const [activeTab, setActiveTab] = useState<FinanceTab>(() =>
+    resolveTab(searchParams.get('tab'))
+  );
   const isBn = useAppStore((s) => s.language === 'bn');
-  const financeModules = getModulesByCategory('finance');
+
+  useEffect(() => {
+    setActiveTab(resolveTab(searchParams.get('tab')));
+  }, [searchParams]);
+
+  const handleTabChange = (next: FinanceTab) => {
+    setActiveTab(next);
+    setSearchParams({ tab: next }, { replace: true });
+  };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <ModulePageHeader
         icon={<DollarSign className="w-5 h-5 text-indigo-600" />}
         title={isBn ? 'অর্থ ও হিসাব ব্যবস্থাপনা' : 'Finance & Accounts'}
         subtitle={
           isBn
-            ? 'ফি কালেকশন, দৈনিক আয়-ব্যয়, ডিজিটাল ভাউচার খতিয়ান ও আর্থিক প্রতিবেদন।'
-            : 'Fee collection, daily income-expense ledger, vouchers and financial reports.'
+            ? 'দৈনিক আয়-ব্যয় ভাউচার খতিয়ান, শিক্ষার্থী ফি কালেকশন ও মানি রিসিপ্ট এবং ডাবল-এন্ট্রি চার্ট অব অ্যাকাউন্টস।'
+            : 'Daily income-expense voucher ledger, student fee billing & money receipts, and double-entry Chart of Accounts.'
         }
-        actions={
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200/70 overflow-x-auto no-scrollbar scroll-touch max-w-full">
+        tabs={
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setActiveTab('ledger')}
-              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              onClick={() => handleTabChange('ledger')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                 activeTab === 'ledger'
-                  ? 'bg-white text-indigo-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-200/70'
               }`}
             >
               <FileText className="w-3.5 h-3.5 shrink-0" />
-              <span>{isBn ? 'লেনদেন ও ভাউচার লেজার' : 'Transactions Ledger'}</span>
+              <span>{isBn ? 'লেনদেন ও ভাউচার লেজার' : 'Voucher Ledger'}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setActiveTab('modules')}
-              className={`flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'modules'
-                  ? 'bg-white text-indigo-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+              onClick={() => handleTabChange('fees')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'fees'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-200/70'
               }`}
             >
-              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-              <span>{isBn ? `সাব-মডিউল (${financeModules.length})` : `Sub-Modules (${financeModules.length})`}</span>
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
+              <span>{isBn ? 'শিক্ষার্থী ফি ও বকেয়া আদায়' : 'Student Fees & Dues'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleTabChange('accounts')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                activeTab === 'accounts'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-200/70'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>{isBn ? 'চার্ট অব অ্যাকাউন্টস ও রেওয়ামিল' : 'Chart of Accounts'}</span>
             </button>
           </div>
         }
       />
 
-      {/* Financial Summary KPIs */}
       <FinanceDashboardWidget />
 
-      {/* Main Content Area */}
-      {activeTab === 'ledger' ? (
-        <FinancialTransactionsLedger />
-      ) : (
-        <SubModuleGrid
-          hideHeader
-          titleEn="Finance & Accounts Modules"
-          titleBn="অর্থ ও হিসাব মডিউলসমূহ"
-          descriptionEn="Select a sub-module to manage specific financial activities."
-          descriptionBn="নির্দিষ্ট আর্থিক কার্যক্রম পরিচালনা করতে নিচের সাব-মডিউল নির্বাচন করুন।"
-          modules={financeModules}
-        />
-      )}
+      {activeTab === 'ledger' && <FinancialTransactionsLedger />}
+      {activeTab === 'fees' && <StudentFeeCollectionWorkspace />}
+      {activeTab === 'accounts' && <ChartOfAccountsWorkspace />}
     </div>
   );
 };

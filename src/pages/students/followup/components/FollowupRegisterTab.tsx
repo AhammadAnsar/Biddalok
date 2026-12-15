@@ -160,7 +160,7 @@ export const FollowupRegisterTab: React.FC = () => {
   // Direct PDF export
   const handleExportPdf = async () => {
     if (!activeCampaign) {
-      alert(isBn ? BN_DICT['please_select_a_campaign'] : EN_DICT['please_select_a_campaign']);
+      toast.error(isBn ? BN_DICT['please_select_a_campaign'] : EN_DICT['please_select_a_campaign']);
       return;
     }
     try {
@@ -173,7 +173,7 @@ export const FollowupRegisterTab: React.FC = () => {
       });
     } catch (err) {
       console.error('PDF export failed:', err);
-      alert(isBn ? BN_DICT['error_generating_pdf'] : EN_DICT['error_generating_pdf']);
+      toast.error(isBn ? BN_DICT['error_generating_pdf'] : EN_DICT['error_generating_pdf']);
     } finally {
       setIsDownloadingPdf(false);
     }

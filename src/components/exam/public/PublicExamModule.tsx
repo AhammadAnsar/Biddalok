@@ -55,6 +55,7 @@ export const PublicExamModule: React.FC = () => {
   const defaultSession = academicSessions?.find(s => s.isDefault)?.name || academicSessions?.[0]?.name || '2026';
   const [selectedSession, setSelectedSession] = useState<string>(defaultSession);
   const [selectedExamCode, setSelectedExamCode] = useState<string>('SSC');
+  const [selectedClassFilter, setSelectedClassFilter] = useState<string>('auto');
   const [selectedGroup, setSelectedGroup] = useState<string>('all');
   const [selectedSection, setSelectedSection] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -72,34 +73,37 @@ export const PublicExamModule: React.FC = () => {
     return publicExams.find(e => e.code === selectedExamCode || e.id === selectedExamCode) || publicExams[0];
   }, [publicExams, selectedExamCode]);
 
-  // Find target class (typically 10th grade / SSC) among active students
+  // Match examinees according to selected public exam level (PEC/EBT -> 5, JSC/JDC -> 8, SSC/Dakhil -> 10, HSC/Alim -> 12) or explicit class override
   const candidateStudents = useMemo(() => {
+    const examToken = (currentPublicExam?.code || selectedExamCode || '').toLowerCase();
     return (students || []).filter(st => {
       if (!isActiveStudent(st)) return false;
-      // Session match
       const matchSes = isSessionMatch(st, selectedSession, academicSessions);
       if (!matchSes) return false;
 
-      // Class 10 / SSC examinee identification
-      const clsName = (st.class || '').toLowerCase();
-      const isTargetClass = clsName.includes('10') || 
-                            clsName.includes('১০') || 
-                            clsName.includes('ten') || 
-                            clsName.includes('ssc') || 
-                            clsName.includes('দাখিল') ||
-                            clsName.includes('dakhil');
+      if (selectedClassFilter !== 'auto') {
+        if (!isClassMatch(st, selectedClassFilter, academicClasses)) return false;
+      } else {
+        const clsName = (st.class || '').toLowerCase();
+        let isTargetClass = false;
+        if (examToken.includes('pec') || examToken.includes('ebt') || examToken.includes('5')) {
+          isTargetClass = clsName.includes('5') || clsName.includes('৫') || clsName.includes('five') || clsName.includes('পঞ্চম');
+        } else if (examToken.includes('jsc') || examToken.includes('jdc') || examToken.includes('8')) {
+          isTargetClass = clsName.includes('8') || clsName.includes('৮') || clsName.includes('eight') || clsName.includes('অষ্টম');
+        } else if (examToken.includes('hsc') || examToken.includes('alim') || examToken.includes('12')) {
+          isTargetClass = clsName.includes('12') || clsName.includes('১২') || clsName.includes('twelve') || clsName.includes('দ্বাদশ') || clsName.includes('hsc') || clsName.includes('alim') || clsName.includes('আলিম');
+        } else {
+          isTargetClass = clsName.includes('10') || clsName.includes('১০') || clsName.includes('ten') || clsName.includes('দশম') || clsName.includes('ssc') || clsName.includes('দাখিল') || clsName.includes('dakhil');
+        }
+        if (!isTargetClass) return false;
+      }
 
-      if (!isTargetClass) return false;
-
-      // Group match
       const matchGrp = selectedGroup === 'all' || isGroupMatch(st, selectedGroup, academicGroups);
       if (!matchGrp) return false;
 
-      // Section match
       const matchSec = selectedSection === 'all' || isSectionMatch(st, selectedSection, academicSections);
       if (!matchSec) return false;
 
-      // Search match
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchName = (st.name || '').toLowerCase().includes(q) || (st.nameBn || '').toLowerCase().includes(q);
@@ -114,7 +118,7 @@ export const PublicExamModule: React.FC = () => {
       const rB = parseInt(b.roll || '999999', 10);
       return (isNaN(rA) ? 999999 : rA) - (isNaN(rB) ? 999999 : rB);
     });
-  }, [students, selectedSession, academicSessions, selectedGroup, academicGroups, selectedSection, academicSections, searchQuery]);
+  }, [students, selectedSession, academicSessions, selectedClassFilter, academicClasses, currentPublicExam, selectedExamCode, selectedGroup, academicGroups, selectedSection, academicSections, searchQuery]);
 
   // Summary counts
   const totalCandidates = candidateStudents.length;
@@ -258,12 +262,33 @@ export const PublicExamModule: React.FC = () => {
             </label>
             <select
               value={selectedExamCode}
-              onChange={(e) => setSelectedExamCode(e.target.value)}
+              onChange={(e) => {
+                setSelectedExamCode(e.target.value);
+                setSelectedClassFilter('auto');
+              }}
               className="w-full text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-hidden focus:border-purple-500"
             >
               {publicExams.map((pe) => (
                 <option key={pe.id} value={pe.code || pe.id}>
                   {isBn ? (pe.nameBn || pe.name) : pe.name} ({pe.code || pe.id})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block mb-0.5">
+              {isBn ? 'শ্রেণি' : 'Class'}
+            </label>
+            <select
+              value={selectedClassFilter}
+              onChange={(e) => setSelectedClassFilter(e.target.value)}
+              className="w-full text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-hidden focus:border-purple-500"
+            >
+              <option value="auto">{isBn ? 'পরীক্ষা অনুযায়ী স্বয়ংক্রিয়' : 'Auto by Exam'}</option>
+              {(academicClasses || []).map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {isBn ? (cls.nameBn || cls.name) : cls.name}
                 </option>
               ))}
             </select>
@@ -331,8 +356,12 @@ export const PublicExamModule: React.FC = () => {
             <h1 className="text-xl font-bold text-slate-900">{institution.nameBn || institution.name}</h1>
             <p className="text-xs text-slate-600">{institution.address || institution.addressBn}</p>
             <div className="flex items-center justify-center gap-3 text-xs text-slate-700 mt-1 font-semibold">
-              <span>{isBn ? 'ইআইআইএন:' : 'EIIN:'} {isBn ? toBengaliNumber(institution.eiin || '১১০৮৯৮') : (institution.eiin || '110898')}</span>
-              <span>•</span>
+              {institution.eiin && (
+                <>
+                  <span>{isBn ? 'ইআইআইএন:' : 'EIIN:'} {isBn ? toBengaliNumber(institution.eiin) : institution.eiin}</span>
+                  <span>•</span>
+                </>
+              )}
               <span>{isBn ? 'শিক্ষা বোর্ড:' : 'Board:'} {institution.board || 'ঢাকা'}</span>
               <span>•</span>
               <span>{isBn ? 'শিক্ষাবর্ষ:' : 'Session:'} {isBn ? toBengaliNumber(selectedSession) : selectedSession}</span>
