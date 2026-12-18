@@ -77,7 +77,7 @@
   },
   "dependencies": {
     "@fontsource/noto-serif-bengali": "^5.3.0",
-    "better-sqlite3": "^13.0.3",
+    "better-sqlite3": "^13.2.0",
     "dexie": "^4.4.5",
     "dexie-react-hooks": "^4.4.0",
     "docx": "^9.8.1",
