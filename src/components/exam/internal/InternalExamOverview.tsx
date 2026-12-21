@@ -40,6 +40,7 @@ export const InternalExamOverview: React.FC<InternalExamOverviewProps> = ({
     academicGroups,
     academicSections,
     students,
+    curriculums,
     curriculumMappings,
     gradingRules,
     examResults,
@@ -71,6 +72,7 @@ export const InternalExamOverview: React.FC<InternalExamOverviewProps> = ({
       academicSections,
       examTerms,
       curriculumMappings,
+      curriculums,
       gradingRules,
       examResults,
       examineeSelections
@@ -85,6 +87,7 @@ export const InternalExamOverview: React.FC<InternalExamOverviewProps> = ({
     academicSections,
     examTerms,
     curriculumMappings,
+    curriculums,
     gradingRules,
     examResults,
     examineeSelections
@@ -100,6 +103,7 @@ export const InternalExamOverview: React.FC<InternalExamOverviewProps> = ({
       academicGroups,
       academicSections,
       curriculumMappings,
+      curriculums,
       examResults,
       examineeSelections,
       stats
@@ -113,6 +117,7 @@ export const InternalExamOverview: React.FC<InternalExamOverviewProps> = ({
     academicGroups,
     academicSections,
     curriculumMappings,
+    curriculums,
     examResults,
     examineeSelections,
     stats

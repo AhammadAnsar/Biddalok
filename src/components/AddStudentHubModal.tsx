@@ -112,11 +112,14 @@ export const AddStudentHubModal: React.FC<Props> = ({
  const rawSection = getVal('section', secVal) || secVal;
  const normalizedSection = normalizeSectionName(rawSection, sectionsList, secVal);
 
- const generatedId = generateStudentId(normalizedClass, students || []);
- const fallbackId = `${generatedId.slice(0, 4)}${(parseInt(generatedId.slice(4) || '1') + index).toString().padStart(3, '0')}`;
-
- const studentId = getVal('studentId') || fallbackId;
  const roll = getVal('roll') || String(index + 1);
+ const fallbackId = generateStudentId(normalizedClass, students || [], {
+   year: normalizedYear,
+   session: normalizedSess,
+   roll,
+   academicClasses: classesList,
+ });
+ const studentId = getVal('studentId') || fallbackId;
 
  const rawDob = getVal('dateOfBirth');
  let parsedDob = extractDobFromRow(row);

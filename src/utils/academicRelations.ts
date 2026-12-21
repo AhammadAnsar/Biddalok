@@ -1018,38 +1018,79 @@ export function filterSubjectsForStudent<
       // No student object provided, but multiple religion subjects exist in the array:
       // Prefer the religion subject that has an ExamResult entry, or fallback to 111 (first religion subject)
       const relWithResult = examResultsForStudent?.length
-        ? religionSubjects.find(rs =>
-            examResultsForStudent.some(
+        ? religionSubjects.find(rs => {
+            const rsCode = String(rs.subjectCode || rs.code || '').trim();
+            return examResultsForStudent.some(
               r =>
                 r.subjectId === rs.id ||
-                r.subjectId === (rs.subjectCode || rs.code)
-            )
-          )
+                (rsCode &&
+                  (r.subjectId === rsCode ||
+                    (r as any).subjectCode === rsCode ||
+                    String(r.subjectId || '').endsWith(`_${rsCode}`)))
+            );
+          })
         : undefined;
       const chosenRelSub = relWithResult || religionSubjects[0];
       filtered = filtered.filter(s => !isReligionSubject(s) || s === chosenRelSub);
     }
   }
 
+  const matchesResultSubject = (r: ExamResult, sub: any) => {
+    const code = String(sub.subjectCode || sub.code || '').trim();
+    return (
+      r.subjectId === sub.id ||
+      Boolean(
+        code &&
+          (r.subjectId === code ||
+            (r as any).subjectCode === code ||
+            String(r.subjectId || '').endsWith(`_${code}`))
+      )
+    );
+  };
+
   // 3. Filter Optional (4th) Subjects when multiple optional subjects exist in the cohort
   const optionalSubjects = filtered.filter(
     s => s.isOptional || s.subjectType === 'optional_4th'
   );
   if (optionalSubjects.length > 1) {
-    if (examResultsForStudent && examResultsForStudent.length > 0) {
+    const studentOptCodeOrId = String(
+      (student as any)?.optionalSubjectId ||
+        (student as any)?.fourthSubjectCode ||
+        (student as any)?.optionalSubjectCode ||
+        ''
+    ).trim();
+    const matchedStudentOpt = studentOptCodeOrId
+      ? optionalSubjects.find(
+          opt =>
+            opt.id === studentOptCodeOrId ||
+            String(opt.subjectCode || opt.code || '').trim() === studentOptCodeOrId
+        )
+      : undefined;
+
+    if (matchedStudentOpt) {
+      filtered = filtered.filter(
+        s => !(s.isOptional || s.subjectType === 'optional_4th') || s === matchedStudentOpt
+      );
+    } else if (examResultsForStudent && examResultsForStudent.length > 0) {
       const enteredOptionals = optionalSubjects.filter(opt =>
         examResultsForStudent.some(
           r =>
-            (r.subjectId === opt.id || r.subjectId === (opt.subjectCode || opt.code)) &&
-            ((r.cqMarksObtained ?? r.cq ?? 0) > 0 || (r.mcqMarksObtained ?? r.mcq ?? 0) > 0 || (r.practicalMarksObtained ?? r.practical ?? 0) > 0 || (r.continuousMarksObtained ?? r.continuous ?? 0) > 0 || r.isAbsent || r.isWithheld)
+            matchesResultSubject(r, opt) &&
+            ((r.cqMarksObtained ?? r.cq ?? 0) > 0 ||
+              (r.mcqMarksObtained ?? r.mcq ?? 0) > 0 ||
+              (r.practicalMarksObtained ?? r.practical ?? 0) > 0 ||
+              (r.continuousMarksObtained ?? r.continuous ?? 0) > 0 ||
+              (r.cwMarksObtained ?? r.cw ?? 0) > 0 ||
+              (r.ctMarksObtained ?? r.ct ?? 0) > 0 ||
+              r.isAbsent ||
+              r.isWithheld)
         )
       );
-      const chosenOptional = enteredOptionals.length > 0 ? enteredOptionals : [optionalSubjects[0]];
+      const chosenOptional = enteredOptionals.length > 0 ? [enteredOptionals[0]] : [optionalSubjects[0]];
       filtered = filtered.filter(
         s => !(s.isOptional || s.subjectType === 'optional_4th') || chosenOptional.includes(s)
       );
     } else if (student) {
-      // Keep only the primary optional subject for this group when no marks entered yet
       const chosenOptional = optionalSubjects[0];
       filtered = filtered.filter(
         s => !(s.isOptional || s.subjectType === 'optional_4th') || s === chosenOptional
@@ -1066,8 +1107,15 @@ export function filterSubjectsForStudent<
       ? continuousElectives.filter(ce =>
           examResultsForStudent.some(
             r =>
-              (r.subjectId === ce.id || r.subjectId === (ce.subjectCode || ce.code)) &&
-              ((r.cqMarksObtained ?? r.cq ?? 0) > 0 || (r.mcqMarksObtained ?? r.mcq ?? 0) > 0 || (r.practicalMarksObtained ?? r.practical ?? 0) > 0 || (r.continuousMarksObtained ?? r.continuous ?? 0) > 0 || r.isAbsent || r.isWithheld)
+              matchesResultSubject(r, ce) &&
+              ((r.cqMarksObtained ?? r.cq ?? 0) > 0 ||
+                (r.mcqMarksObtained ?? r.mcq ?? 0) > 0 ||
+                (r.practicalMarksObtained ?? r.practical ?? 0) > 0 ||
+                (r.continuousMarksObtained ?? r.continuous ?? 0) > 0 ||
+                (r.cwMarksObtained ?? r.cw ?? 0) > 0 ||
+                (r.ctMarksObtained ?? r.ct ?? 0) > 0 ||
+                r.isAbsent ||
+                r.isWithheld)
           )
         )
       : [];
@@ -1081,6 +1129,16 @@ export function filterSubjectsForStudent<
       s => s.electiveGroupId !== 'continuous_elective_6_8' || finalContElectives.includes(s)
     );
   }
+
+  // 5. Final canonical deduplication by subjectCode / id so a student never gets duplicate subjects
+  const seenCodes = new Set<string>();
+  filtered = filtered.filter(s => {
+    const key = String(s.subjectCode || s.code || s.id || '').trim().toLowerCase();
+    if (!key) return true;
+    if (seenCodes.has(key)) return false;
+    seenCodes.add(key);
+    return true;
+  });
 
   return filtered;
 }

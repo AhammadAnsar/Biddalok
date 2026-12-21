@@ -39,6 +39,7 @@ export const MasterSubjectsManager: React.FC = () => {
 
  const categories = [
  { id: 'all', labelBn: 'সকল বিষয়', labelEn: 'All' },
+ { id: 'madrasah', labelBn: 'মাদ্রাসা বিষয়', labelEn: 'Madrasah' },
  { id: 'language', labelBn: 'ভাষা ও সাহিত্য', labelEn: 'Language' },
  { id: 'general', labelBn: 'সাধারণ আবশ্যিক', labelEn: 'General' },
  { id: 'science', labelBn: 'বিজ্ঞান বিভাগ', labelEn: 'Science' },
@@ -50,14 +51,16 @@ export const MasterSubjectsManager: React.FC = () => {
 
  const filteredSubjects = (masterSubjects || []).filter(sub => {
  if (selectedCategory !== 'all') {
- if (selectedCategory === 'continuous' && !sub.isContinuousAssessmentOnly) return false;
- if (selectedCategory !== 'continuous' && sub.category !== selectedCategory) return false;
+ if (selectedCategory === 'continuous' && !(sub.isContinuousAssessmentOnly || sub.category === 'continuous_assessment')) return false;
+ if (selectedCategory === 'madrasah' && !(sub.category === 'madrasah' || sub.stream === 'madrasah')) return false;
+ if (selectedCategory === 'general' && !['general', 'compulsory'].includes(String(sub.category || ''))) return false;
+ if (!['continuous', 'madrasah', 'general'].includes(selectedCategory) && sub.category !== selectedCategory) return false;
  }
  if (searchQuery) {
  const q = searchQuery.toLowerCase().trim();
  const matchCode = sub.code.toLowerCase().includes(q) || sub.id.toLowerCase().includes(q);
  const matchBn = sub.nameBn && sub.nameBn.includes(searchQuery.trim());
- const matchEn = sub.nameEn && sub.nameEn.toLowerCase().includes(q);
+ const matchEn = (sub.nameEn || sub.name) && (sub.nameEn || sub.name).toLowerCase().includes(q);
  if (!matchCode && !matchBn && !matchEn) return false;
  }
  return true;
@@ -85,6 +88,7 @@ export const MasterSubjectsManager: React.FC = () => {
  const defaultShort = getSubjectShortNames(subject.code, subject.name, subject.nameBn);
  setFormData({
  ...subject,
+ nameEn: subject.nameEn || subject.name,
  shortName: subject.shortName || defaultShort.shortName,
  shortNameBn: subject.shortNameBn || defaultShort.shortNameBn,
  });
@@ -159,23 +163,35 @@ export const MasterSubjectsManager: React.FC = () => {
  }
  };
 
- const getCategoryLabel = (cat: string) => {
+ const getCategoryLabel = (cat?: string) => {
  if (isBn) {
  switch (cat) {
+ case 'madrasah': return 'মাদ্রাসা বিষয়';
  case 'language': return 'ভাষা ও সাহিত্য';
- case 'science': return 'বিজ্ঞান বিভাগ';
- case 'humanities': return 'মানবিক বিভাগ';
- case 'business': return 'ব্যবসায় শিক্ষা';
+ case 'science':
+ case 'group_science': return 'বিজ্ঞান বিভাগ';
+ case 'humanities':
+ case 'group_humanities': return 'মানবিক বিভাগ';
+ case 'business':
+ case 'group_business': return 'ব্যবসায় শিক্ষা';
  case 'religion': return 'ধর্ম শিক্ষা';
+ case 'continuous_assessment': return 'ধারাবাহিক মূল্যায়ন';
+ case 'optional_4th': return '৪র্থ / ঐচ্ছিক বিষয়';
  default: return 'সাধারণ বিষয়';
  }
  } else {
  switch (cat) {
+ case 'madrasah': return 'Madrasah';
  case 'language': return 'Language';
- case 'science': return 'Science';
- case 'humanities': return 'Humanities';
- case 'business': return 'Business Studies';
+ case 'science':
+ case 'group_science': return 'Science';
+ case 'humanities':
+ case 'group_humanities': return 'Humanities';
+ case 'business':
+ case 'group_business': return 'Business Studies';
  case 'religion': return 'Religion';
+ case 'continuous_assessment': return 'Continuous Assessment';
+ case 'optional_4th': return '4th Optional';
  default: return 'General Compulsory';
  }
  }
@@ -264,7 +280,7 @@ export const MasterSubjectsManager: React.FC = () => {
  <tbody className="divide-y divide-slate-100 text-xs">
  {filteredSubjects.length > 0 ? (
  filteredSubjects.map((sub) => {
- const subjectName = isBn ? sub.nameBn : sub.nameEn;
+ const subjectName = isBn ? sub.nameBn : (sub.nameEn || sub.name);
  const shortInfo = getSubjectShortNames(sub.code, sub.name, sub.nameBn);
  const displayShort = isBn 
    ? (sub.shortNameBn || shortInfo.shortNameBn)
@@ -294,7 +310,7 @@ export const MasterSubjectsManager: React.FC = () => {
  </td>
 
  <td className="py-2.5 px-3">
- {sub.isContinuousAssessmentOnly ? (
+ {(sub.isContinuousAssessmentOnly || sub.category === 'continuous_assessment') ? (
  <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 font-semibold text-xs border border-amber-200/60">
  {isBn ? BN_DICT['continuous_assessment'] : EN_DICT['continuous_assessment']}
  </span>
@@ -328,7 +344,7 @@ export const MasterSubjectsManager: React.FC = () => {
  })
  ) : (
  <tr>
- <td colSpan={5} className="py-10 text-center text-slate-400 font-medium text-xs">
+ <td colSpan={6} className="py-10 text-center text-slate-400 font-medium text-xs">
  {isBn ? BN_DICT['no_subjects_found'] : EN_DICT['no_subjects_found']}
  </td>
  </tr>
@@ -450,8 +466,9 @@ export const MasterSubjectsManager: React.FC = () => {
  onChange={(e) => setFormData({ ...formData, category: e.target.value as any })}
  className="w-full px-3 py-1.5 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
  >
- <option value="language">{isBn ? BN_DICT['language_literature'] : EN_DICT['language_literature']}</option>
  <option value="general">{isBn ? BN_DICT['general_compulsory'] : EN_DICT['general_compulsory']}</option>
+ <option value="madrasah">{isBn ? 'মাদ্রাসা বিষয় (দাখিল)' : 'Madrasah Subject (Dakhil)'}</option>
+ <option value="language">{isBn ? BN_DICT['language_literature'] : EN_DICT['language_literature']}</option>
  <option value="science">{isBn ? BN_DICT['science'] : EN_DICT['science']}</option>
  <option value="humanities">{isBn ? BN_DICT['humanities'] : EN_DICT['humanities']}</option>
  <option value="business">{isBn ? BN_DICT['business_studies'] : EN_DICT['business_studies']}</option>

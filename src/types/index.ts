@@ -1350,11 +1350,12 @@ export type SubjectCategoryType =
  | 'business'
  | 'group_business'
  | 'religion'
+ | 'madrasah'
  | 'vocational'
  | 'other';
 
 export interface MasterSubject {
- id: string; // The Subject Code (e.g. '101', '102', '109', '154')
+ id: string; // The Subject Code (e.g. '101', '102', '109', '154', '201')
  code: string; // e.g. '101'
  name: string; // English Name (e.g. 'Bangla 1st Paper')
  nameEn?: string; // Alias for name
@@ -1362,6 +1363,7 @@ export interface MasterSubject {
  shortName?: string; // Short code/name for tabulation & compact tables (e.g. 'BNG-1', 'ENG-1', 'MATH')
  shortNameBn?: string; // Bengali short name for tabulation (e.g. 'বাং-১', 'বাং-২', 'ইং-১', 'গণিত', 'আইসিটি')
  category?: SubjectCategoryType;
+ stream?: 'general' | 'madrasah' | 'vocational' | string;
  description?: string;
  descriptionBn?: string;
  hasSecondPaper?: boolean;
@@ -1434,10 +1436,12 @@ export interface CurriculumSubjectMapping {
  continuousAssessmentMarks?: number;
  assessmentType?: string;
 
- // Detailed Continuous Assessment breakdown (NCTB 2012 / 2025)
- classWorkMarks?: number; // শ্রেণির কাজ (২০)
- assignmentProjectMarks?: number; // অনুসন্ধানমূলক কাজ / প্রজেক্ট (১০)
- classTestMarks?: number; // শ্রেণি অভীক্ষা (২০)
+ // Detailed Continuous Assessment breakdown (CW: 20, Prac: 10, CT: 20)
+ classWorkMarks?: number; // শ্রেণির কাজ (CW - ২০)
+ classWorkPassMarks?: number; // শ্রেণির কাজ পাস মার্ক
+ assignmentProjectMarks?: number; // ব্যবহারিক / প্রজেক্ট (Prac - ১০)
+ classTestMarks?: number; // শ্রেণি অভীক্ষা (CT - ২০)
+ classTestPassMarks?: number; // শ্রেণি অভীক্ষা পাস মার্ক
  continuousBreakdown?: {
  classWork?: number;
  project?: number;
@@ -1492,6 +1496,11 @@ export interface SubjectItem {
  continuousMarks?: number;
  caMarks?: number;
  continuousAssessmentMarks?: number;
+ classWorkMarks?: number;
+ classWorkPassMarks?: number;
+ assignmentProjectMarks?: number;
+ classTestMarks?: number;
+ classTestPassMarks?: number;
  assessmentType?: string;
  weeklyPeriods?: number;
  subjectType?: SubjectCategoryType;

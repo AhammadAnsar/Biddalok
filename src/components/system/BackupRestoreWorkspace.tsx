@@ -341,7 +341,46 @@ export const BackupRestoreWorkspace: React.FC<BackupRestoreWorkspaceProps> = ({
         ''
       );
       const fileName = `Biddalok_Backup_${cleanEiin}_${dateStr}.bdlk`;
-      const byteSize = new TextEncoder().encode(serialized).byteLength;
+
+      const desktopApi = typeof window !== 'undefined' ? (window as any).desktopApi : null;
+      if (isDesktop && desktopApi?.db?.saveBackupFile) {
+        const token = typeof localStorage !== 'undefined' ? localStorage.getItem('sessionToken') || '' : '';
+        const saveRes = await desktopApi.db.saveBackupFile(token, fileName, serialized);
+        if (saveRes?.canceled) {
+          setIsExporting(false);
+          return;
+        }
+        if (!saveRes?.success) {
+          throw new Error(saveRes?.error || 'Failed to write backup file to disk.');
+        }
+        const byteSize = Number(saveRes.byteSize) || serialized.length;
+
+        recordBackupHistoryEntry({
+          createdAtUTC: manifest.createdAtUTC,
+          fileName,
+          institutionName: manifest.institutionName,
+          institutionIdentifier: manifest.institutionIdentifier,
+          totalRecords: manifest.totalRecords,
+          mediaFileCount: manifest.mediaFileCount || 0,
+          checksumPrefix: (manifest.checksumSha256 || '').slice(0, 16),
+          byteSize,
+        });
+
+        setExportReceipt({ manifest, fileName, byteSize });
+        setExportPassword('');
+        setExportPasswordConfirm('');
+        await refreshDiagnostics();
+        notifyBackupSaved();
+
+        const successMsg = isBn
+          ? `যাচাইকৃত এনক্রিপ্টেড ব্যাকআপ (${fmtNum(manifest.totalRecords, true)} টি রেকর্ড) সফলভাবে সংরক্ষিত হয়েছে।`
+          : `Verified encrypted backup (${manifest.totalRecords} records, SHA-256 authentic) saved.`;
+        emitFeedback('success', successMsg);
+        return;
+      }
+
+      const blob = new Blob([serialized], { type: 'application/octet-stream' });
+      const byteSize = blob.size;
 
       let savedViaPicker = false;
       if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
@@ -358,7 +397,7 @@ export const BackupRestoreWorkspace: React.FC<BackupRestoreWorkspaceProps> = ({
             ],
           });
           const writable = await handle.createWritable();
-          await writable.write(serialized);
+          await writable.write(blob);
           await writable.close();
           savedViaPicker = true;
         } catch (pickerErr: any) {
@@ -370,7 +409,6 @@ export const BackupRestoreWorkspace: React.FC<BackupRestoreWorkspaceProps> = ({
       }
 
       if (!savedViaPicker) {
-        const blob = new Blob([serialized], { type: 'application/octet-stream' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -378,7 +416,7 @@ export const BackupRestoreWorkspace: React.FC<BackupRestoreWorkspaceProps> = ({
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
 
       recordBackupHistoryEntry({

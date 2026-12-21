@@ -14,6 +14,7 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'app:get-version',
   'db:invoke',
   'db:backup',
+  'db:save-backup-file',
   'db:restore',
   'db:restore-onboarding',
   'db:reset',
@@ -49,6 +50,8 @@ contextBridge.exposeInMainWorld('desktopApi', {
     openFolder: (token) => safeInvoke('db:open-folder', token),
     invoke: (action, domain, payload, token) => safeInvoke('db:invoke', action, domain, payload, token),
     backup: (token, password) => safeInvoke('db:backup', token, password),
+    saveBackupFile: (token, suggestedFileName, serializedContent) =>
+      safeInvoke('db:save-backup-file', token, suggestedFileName, serializedContent),
     restore: (token, payload, mode, options) => safeInvoke('db:restore', token, payload, mode, options),
     restoreOnboarding: (payload, adminCreds) => safeInvoke('db:restore-onboarding', payload, adminCreds),
     reset: (token) => safeInvoke('db:reset', token),

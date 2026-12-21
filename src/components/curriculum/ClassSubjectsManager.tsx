@@ -24,7 +24,8 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  updateCurriculumMapping, 
  deleteCurriculumMapping, 
  cloneCurriculumClassMappings,
- syncCurriculumToExamSubjects
+ syncCurriculumToExamSubjects,
+ setDefaultCurriculum
  } = useAppStore();
  const isBn = language === 'bn';
 
@@ -71,6 +72,10 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  mcqPassMarks: 10,
  practicalMarks: 0,
  practicalPassMarks: 0,
+ classWorkMarks: 20,
+ classWorkPassMarks: 0,
+ classTestMarks: 20,
+ classTestPassMarks: 0,
  continuousMarks: 0,
  passLogic: 'individual_separator',
  cqMcqPassType: 'combined',
@@ -83,9 +88,14 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
 
  // All mappings in the currently selected class (unfiltered by search/group tab) for dynamic 2nd paper pairing
  const allMappingsInSelectedClass = useMemo(() => {
+ const seen = new Set<string>();
  return (curriculumMappings || []).filter(m => {
  if (m.curriculumId !== activeCurriculumId) return false;
  if (m.classId !== selectedClass && !isClassMatch({ classId: m.classId, className: m.className }, selectedClass, academicClasses)) return false;
+ const grpKey = (!m.groupName || m.groupName === 'General' || m.groupName === 'Common') ? 'General' : m.groupName;
+ const uniq = `${grpKey}::${m.subjectCode}`;
+ if (seen.has(uniq)) return false;
+ seen.add(uniq);
  return true;
  });
  }, [curriculumMappings, activeCurriculumId, selectedClass, academicClasses]);
@@ -128,6 +138,10 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  mcqPassMarks: 10,
  practicalMarks: 0,
  practicalPassMarks: 0,
+ classWorkMarks: 20,
+ classWorkPassMarks: 0,
+ classTestMarks: 20,
+ classTestPassMarks: 0,
  continuousMarks: 0,
  passLogic: 'individual_separator',
  cqMcqPassType: 'separate',
@@ -143,7 +157,18 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  // Handle open edit
  const handleOpenEdit = (mapping: CurriculumSubjectMapping) => {
  setEditingMapping(mapping);
- setFormData({ ...mapping });
+ const isCA = mapping.subjectType === 'continuous_assessment' || mapping.passLogic === 'continuous_non_gpa';
+ setFormData({
+   ...mapping,
+   classWorkMarks: isCA ? (mapping.classWorkMarks ?? mapping.continuousBreakdown?.classWork ?? 20) : mapping.classWorkMarks,
+   classWorkPassMarks: isCA ? (mapping.classWorkPassMarks ?? 0) : mapping.classWorkPassMarks,
+   practicalMarks: isCA
+     ? ((mapping.practicalMarks && mapping.practicalMarks > 0) ? mapping.practicalMarks : (mapping.assignmentProjectMarks ?? mapping.continuousBreakdown?.project ?? 10))
+     : (mapping.practicalMarks ?? 0),
+   practicalPassMarks: mapping.practicalPassMarks ?? 0,
+   classTestMarks: isCA ? (mapping.classTestMarks ?? mapping.continuousBreakdown?.classTest ?? 20) : mapping.classTestMarks,
+   classTestPassMarks: isCA ? (mapping.classTestPassMarks ?? 0) : mapping.classTestPassMarks,
+ });
  setIsEditModalOpen(true);
  };
 
@@ -155,10 +180,10 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  const isReligion = master.category === 'religion' || ['111', '112', '113', '114'].includes(master.code);
  const defFull = master.defaultFullMarks ?? (isContinuous ? 50 : 100);
  const defPass = Math.ceil(defFull * 0.33);
- const defCq = master.defaultCqMarks ?? (isContinuous ? 0 : 70);
- const defMcq = master.defaultMcqMarks ?? (isContinuous ? 0 : 30);
- const defPrac = master.defaultPracticalMarks ?? 0;
- const defCont = master.defaultContinuousMarks ?? (isContinuous ? 50 : 0);
+ const defCq = isContinuous ? 0 : (master.defaultCqMarks ?? 70);
+ const defMcq = isContinuous ? 0 : (master.defaultMcqMarks ?? 30);
+ const defPrac = isContinuous ? 10 : (master.defaultPracticalMarks ?? 0);
+ const defCont = isContinuous ? 50 : (master.defaultContinuousMarks ?? 0);
 
  // Check if paired paper from master subject already exists in this class
  const candidatePairCode = master.pairedSubjectCode;
@@ -180,7 +205,11 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  mcqMarks: defMcq,
  mcqPassMarks: defMcq > 0 ? Math.ceil(defMcq * 0.33) : 0,
  practicalMarks: defPrac,
- practicalPassMarks: defPrac > 0 ? Math.ceil(defPrac * 0.33) : 0,
+ practicalPassMarks: !isContinuous && defPrac > 0 ? Math.ceil(defPrac * 0.33) : 0,
+ classWorkMarks: isContinuous ? 20 : 0,
+ classWorkPassMarks: 0,
+ classTestMarks: isContinuous ? 20 : 0,
+ classTestPassMarks: 0,
  continuousMarks: defCont,
  passLogic: isContinuous ? 'continuous_non_gpa' : (pairExistsInClass ? 'gross_combined' : 'individual_separator'),
  subjectType: isContinuous ? 'continuous_assessment' : (master.category === 'optional_4th' ? 'optional_4th' : (prev.subjectType || 'compulsory')),
@@ -200,17 +229,36 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  return;
  }
 
- const totalCalc = (Number(formData.cqMarks) || 0) + (Number(formData.mcqMarks) || 0) + (Number(formData.practicalMarks) || 0) + (Number(formData.continuousMarks) || 0);
- if (totalCalc > Number(formData.fullMarks)) {
- toast.error(isBanglaView ? 'মোট নম্বর পূর্ণমানের চেয়ে বেশি হতে পারে না।' : 'Component marks exceed full marks.');
+ const isCAMode = formData.subjectType === 'continuous_assessment';
+ const cwMarks = isCAMode ? (Number(formData.classWorkMarks) || 0) : 0;
+ const cwPassMarks = isCAMode ? (Number(formData.classWorkPassMarks) || 0) : 0;
+ const pracMarks = Number(formData.practicalMarks) || 0;
+ const pracPassMarks = Number(formData.practicalPassMarks) || 0;
+ const ctMarks = isCAMode ? (Number(formData.classTestMarks) || 0) : 0;
+ const ctPassMarks = isCAMode ? (Number(formData.classTestPassMarks) || 0) : 0;
+ const cqMarks = isCAMode ? 0 : (Number(formData.cqMarks) || 0);
+ const cqPassMarks = isCAMode ? 0 : (Number(formData.cqPassMarks) || 0);
+ const mcqMarks = isCAMode ? 0 : (Number(formData.mcqMarks) || 0);
+ const mcqPassMarks = isCAMode ? 0 : (Number(formData.mcqPassMarks) || 0);
+ const contMarks = isCAMode ? (cwMarks + pracMarks + ctMarks) : (Number(formData.continuousMarks) || 0);
+ const effectiveFullMarks = isCAMode
+   ? (Number(formData.fullMarks) || (cwMarks + pracMarks + ctMarks) || 50)
+   : (Number(formData.fullMarks) || 100);
+
+ const totalCalc = isCAMode
+   ? (cwMarks + pracMarks + ctMarks)
+   : (cqMarks + mcqMarks + pracMarks + contMarks);
+
+ if (totalCalc > effectiveFullMarks) {
+ toast.error(isBanglaView ? 'বণ্টনকৃত নম্বরের যোগফল পূর্ণমানের চেয়ে বেশি হতে পারে না।' : 'Component marks exceed full marks.');
  return;
  }
- if (Number(formData.passMarks) > Number(formData.fullMarks)) {
+ if (Number(formData.passMarks) > effectiveFullMarks) {
  toast.error(isBanglaView ? 'পাস নম্বর পূর্ণমানের চেয়ে বেশি হতে পারে না।' : 'Pass marks cannot exceed full marks.');
  return;
  }
 
- if (formData.combinedWithSubjectCode !== undefined) {
+ if (!isCAMode && formData.combinedWithSubjectCode !== undefined) {
  const pairCode = formData.combinedWithSubjectCode.trim();
  if (!pairCode) {
  toast.error(isBanglaView ? 'অনুগ্রহ করে সংযুক্ত করার জন্য অপর পত্রটি তালিকা থেকে নির্বাচন করুন।' : 'Please select the paired subject from the class list.');
@@ -236,7 +284,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  const cleanClass = resolvedClassId.replace(/[^a-zA-Z0-9_]/g, '') || selectedClass;
  const grpSuffix = formData.groupName && formData.groupName !== 'General' ? `${formData.groupName.toLowerCase().slice(0, 3)}_` : '';
  const mappingId = editingMapping ? editingMapping.id : `csm_${activeCurriculumId}_${cleanClass}_${grpSuffix}${formData.subjectCode}`;
- const isReligion = master?.category === 'religion' || ['111', '112', '113', '114'].includes(formData.subjectCode);
+ const isReligion = !isCAMode && (master?.category === 'religion' || ['111', '112', '113', '114'].includes(formData.subjectCode));
 
  const completeMapping: CurriculumSubjectMapping = {
  id: mappingId,
@@ -248,29 +296,34 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  nameBn,
  shortName: formData.shortName || (masterSubjects?.find(s => s.code === formData.subjectCode)?.shortName),
  shortNameBn: formData.shortNameBn || (masterSubjects?.find(s => s.code === formData.subjectCode)?.shortNameBn),
- weeklyPeriods: Number(formData.weeklyPeriods) || 3,
- fullMarks: Number(formData.fullMarks) || 100,
- passMarks: Number(formData.passMarks) || 33,
- cqMarks: Number(formData.cqMarks) || 0,
- cqPassMarks: Number(formData.cqPassMarks) || 0,
- mcqMarks: Number(formData.mcqMarks) || 0,
- mcqPassMarks: Number(formData.mcqPassMarks) || 0,
- practicalMarks: Number(formData.practicalMarks) || 0,
- practicalPassMarks: Number(formData.practicalPassMarks) || 0,
- continuousMarks: Number(formData.continuousMarks) || 0,
- passLogic: (formData.passLogic as PassLogicType) || 'individual_separator',
- cqMcqPassType: formData.cqMcqPassType || 'separate',
- paperPassType: formData.combinedWithSubjectCode ? (formData.paperPassType || 'combined') : undefined,
+ weeklyPeriods: Number(formData.weeklyPeriods) || (isCAMode ? 1 : 3),
+ fullMarks: effectiveFullMarks,
+ passMarks: Number(formData.passMarks) || Math.ceil(effectiveFullMarks * 0.33),
+ cqMarks,
+ cqPassMarks,
+ mcqMarks,
+ mcqPassMarks,
+ practicalMarks: pracMarks,
+ practicalPassMarks: pracPassMarks,
+ classWorkMarks: isCAMode ? cwMarks : undefined,
+ classWorkPassMarks: isCAMode ? cwPassMarks : undefined,
+ assignmentProjectMarks: isCAMode ? pracMarks : undefined,
+ classTestMarks: isCAMode ? ctMarks : undefined,
+ classTestPassMarks: isCAMode ? ctPassMarks : undefined,
+ continuousMarks: contMarks,
+ passLogic: isCAMode ? 'continuous_non_gpa' : ((formData.passLogic as PassLogicType) || 'individual_separator'),
+ cqMcqPassType: isCAMode ? 'combined' : (formData.cqMcqPassType || 'separate'),
+ paperPassType: !isCAMode && formData.combinedWithSubjectCode ? (formData.paperPassType || 'combined') : undefined,
  subjectType: formData.subjectType || 'compulsory',
  electiveGroupId: isReligion ? 'religion_group' : formData.electiveGroupId,
  groupName: formData.groupName || 'General',
- combinedWithSubjectCode: formData.combinedWithSubjectCode ? formData.combinedWithSubjectCode.trim() : undefined,
- combinedWithCode: formData.combinedWithSubjectCode ? formData.combinedWithSubjectCode.trim() : undefined,
+ combinedWithSubjectCode: !isCAMode && formData.combinedWithSubjectCode ? formData.combinedWithSubjectCode.trim() : undefined,
+ combinedWithCode: !isCAMode && formData.combinedWithSubjectCode ? formData.combinedWithSubjectCode.trim() : undefined,
  isOptional: formData.subjectType === 'optional_4th' || formData.isOptional,
- continuousBreakdown: formData.continuousMarks ? {
- classWork: 20,
- project: 10,
- classTest: 20
+ continuousBreakdown: isCAMode ? {
+ classWork: cwMarks,
+ project: pracMarks,
+ classTest: ctMarks
  } : undefined
  };
 
@@ -400,8 +453,8 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
 
  <div className="h-5 w-px bg-slate-200 hidden sm:block" />
 
- {/* Curriculum dropdown */}
- <div className="flex items-center gap-2 min-w-0 flex-1 sm:flex-initial max-w-full">
+ {/* Curriculum dropdown & Active Curriculum toggle */}
+ <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1 sm:flex-initial max-w-full">
  <span className="text-xs font-semibold text-slate-500 whitespace-nowrap shrink-0">
  {isBanglaView ? 'কারিকুলাম:' : 'Curriculum:'}
  </span>
@@ -412,10 +465,33 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  >
  {(curriculums || []).map(c => (
  <option key={c.id} value={c.id}>
- {isBanglaView ? c.nameBn : c.nameEn}
+ {isBanglaView ? c.nameBn : (c.nameEn || c.name)}
  </option>
  ))}
  </select>
+ {activeCurriculumId === defaultCurrId ? (
+ <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold shrink-0">
+ <Check className="w-3 h-3 text-emerald-600" />
+ <span>{isBanglaView ? 'সক্রিয় কারিকুলাম' : 'Active'}</span>
+ </span>
+ ) : (
+ <button
+ type="button"
+ onClick={() => {
+   setDefaultCurriculum(activeCurriculumId);
+   syncCurriculumToExamSubjects(activeCurriculumId);
+   toast.success(
+     isBanglaView
+       ? 'নির্বাচিত কারিকুলামটি প্রতিষ্ঠানের সক্রিয় কারিকুলাম হিসেবে নির্ধারিত ও পরীক্ষায় সিঙ্ক হয়েছে।'
+       : 'Selected curriculum activated and synced to Examination Module.'
+   );
+ }}
+ className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+ >
+ <CheckCircle2 className="w-3 h-3" />
+ <span>{isBanglaView ? 'সক্রিয় কারিকুলাম করুন' : 'Activate Curriculum'}</span>
+ </button>
+ )}
  </div>
  </div>
 
@@ -559,20 +635,30 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  {classMappings.length > 0 ? (
  classMappings.map((m) => {
  const displayName = isBanglaView ? m.nameBn : m.name;
+ const isCAMapping = m.subjectType === 'continuous_assessment' || m.passLogic === 'continuous_non_gpa';
 
- // Marks breakdown text (Strictly unmixed language)
+ // Marks breakdown text
  const breakdownItems: string[] = [];
- if (m.cqMarks > 0) {
- breakdownItems.push(isBanglaView ? `সৃজনশীল: ${m.cqMarks}` : `CQ: ${m.cqMarks}`);
- }
- if (m.mcqMarks > 0) {
- breakdownItems.push(isBanglaView ? `বহুনির্বাচনি: ${m.mcqMarks}` : `MCQ: ${m.mcqMarks}`);
- }
- if (m.practicalMarks > 0) {
- breakdownItems.push(isBanglaView ? `ব্যবহারিক: ${m.practicalMarks}` : `Practical: ${m.practicalMarks}`);
- }
- if (m.continuousMarks > 0) {
- breakdownItems.push(isBanglaView ? `ধারাবাহিক: ${m.continuousMarks}` : `Continuous: ${m.continuousMarks}`);
+ if (isCAMapping) {
+   const cw = m.classWorkMarks ?? m.continuousBreakdown?.classWork ?? 20;
+   const prac = (m.practicalMarks && m.practicalMarks > 0) ? m.practicalMarks : (m.assignmentProjectMarks ?? m.continuousBreakdown?.project ?? 10);
+   const ct = m.classTestMarks ?? m.continuousBreakdown?.classTest ?? 20;
+   breakdownItems.push(isBanglaView ? `শ্রেণির কাজ (CW): ${cw}` : `CW: ${cw}`);
+   breakdownItems.push(isBanglaView ? `ব্যবহারিক (Prac): ${prac}` : `Prac: ${prac}`);
+   breakdownItems.push(isBanglaView ? `শ্রেণি অভীক্ষা (CT): ${ct}` : `CT: ${ct}`);
+ } else {
+   if ((m.cqMarks ?? 0) > 0) {
+   breakdownItems.push(isBanglaView ? `সৃজনশীল: ${m.cqMarks}` : `CQ: ${m.cqMarks}`);
+   }
+   if ((m.mcqMarks ?? 0) > 0) {
+   breakdownItems.push(isBanglaView ? `বহুনির্বাচনি: ${m.mcqMarks}` : `MCQ: ${m.mcqMarks}`);
+   }
+   if ((m.practicalMarks ?? 0) > 0) {
+   breakdownItems.push(isBanglaView ? `ব্যবহারিক: ${m.practicalMarks}` : `Practical: ${m.practicalMarks}`);
+   }
+   if ((m.continuousMarks ?? 0) > 0) {
+   breakdownItems.push(isBanglaView ? `ধারাবাহিক: ${m.continuousMarks}` : `Continuous: ${m.continuousMarks}`);
+   }
  }
 
  return (
@@ -686,36 +772,31 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
  <div className="flex flex-wrap items-center gap-3 text-slate-600">
  <span className="font-bold text-slate-800">
- {isBanglaView ? 'এনসিটিবি ২০২৫ কাঠামো সারসংক্ষেপ:' : 'NCTB 2025 Structure Summary:'}
+ {isBanglaView ? 'কাঠামো সারসংক্ষেপ:' : 'Structure Summary:'}
  </span>
  {isSeniorClass ? (
  <>
  <span className="px-2.5 py-1 bg-white rounded-lg border border-slate-200 font-semibold">
- {isBanglaView ? 'আবশ্যিক: ৭৫০ নম্বর (২০ পিরিয়ড)' : 'Compulsory: 750 Marks (20 Periods)'}
+ {isBanglaView ? 'আবশ্যিক ও বিভাগীয় বিষয়' : 'Compulsory & Group Subjects'}
  </span>
  <span className="px-2.5 py-1 bg-white rounded-lg border border-slate-200 font-semibold">
- {isBanglaView ? 'শাখা আবশ্যিক: ৪০০ নম্বর (১২ পিরিয়ড)' : 'Group Compulsory: 400 Marks (12 Periods)'}
- </span>
- <span className="px-2.5 py-1 bg-white rounded-lg border border-slate-200 font-semibold">
- {isBanglaView ? 'ঐচ্ছিক ৪র্থ বিষয়: ১০০ নম্বর (৩ পিরিয়ড)' : 'Optional 4th: 100 Marks (3 Periods)'}
+ {isBanglaView ? 'ধারাবাহিক মূল্যায়ন: CW ২০ + Prac ১০ + CT ২০ = ৫০' : 'Continuous Assessment: CW 20 + Prac 10 + CT 20 = 50'}
  </span>
  </>
  ) : (
  <>
  <span className="px-2.5 py-1 bg-white rounded-lg border border-slate-200 font-semibold">
- {isBanglaView ? 'লিখিত সামষ্টিক মূল্যায়ন: ৭৫০ নম্বর (২৯ পিরিয়ড)' : 'Summative Written: 750 Marks (29 Periods)'}
+ {isBanglaView ? 'লিখিত সামষ্টিক মূল্যায়ন বিষয়সমূহ' : 'Summative Written Subjects'}
  </span>
  <span className="px-2.5 py-1 bg-white rounded-lg border border-slate-200 font-semibold">
- {isBanglaView ? 'ধারাবাহিক মূল্যায়ন: ৫০ নম্বর (১ পিরিয়ড)' : 'Continuous Assessment: 50 Marks (1 Period)'}
+ {isBanglaView ? 'ধারাবাহিক মূল্যায়ন: CW ২০ + Prac ১০ + CT ২০ = ৫০' : 'Continuous Assessment: CW 20 + Prac 10 + CT 20 = 50'}
  </span>
  </>
  )}
  </div>
  <div className="flex items-center gap-2 font-bold text-teal-800 bg-teal-50 px-3 py-1 rounded-lg border border-teal-200">
  <span>
- {isSeniorClass
-   ? (isBanglaView ? 'শিক্ষার্থী প্রতি মোট: ১২৫০ নম্বর | ৩৫ পিরিয়ড/সপ্তাহ' : 'Per Student Total: 1250 Marks | 35 Periods/Week')
-   : (isBanglaView ? 'শিক্ষার্থী প্রতি মোট: ৮০০ নম্বর | ৩০ পিরিয়ড/সপ্তাহ' : 'Per Student Total: 800 Marks | 30 Periods/Week')}
+ {isBanglaView ? `মোট নির্ধারিত বিষয়: ${classMappings.length} টি` : `Mapped Subjects: ${classMappings.length}`}
  </span>
  </div>
  </div>
@@ -758,7 +839,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  >
  {(masterSubjects || []).map(sub => (
  <option key={sub.id} value={sub.code}>
- [{sub.code}] {isBanglaView ? sub.nameBn : sub.nameEn}
+ [{sub.code}] {isBanglaView ? sub.nameBn : (sub.nameEn || sub.name)}
  </option>
  ))}
  </select>
@@ -804,7 +885,58 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  </label>
  <select
  value={formData.subjectType || 'compulsory'}
- onChange={(e) => setFormData({ ...formData, subjectType: e.target.value as any })}
+ onChange={(e) => {
+   const nextType = e.target.value as any;
+   if (nextType === 'continuous_assessment') {
+     setFormData(prev => {
+       const cw = prev.classWorkMarks && prev.classWorkMarks > 0 ? prev.classWorkMarks : 20;
+       const prac = (prev.subjectType === 'continuous_assessment' && prev.practicalMarks && prev.practicalMarks > 0)
+         ? prev.practicalMarks
+         : (prev.assignmentProjectMarks && prev.assignmentProjectMarks > 0 ? prev.assignmentProjectMarks : 10);
+       const ct = prev.classTestMarks && prev.classTestMarks > 0 ? prev.classTestMarks : 20;
+       const full = cw + prac + ct;
+       return {
+         ...prev,
+         subjectType: nextType,
+         fullMarks: full,
+         passMarks: Math.ceil(full * 0.33),
+         cqMarks: 0,
+         cqPassMarks: 0,
+         mcqMarks: 0,
+         mcqPassMarks: 0,
+         classWorkMarks: cw,
+         classWorkPassMarks: prev.classWorkPassMarks ?? 0,
+         practicalMarks: prac,
+         practicalPassMarks: prev.practicalPassMarks ?? 0,
+         assignmentProjectMarks: prac,
+         classTestMarks: ct,
+         classTestPassMarks: prev.classTestPassMarks ?? 0,
+         continuousMarks: full,
+         passLogic: 'continuous_non_gpa',
+         combinedWithSubjectCode: undefined,
+         combinedWithCode: undefined,
+       };
+     });
+   } else {
+     setFormData(prev => {
+       const wasCA = prev.subjectType === 'continuous_assessment';
+       return {
+         ...prev,
+         subjectType: nextType,
+         fullMarks: wasCA ? 100 : (prev.fullMarks || 100),
+         passMarks: wasCA ? 33 : (prev.passMarks || 33),
+         cqMarks: wasCA ? 70 : (prev.cqMarks ?? 70),
+         cqPassMarks: wasCA ? 23 : (prev.cqPassMarks ?? 23),
+         mcqMarks: wasCA ? 30 : (prev.mcqMarks ?? 30),
+         mcqPassMarks: wasCA ? 10 : (prev.mcqPassMarks ?? 10),
+         practicalMarks: wasCA ? 0 : (prev.practicalMarks ?? 0),
+         practicalPassMarks: wasCA ? 0 : (prev.practicalPassMarks ?? 0),
+         continuousMarks: 0,
+         passLogic: wasCA ? 'individual_separator' : prev.passLogic,
+       };
+     });
+   }
+ }}
  className="w-full px-3 py-1.5 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
  >
  <option value="compulsory">{isBanglaView ? 'আবশ্যিক বিষয়' : 'Compulsory'}</option>
@@ -815,7 +947,155 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  </div>
  </div>
 
- {/* Row 3: Compact Marks Matrix */}
+ {/* Row 3: Dynamic Marks Matrix — Continuous Assessment (CW:20, Prac:10, CT:20) vs Written Components */}
+ {formData.subjectType === 'continuous_assessment' ? (
+ <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/50 space-y-2.5">
+ <span className="text-[11px] font-bold text-amber-900 uppercase tracking-wider block">
+ {isBanglaView
+   ? 'ধারাবাহিক মূল্যায়ন নম্বর বণ্টন ও পাস মার্ক (CW, Prac, CT)'
+   : 'Continuous Assessment Marks & Pass Marks (CW, Prac, CT)'}
+ </span>
+
+ <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+ <div>
+ <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+ {isBanglaView ? 'শ্রেণির কাজ (CW)' : 'Class Work (CW)'}
+ </label>
+ <input
+ type="number"
+ min="0"
+ value={formData.classWorkMarks ?? 20}
+ onChange={(e) => {
+   const cw = Number(e.target.value) || 0;
+   const prac = Number(formData.practicalMarks) || 0;
+   const ct = Number(formData.classTestMarks) || 0;
+   const full = cw + prac + ct;
+   setFormData({
+     ...formData,
+     classWorkMarks: cw,
+     fullMarks: full,
+     continuousMarks: full,
+     passMarks: Math.ceil(full * 0.33),
+   });
+ }}
+ className="w-full px-2 py-1 bg-white border border-amber-300 rounded-lg font-mono text-xs font-bold"
+ />
+ </div>
+
+ <div>
+ <label className="block text-[11px] text-slate-600 mb-0.5">
+ {isBanglaView ? 'শ্রেণির কাজ পাস (CW)' : 'CW Pass Mark'}
+ </label>
+ <input
+ type="number"
+ min="0"
+ value={formData.classWorkPassMarks ?? 0}
+ onChange={(e) => setFormData({ ...formData, classWorkPassMarks: Number(e.target.value) || 0 })}
+ className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
+ />
+ </div>
+
+ <div>
+ <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+ {isBanglaView ? 'ব্যবহারিক (Prac)' : 'Practical (Prac)'}
+ </label>
+ <input
+ type="number"
+ min="0"
+ value={formData.practicalMarks ?? 10}
+ onChange={(e) => {
+   const prac = Number(e.target.value) || 0;
+   const cw = Number(formData.classWorkMarks) || 0;
+   const ct = Number(formData.classTestMarks) || 0;
+   const full = cw + prac + ct;
+   setFormData({
+     ...formData,
+     practicalMarks: prac,
+     assignmentProjectMarks: prac,
+     fullMarks: full,
+     continuousMarks: full,
+     passMarks: Math.ceil(full * 0.33),
+   });
+ }}
+ className="w-full px-2 py-1 bg-white border border-amber-300 rounded-lg font-mono text-xs font-bold"
+ />
+ </div>
+
+ <div>
+ <label className="block text-[11px] text-slate-600 mb-0.5">
+ {isBanglaView ? 'ব্যবহারিক পাস (Prac)' : 'Prac Pass Mark'}
+ </label>
+ <input
+ type="number"
+ min="0"
+ value={formData.practicalPassMarks ?? 0}
+ onChange={(e) => setFormData({ ...formData, practicalPassMarks: Number(e.target.value) || 0 })}
+ className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
+ />
+ </div>
+
+ <div>
+ <label className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+ {isBanglaView ? 'শ্রেণি অভীক্ষা (CT)' : 'Class Test (CT)'}
+ </label>
+ <input
+ type="number"
+ min="0"
+ value={formData.classTestMarks ?? 20}
+ onChange={(e) => {
+   const ct = Number(e.target.value) || 0;
+   const cw = Number(formData.classWorkMarks) || 0;
+   const prac = Number(formData.practicalMarks) || 0;
+   const full = cw + prac + ct;
+   setFormData({
+     ...formData,
+     classTestMarks: ct,
+     fullMarks: full,
+     continuousMarks: full,
+     passMarks: Math.ceil(full * 0.33),
+   });
+ }}
+ className="w-full px-2 py-1 bg-white border border-amber-300 rounded-lg font-mono text-xs font-bold"
+ />
+ </div>
+
+ <div>
+ <label className="block text-[11px] text-slate-600 mb-0.5">
+ {isBanglaView ? 'শ্রেণি অভীক্ষা পাস (CT)' : 'CT Pass Mark'}
+ </label>
+ <input
+ type="number"
+ min="0"
+ value={formData.classTestPassMarks ?? 0}
+ onChange={(e) => setFormData({ ...formData, classTestPassMarks: Number(e.target.value) || 0 })}
+ className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
+ />
+ </div>
+
+ <div>
+ <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'পূর্ণমান' : 'Full Marks'}</label>
+ <input
+ type="number"
+ required
+ value={formData.fullMarks ?? 50}
+ onChange={(e) => setFormData({ ...formData, fullMarks: Number(e.target.value) })}
+ className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs font-bold"
+ />
+ </div>
+
+ <div>
+ <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'মোট পাস' : 'Pass Marks'}</label>
+ <input
+ type="number"
+ required
+ value={formData.passMarks ?? 17}
+ onChange={(e) => setFormData({ ...formData, passMarks: Number(e.target.value) })}
+ className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs font-bold text-rose-600"
+ />
+ </div>
+ </div>
+ </div>
+ ) : (
  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
  <span className="text-[11px] font-bold text-slate-700 uppercase tracking-wider block">
  {isBanglaView ? 'নম্বর বণ্টন ও পাস মার্ক' : 'Marks Breakdown & Pass Marks'}
@@ -827,7 +1107,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <input
  type="number"
  required
- value={formData.fullMarks || 100}
+ value={formData.fullMarks ?? 100}
  onChange={(e) => setFormData({ ...formData, fullMarks: Number(e.target.value) })}
  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
  />
@@ -837,16 +1117,16 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <input
  type="number"
  required
- value={formData.passMarks || 33}
+ value={formData.passMarks ?? 33}
  onChange={(e) => setFormData({ ...formData, passMarks: Number(e.target.value) })}
  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs font-bold text-rose-600"
  />
  </div>
  <div>
- <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'সৃজনশীল' : 'CQ Marks'}</label>
+ <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'সৃজনশীল (CQ)' : 'CQ Marks'}</label>
  <input
  type="number"
- value={formData.cqMarks || 0}
+ value={formData.cqMarks ?? 0}
  onChange={(e) => setFormData({ ...formData, cqMarks: Number(e.target.value) })}
  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
  />
@@ -855,16 +1135,16 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'সৃজনশীল পাস' : 'CQ Pass'}</label>
  <input
  type="number"
- value={formData.cqPassMarks || 0}
+ value={formData.cqPassMarks ?? 0}
  onChange={(e) => setFormData({ ...formData, cqPassMarks: Number(e.target.value) })}
  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
  />
  </div>
  <div>
- <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'বহুনির্বাচনি' : 'MCQ Marks'}</label>
+ <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'বহুনির্বাচনি (MCQ)' : 'MCQ Marks'}</label>
  <input
  type="number"
- value={formData.mcqMarks || 0}
+ value={formData.mcqMarks ?? 0}
  onChange={(e) => setFormData({ ...formData, mcqMarks: Number(e.target.value) })}
  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
  />
@@ -873,33 +1153,35 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'বহুনির্বাচনি পাস' : 'MCQ Pass'}</label>
  <input
  type="number"
- value={formData.mcqPassMarks || 0}
+ value={formData.mcqPassMarks ?? 0}
  onChange={(e) => setFormData({ ...formData, mcqPassMarks: Number(e.target.value) })}
  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
  />
  </div>
  <div>
- <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'ব্যবহারিক' : 'Practical'}</label>
+ <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'ব্যবহারিক (Prac)' : 'Practical'}</label>
  <input
  type="number"
- value={formData.practicalMarks || 0}
+ value={formData.practicalMarks ?? 0}
  onChange={(e) => setFormData({ ...formData, practicalMarks: Number(e.target.value) })}
  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
  />
  </div>
  <div>
- <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'ধারাবাহিক' : 'Continuous'}</label>
+ <label className="block text-[11px] text-slate-600 mb-0.5">{isBanglaView ? 'ব্যবহারিক পাস' : 'Prac Pass'}</label>
  <input
  type="number"
- value={formData.continuousMarks || 0}
- onChange={(e) => setFormData({ ...formData, continuousMarks: Number(e.target.value) })}
+ value={formData.practicalPassMarks ?? 0}
+ onChange={(e) => setFormData({ ...formData, practicalPassMarks: Number(e.target.value) })}
  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg font-mono text-xs"
  />
  </div>
  </div>
  </div>
+ )}
 
- {/* Row 4: Pass Logic Configuration */}
+ {/* Row 4: Pass Logic Configuration (For non-CA subjects) */}
+ {formData.subjectType !== 'continuous_assessment' && (
  <div className="space-y-3">
  <label className="block text-xs font-bold text-slate-700">
  {isBanglaView ? 'পাস পদ্ধতি কনফিগারেশন' : 'Pass Logic Configuration'}
@@ -1037,6 +1319,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  )}
  </div>
  </div>
+ )}
 
  {/* Modal Actions */}
  <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">

@@ -276,6 +276,7 @@ export const InternalExamSettings: React.FC = () => {
                     {isBn ? 'ফলাফল সারসংক্ষেপ (পাস)' : 'Result Summary (Passed)'}
                   </th>
                   <th rowSpan={2} className="p-2 border-r border-slate-300 min-w-[70px] bg-slate-100">{isBn ? 'পাশের হার' : 'Pass Rate'}</th>
+                  <th rowSpan={2} className="p-2 border-r border-slate-300 min-w-[105px] bg-slate-100">{isBn ? 'নীতিমালা অনুমোদন' : 'Policy Approval'}</th>
                   <th rowSpan={2} className="p-2 min-w-[80px] bg-slate-100">{isBn ? 'অ্যাকশন' : 'Action'}</th>
                 </tr>
 
@@ -302,7 +303,7 @@ export const InternalExamSettings: React.FC = () => {
               <tbody>
                 {examStatsList.length === 0 ? (
                   <tr>
-                    <td colSpan={sortedClasses.length * 2 + 6} className="p-8 text-center text-slate-400">
+                    <td colSpan={sortedClasses.length * 2 + 7} className="p-8 text-center text-slate-400">
                       {isBn ? 'কোনো পরীক্ষা বা টার্ম কনফিগার করা হয়নি।' : 'No exam terms configured.'}
                     </td>
                   </tr>
@@ -371,6 +372,42 @@ export const InternalExamSettings: React.FC = () => {
                           }`}>
                             {passRateStatus}
                           </span>
+                        </td>
+
+                        {/* Exam Policy Final Approval */}
+                        <td className="p-1.5 border-r border-slate-300">
+                          {term.isPolicyApproved ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateExamTerm(term.id, {
+                                  isPolicyApproved: false,
+                                  policyApprovedAt: undefined
+                                })
+                              }
+                              title={isBn ? 'অনুমোদন প্রত্যাহার করতে ক্লিক করুন' : 'Click to revert to draft'}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold hover:bg-emerald-100 cursor-pointer"
+                            >
+                              <ShieldCheck className="w-3 h-3" />
+                              <span>{isBn ? 'অনুমোদিত' : 'Approved'}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateExamTerm(term.id, {
+                                  isPolicyApproved: true,
+                                  policyApprovedAt: new Date().toISOString(),
+                                  policyApprovedBy: 'Academic Authority',
+                                  policyVersion: '2025.1.0'
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-300 text-[10px] font-bold hover:bg-amber-100 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>{isBn ? 'অনুমোদন করুন' : 'Approve'}</span>
+                            </button>
+                          )}
                         </td>
 
                         {/* Action buttons */}
@@ -698,31 +735,72 @@ export const InternalExamSettings: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">{isBn ? 'স্ট্যাটাস' : 'Status'}</label>
-                <select
-                  value={termFormData.status || 'upcoming'}
-                  onChange={(e) => setTermFormData({ ...termFormData, status: e.target.value as any })}
-                  className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
-                >
-                  <option value="upcoming">{isBn ? 'আসন্ন (Upcoming)' : 'Upcoming'}</option>
-                  <option value="ongoing">{isBn ? 'চলমান (Ongoing)' : 'Ongoing'}</option>
-                  <option value="completed">{isBn ? 'সম্পন্ন (Completed)' : 'Completed'}</option>
-                  <option value="published">{isBn ? 'প্রকাশিত (Published)' : 'Published'}</option>
-                </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">{isBn ? 'স্ট্যাটাস' : 'Status'}</label>
+                  <select
+                    value={termFormData.status || 'upcoming'}
+                    onChange={(e) => setTermFormData({ ...termFormData, status: e.target.value as any })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  >
+                    <option value="upcoming">{isBn ? 'আসন্ন (Upcoming)' : 'Upcoming'}</option>
+                    <option value="ongoing">{isBn ? 'চলমান (Ongoing)' : 'Ongoing'}</option>
+                    <option value="completed">{isBn ? 'সম্পন্ন (Completed)' : 'Completed'}</option>
+                    <option value="published">{isBn ? 'প্রকাশিত (Published)' : 'Published'}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">{isBn ? 'কারিকুলাম' : 'Curriculum'}</label>
+                  <select
+                    value={termFormData.curriculumId || ''}
+                    onChange={(e) => setTermFormData({ ...termFormData, curriculumId: e.target.value })}
+                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                  >
+                    <option value="">{isBn ? 'সক্রিয় কারিকুলাম (ডিফল্ট)' : 'Active Curriculum (Default)'}</option>
+                    {(curriculums || []).map(curr => (
+                      <option key={curr.id} value={curr.id}>
+                        {isBn ? curr.nameBn || curr.name : curr.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2 pt-2">
-                <input
-                  type="checkbox"
-                  id="chkDefault"
-                  checked={Boolean(termFormData.isDefault)}
-                  onChange={(e) => setTermFormData({ ...termFormData, isDefault: e.target.checked })}
-                  className="rounded text-emerald-600 focus:ring-emerald-500"
-                />
-                <label htmlFor="chkDefault" className="font-bold text-slate-700 cursor-pointer">
-                  {isBn ? 'ডিফল্ট সক্রিয় পরীক্ষা হিসেবে নির্ধারণ করুন' : 'Set as active default exam'}
-                </label>
+              <div className="space-y-2 pt-2">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    id="chkDefault"
+                    checked={Boolean(termFormData.isDefault)}
+                    onChange={(e) => setTermFormData({ ...termFormData, isDefault: e.target.checked })}
+                    className="rounded text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <label htmlFor="chkDefault" className="font-bold text-slate-700 cursor-pointer">
+                    {isBn ? 'ডিফল্ট সক্রিয় পরীক্ষা হিসেবে নির্ধারণ করুন' : 'Set as active default exam'}
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    id="chkPolicyApproved"
+                    checked={Boolean(termFormData.isPolicyApproved)}
+                    onChange={(e) =>
+                      setTermFormData({
+                        ...termFormData,
+                        isPolicyApproved: e.target.checked,
+                        policyApprovedAt: e.target.checked ? new Date().toISOString() : undefined,
+                        policyApprovedBy: e.target.checked ? 'Academic Authority' : undefined,
+                        policyVersion: e.target.checked ? '2025.1.0' : undefined
+                      })
+                    }
+                    className="rounded text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <label htmlFor="chkPolicyApproved" className="font-bold text-slate-700 cursor-pointer">
+                    {isBn ? 'পরীক্ষা নীতিমালা চূড়ান্ত অনুমোদিত (ট্যাবুলেশন ও রিপোর্ট চূড়ান্ত)' : 'Exam Policy Final Approved (Official Tabulation & Reports)'}
+                  </label>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-200">

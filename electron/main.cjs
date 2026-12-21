@@ -83,7 +83,7 @@ if (!gotTheLock) {
   app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
   app.commandLine.appendSwitch('enable-gpu-rasterization');
   app.commandLine.appendSwitch('enable-zero-copy');
-  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512');
+  app.commandLine.appendSwitch('js-flags', '--max-old-space-size=2048');
   app.commandLine.appendSwitch('disable-http-cache', 'false');
   app.commandLine.appendSwitch('disable-renderer-backgrounding', 'false');
 

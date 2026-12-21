@@ -305,9 +305,13 @@ export async function encryptBackupPayload(
   const subtle = getSubtleCrypto();
   const effectivePassword = password.trim();
 
-  // 1. Serialize payload & compute plaintext SHA-256 checksum
-  const serializedPayload = JSON.stringify(payload);
-  const checksumSha256 = await computeSha256(serializedPayload);
+  // 1. Serialize payload once to UTF-8 bytes & compute plaintext SHA-256 directly on bytes
+  let plaintextBytes: Uint8Array | null = encodeUtf8(JSON.stringify(payload));
+  const checksumBuffer = await subtle.digest('SHA-256', plaintextBytes.buffer.slice(
+    plaintextBytes.byteOffset,
+    plaintextBytes.byteOffset + plaintextBytes.byteLength
+  ) as ArrayBuffer);
+  const checksumSha256 = uint8ArrayToHex(new Uint8Array(checksumBuffer));
 
   // 2. Generate cryptographically strong random salt (16 bytes) and IV (12 bytes)
   const salt = new Uint8Array(16);
@@ -322,7 +326,7 @@ export async function encryptBackupPayload(
   // 3. Derive AES-GCM Key
   const aesKey = await deriveAesGcmKey(effectivePassword, salt);
 
-  // 4. Encrypt with AES-GCM (appends 128-bit authentication tag)
+  // 4. Encrypt with AES-GCM directly from plaintextBytes (no second UTF-8 encode copy), then release plaintextBytes
   const ciphertextBuffer = await subtle.encrypt(
     {
       name: 'AES-GCM',
@@ -330,10 +334,9 @@ export async function encryptBackupPayload(
       tagLength: GCM_TAG_LENGTH,
     },
     aesKey,
-    encodeUtf8(serializedPayload)
+    plaintextBytes as BufferSource
   );
-
-  const encryptedData = arrayBufferToBase64(ciphertextBuffer);
+  plaintextBytes = null;
 
   // 5. Build full manifest (never include secret keys in manifest)
   const manifest: BackupManifest = {
@@ -355,9 +358,9 @@ export async function encryptBackupPayload(
     },
   };
 
-  // 6. Verification Dry-Run: Decrypt & verify immediately
+  // 6. Verification Dry-Run: Decrypt & verify SHA-256 directly on ArrayBuffer without allocating huge UTF-16 string + re-encoded buffer
   try {
-    const testDecrypted = await subtle.decrypt(
+    let testDecrypted: ArrayBuffer | null = await subtle.decrypt(
       {
         name: 'AES-GCM',
         iv,
@@ -366,8 +369,9 @@ export async function encryptBackupPayload(
       aesKey,
       ciphertextBuffer
     );
-    const testString = decodeUtf8(testDecrypted);
-    const testChecksum = await computeSha256(testString);
+    const verifyHashBuffer = await subtle.digest('SHA-256', testDecrypted);
+    testDecrypted = null;
+    const testChecksum = uint8ArrayToHex(new Uint8Array(verifyHashBuffer));
     if (testChecksum === checksumSha256) {
       manifest.verification.isVerified = true;
       manifest.verification.verifiedAtUTC = new Date().toISOString();
@@ -381,15 +385,18 @@ export async function encryptBackupPayload(
     );
   }
 
+  const encryptedData = arrayBufferToBase64(ciphertextBuffer);
+
   const envelope: EncryptedBackupEnvelope = {
     magic: BACKUP_MAGIC,
     manifest,
     encryptedData,
   };
 
+  // Compact JSON serialization avoids allocating an extra pretty-printed multi-100MB copy
   return {
     envelope,
-    serialized: JSON.stringify(envelope, null, 2),
+    serialized: JSON.stringify(envelope),
   };
 }
 

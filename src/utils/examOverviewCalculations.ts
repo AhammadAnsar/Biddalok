@@ -1,24 +1,26 @@
-import { 
-  Student, 
-  AcademicClass, 
-  AcademicGroup, 
-  AcademicSection, 
-  AcademicSession, 
-  ExamTerm, 
-  ExamResult, 
-  GradingRule, 
-  CurriculumSubjectMapping, 
+import {
+  Student,
+  AcademicClass,
+  AcademicGroup,
+  AcademicSection,
+  AcademicSession,
+  CurriculumDefinition,
+  ExamTerm,
+  ExamResult,
+  GradingRule,
+  CurriculumSubjectMapping,
   MasterLookupItem,
   SubjectItem,
-  ExamineeSelectionRecord 
+  ExamineeSelectionRecord
 } from '../types';
-import { 
-  isClassMatch, 
-  isGroupMatch, 
+import {
+  isClassMatch,
+  isGroupMatch,
   isSessionMatch,
-  normalizeText 
+  normalizeText
 } from './academicRelations';
 import { calculateStudentExamSummary } from './examCalculations';
+import { resolveClassCurriculumSubjects } from './examReportUtils';
 import { isActiveStudent } from './studentStatus';
 
 export interface GroupOverviewStatRow {
@@ -206,6 +208,7 @@ export function calculateExamOverviewStatistics(params: {
   academicSections?: AcademicSection[];
   examTerms: ExamTerm[];
   curriculumMappings: CurriculumSubjectMapping[];
+  curriculums?: CurriculumDefinition[];
   gradingRules: GradingRule[];
   examResults: ExamResult[];
   masterReligions?: MasterLookupItem[];
@@ -219,6 +222,7 @@ export function calculateExamOverviewStatistics(params: {
     academicGroups,
     examTerms,
     curriculumMappings,
+    curriculums,
     gradingRules,
     examResults,
     masterReligions,
@@ -278,7 +282,7 @@ export function calculateExamOverviewStatistics(params: {
     // If there are other custom groups present in students, include them too
     if (hasGroups) {
       distinctGroupNames.forEach(gName => {
-        const alreadyIncluded = targetGroups.some(tg => 
+        const alreadyIncluded = targetGroups.some(tg =>
           tg.name.toLowerCase() === gName.toLowerCase() || tg.nameBn === gName
         );
         if (!alreadyIncluded) {
@@ -292,10 +296,16 @@ export function calculateExamOverviewStatistics(params: {
     // Effective exam ID for this class
     const effectiveExamId = getEffectiveExamIdForStudent(cls, selectedExam, examTerms, selectedSession);
 
-    // Subjects mapped for this class
-    const classSubjectMappings = (curriculumMappings || []).filter(cm =>
-      isClassMatch({ class: cm.className, classId: cm.classId }, cls.id, academicClasses)
-    );
+    // Subjects mapped strictly for active curriculum & this class (deduplicated)
+    const classSubjectMappings = resolveClassCurriculumSubjects({
+      curriculumMappings,
+      curriculums,
+      exam: selectedExam,
+      targetClass: cls.id,
+      academicClasses,
+      academicGroups,
+      dedupeAcrossGroups: false
+    });
 
     for (const grp of targetGroups) {
       const row = createEmptyRow(grp.name, grp.nameBn);

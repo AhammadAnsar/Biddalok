@@ -2,6 +2,7 @@ import {
   AcademicClass,
   AcademicGroup,
   AcademicSection,
+  CurriculumDefinition,
   CurriculumSubjectMapping,
   ExamineeSelectionRecord,
   ExamResult,
@@ -17,6 +18,7 @@ import { StudentExamSummary, StudentSubjectReport } from './examCalculations';
 import { GrandOverviewSummary } from './examOverviewCalculations';
 import { isClassMatch, isGroupMatch, isReligionSubject, isSessionMatch, doesStudentMatchReligionSubject } from './academicRelations';
 import { isActiveStudent } from './studentStatus';
+import { toBengaliNumber } from './bengaliUtils';
 
 export type ExamSubjectLike = SubjectItem | CurriculumSubjectMapping;
 
@@ -41,6 +43,170 @@ export function isContinuousAssessmentSubject(subject: ExamSubjectLike): boolean
 export function isOptionalFourthSubject(subject: ExamSubjectLike): boolean {
   const s = subject as unknown as Record<string, unknown>;
   return Boolean(s.isOptional) || s.subjectType === 'optional_4th' || s.category === 'optional_4th';
+}
+
+export function resolveActiveCurriculumId(params: {
+  exam?: ExamTerm | null;
+  curriculums?: CurriculumDefinition[];
+}): string {
+  const { exam, curriculums = [] } = params;
+  if (exam?.curriculumId) return exam.curriculumId;
+  const activeCurr = curriculums.find(c => c.isDefault) || curriculums[0];
+  return activeCurr?.id || 'curr_nctb_2012';
+}
+
+function canonicalMappingGroupKey(m: CurriculumSubjectMapping): string {
+  const raw = String(m.groupId || m.groupName || 'general').trim().toLowerCase();
+  if (!raw || raw === 'grp_general' || raw === 'general' || raw === 'common' || raw === 'সাধারণ') return 'general';
+  if (raw === 'grp_science' || raw === 'science' || raw === 'বিজ্ঞান') return 'science';
+  if (raw === 'grp_humanities' || raw === 'humanities' || raw === 'মানবিক') return 'humanities';
+  if (raw === 'grp_business' || raw.includes('business') || raw.includes('ব্যবসায়')) return 'business';
+  return raw;
+}
+
+/**
+ * Resolves strictly the subjects configured in Academic -> Curriculum & Subjects
+ * for the active curriculum and target class (and optional group), with full deduplication.
+ * Never pulls arbitrary or unmapped subjects outside the user's class curriculum.
+ */
+export function resolveClassCurriculumSubjects(params: {
+  curriculumMappings: CurriculumSubjectMapping[];
+  curriculums?: CurriculumDefinition[];
+  exam?: ExamTerm | null;
+  targetClass: string;
+  targetGroup?: string;
+  academicClasses: AcademicClass[];
+  academicGroups?: AcademicGroup[];
+  masterSubjects?: MasterSubject[];
+  dedupeAcrossGroups?: boolean;
+}): (CurriculumSubjectMapping & { code: string })[] {
+  const {
+    curriculumMappings = [],
+    curriculums = [],
+    exam,
+    targetClass,
+    targetGroup,
+    academicClasses = [],
+    academicGroups = [],
+    masterSubjects = [],
+    dedupeAcrossGroups = false
+  } = params;
+
+  if (!targetClass) return [];
+
+  const activeCurriculumId = resolveActiveCurriculumId({ exam, curriculums });
+  const hasAnyForActiveCurr = curriculumMappings.some(
+    cm => (cm.curriculumId || 'curr_nctb_2012') === activeCurriculumId
+  );
+
+  const matched = curriculumMappings.filter(cm => {
+    const cmCurr = cm.curriculumId || 'curr_nctb_2012';
+    if (hasAnyForActiveCurr && cmCurr !== activeCurriculumId) return false;
+    if (!isClassMatch({ class: cm.className, classId: cm.classId }, targetClass, academicClasses)) return false;
+
+    if (targetGroup && targetGroup !== 'all') {
+      const isCommon =
+        (!cm.groupName || cm.groupName === 'General' || cm.groupName === 'সাধারণ' || cm.groupName === 'Common') &&
+        (!cm.groupId || cm.groupId === 'grp_general');
+      if (isCommon) return true;
+      return isGroupMatch({ group: cm.groupName, groupId: cm.groupId }, targetGroup, academicGroups);
+    }
+
+    return true;
+  });
+
+  const shouldCollapseByCode = dedupeAcrossGroups || Boolean(targetGroup && targetGroup !== 'all');
+  const dedupedMap = new Map<string, CurriculumSubjectMapping & { code: string }>();
+
+  matched.forEach(cm => {
+    const code = String(cm.subjectCode || (cm as any).code || cm.id).trim();
+    const grpKey = canonicalMappingGroupKey(cm);
+    const key = shouldCollapseByCode ? code.toLowerCase() : `${grpKey}::${code.toLowerCase()}`;
+    const normalized = { ...cm, code } as CurriculumSubjectMapping & { code: string };
+
+    if (!dedupedMap.has(key)) {
+      dedupedMap.set(key, normalized);
+    } else if (shouldCollapseByCode && grpKey !== 'general') {
+      const existing = dedupedMap.get(key)!;
+      const existingGrp = canonicalMappingGroupKey(existing);
+      // If collapsing across multiple stream groups when targetGroup === 'all',
+      // mark collapsed entry as Common so cross-group student filtering / display remains clean
+      if (!targetGroup || targetGroup === 'all') {
+        if (existingGrp !== grpKey) {
+          dedupedMap.set(key, {
+            ...existing,
+            groupId: 'grp_general',
+            groupName: 'Common'
+          });
+        }
+      } else {
+        dedupedMap.set(key, normalized);
+      }
+    } else {
+      // Last-write-wins for identical canonical key (user edits override legacy seed)
+      dedupedMap.set(key, normalized);
+    }
+  });
+
+  return sortSubjectsByDisplayOrder(Array.from(dedupedMap.values()), masterSubjects);
+}
+
+/**
+ * Formats student pass/fail/absent result status consistently in Bangla or English:
+ * - Merit List (`excludeAbsentInFailLabel = false`):
+ *   e.g. "উত্তীর্ণ", "অকৃতকার্য: ১", "অকৃতকার্য: ১, অনুপস্থিত: ১", "অনুপস্থিত: ১", "অনুপস্থিত"
+ * - Tabulation Sheet (`excludeAbsentInFailLabel = true`):
+ *   shows failed count excluding absent ("অকৃতকার্য: ১" / "Fail: 1"), or "উত্তীর্ণ" / "Pass", or "অনুপস্থিত" / "Absent".
+ */
+export function formatStudentResultStatus(
+  summary: StudentExamSummary | undefined,
+  isBn: boolean,
+  options?: { excludeAbsentInFailLabel?: boolean; compact?: boolean }
+): string {
+  const num = (v: number) => (isBn ? toBengaliNumber(v) : String(v));
+  const excludeAbsent = Boolean(options?.excludeAbsentInFailLabel);
+  const compact = Boolean(options?.compact);
+
+  if (!summary) return isBn ? 'অনুপস্থিত' : 'Absent';
+  const hasMarks = summary.hasAnyMarks ?? summary.subjectReports.some(r => r.hasMarks);
+  if (!hasMarks || summary.isCompletelyAbsent) {
+    return isBn ? 'অনুপস্থিত' : 'Absent';
+  }
+  if (summary.isWithheld) {
+    return isBn ? 'স্থগিত' : 'Withheld';
+  }
+  if (summary.isPassed) {
+    return isBn ? 'উত্তীর্ণ' : compact ? 'Pass' : 'Passed';
+  }
+
+  const absentCount = summary.absentSubjectCount ?? 0;
+  const writtenFailCount =
+    summary.failedWrittenSubjectCount ?? Math.max(0, (summary.failedSubjectCount || 0) - absentCount);
+
+  if (excludeAbsent) {
+    if (writtenFailCount > 0) {
+      return isBn
+        ? `অকৃতকার্য: ${num(writtenFailCount)}`
+        : `${compact ? 'Fail' : 'Failed'}: ${writtenFailCount}`;
+    }
+    if (absentCount > 0) {
+      return isBn
+        ? `অনুপস্থিত: ${num(absentCount)}`
+        : `${compact ? 'Abs' : 'Absent'}: ${absentCount}`;
+    }
+    return isBn ? 'অকৃতকার্য' : compact ? 'Fail' : 'Failed';
+  }
+
+  const parts: string[] = [];
+  if (writtenFailCount > 0) {
+    parts.push(isBn ? `অকৃতকার্য: ${num(writtenFailCount)}` : `Failed: ${writtenFailCount}`);
+  }
+  if (absentCount > 0) {
+    parts.push(isBn ? `অনুপস্থিত: ${num(absentCount)}` : `Absent: ${absentCount}`);
+  }
+
+  if (parts.length > 0) return parts.join(', ');
+  return isBn ? 'অকৃতকার্য' : 'Failed';
 }
 
 /**
@@ -337,6 +503,9 @@ export function extractContinuousAssessmentBreakdown(
     return { mcq: null, cw: null, prac: null, ct: null, total: 0, gp: '—', grade: '—', hasMarks: false };
   }
 
+  const subAny = rep.subject as unknown as Record<string, unknown>;
+  const hasConfiguredMcq = Number(subAny?.mcqMarks || 0) > 0;
+
   const mcqRaw =
     rawResult?.mcqMarksObtained ??
     rawResult?.mcq ??
@@ -358,10 +527,13 @@ export function extractContinuousAssessmentBreakdown(
     rawResult?.continuous ??
     (typeof rep.scores.continuous === 'number' ? rep.scores.continuous : undefined);
 
-  const hasDetailedSplit = cwRaw !== undefined || ctRaw !== undefined;
-  const mcq = mcqRaw !== undefined && Number(mcqRaw) > 0 ? Number(mcqRaw) : mcqRaw === 0 && hasDetailedSplit ? 0 : null;
+  const hasDetailedSplit = cwRaw !== undefined || ctRaw !== undefined || pracRaw !== undefined;
+  const mcq =
+    hasConfiguredMcq || (mcqRaw !== undefined && Number(mcqRaw) > 0)
+      ? Number(mcqRaw ?? 0)
+      : null;
   const cw = hasDetailedSplit ? Number(cwRaw ?? 0) : contTotal !== undefined ? Number(contTotal) : null;
-  const prac = pracRaw !== undefined && Number(pracRaw) > 0 ? Number(pracRaw) : hasDetailedSplit ? 0 : null;
+  const prac = hasDetailedSplit ? Number(pracRaw ?? 0) : null;
   const ct = hasDetailedSplit ? Number(ctRaw ?? 0) : null;
 
   return {
@@ -419,6 +591,7 @@ export function computeExamProgressMetrics(params: {
   academicGroups: AcademicGroup[];
   academicSections: AcademicSection[];
   curriculumMappings: CurriculumSubjectMapping[];
+  curriculums?: CurriculumDefinition[];
   examResults: ExamResult[];
   examineeSelections?: ExamineeSelectionRecord[];
   stats: GrandOverviewSummary;
@@ -431,17 +604,25 @@ export function computeExamProgressMetrics(params: {
     academicClasses,
     academicGroups,
     curriculumMappings,
+    curriculums,
     examResults,
     examineeSelections = [],
     stats
   } = params;
 
-  const targetCurriculumId = exam?.curriculumId || '';
   const termResults = (examResults || []).filter(r => r.examId === selectedExamId);
   const termResultKeys = new Set<string>();
   termResults.forEach(r => {
     if (r.studentId && r.subjectId) {
       termResultKeys.add(`${r.studentId}::${r.subjectId}`);
+      const subCodeFromRes = String((r as any).subjectCode || '').trim();
+      if (subCodeFromRes) {
+        termResultKeys.add(`${r.studentId}::${subCodeFromRes}`);
+      }
+      const suffixMatch = String(r.subjectId).match(/_([0-9]{2,4})$/);
+      if (suffixMatch) {
+        termResultKeys.add(`${r.studentId}::${suffixMatch[1]}`);
+      }
     }
   });
 
@@ -462,9 +643,14 @@ export function computeExamProgressMetrics(params: {
       return matchCls && matchSes && isActiveStudent(st) && !absentStudentIds.has(st.id);
     });
 
-    const classSubjects = (curriculumMappings || []).filter(cm => {
-      if (targetCurriculumId && cm.curriculumId !== targetCurriculumId) return false;
-      return isClassMatch({ class: cm.className, classId: cm.classId }, clsStat.classNameBn || clsStat.className, academicClasses);
+    const classSubjects = resolveClassCurriculumSubjects({
+      curriculumMappings,
+      curriculums,
+      exam,
+      targetClass: clsStat.classNameBn || clsStat.className,
+      academicClasses,
+      academicGroups,
+      dedupeAcrossGroups: false
     });
 
     let expected = 0;

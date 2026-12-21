@@ -1,42 +1,58 @@
 import { MasterSubject, CurriculumDefinition, CurriculumSubjectMapping } from '../types';
 
 export const defaultCurriculumId = 'curr_nctb_2012';
+export const madrasahCurriculumId = 'curr_bmeb_dakhil';
 
 export const defaultCurriculums: CurriculumDefinition[] = [
   {
     id: 'curr_nctb_2012',
     code: 'NCTB-2012-REV2025',
     name: 'NCTB 2012 (Revised 2025 Secondary)',
+    nameEn: 'NCTB 2012 (Revised 2025 Secondary)',
     nameBn: 'জাতীয় শিক্ষাক্রম ২০১২ (পরিমার্জিত ২০২৫ - মাধ্যমিক সাধারণ ধারা)',
     stream: 'general',
     effectiveYearFrom: '2025',
+    effectiveYear: '2025',
+    classesCovered: ['Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'],
     description: 'Official NCTB 2012 Revised 2025 Subject Structure, Marks & Period Distribution for Classes 6-10.',
+    descriptionEn: 'Official NCTB 2012 Revised 2025 Subject Structure, Marks & Period Distribution for Classes 6-10.',
     descriptionBn: 'জাতীয় শিক্ষাক্রম ২০১২ এর ভিত্তিতে ২০২৫ শিক্ষাবর্ষের জন্য সাধারণ শিক্ষা ধারার ষষ্ঠ থেকে দশম শ্রেণির বিষয় কাঠামো, নম্বর ও সময় বণ্টন এবং মূল্যায়ন পদ্ধতি।',
     status: 'active',
+    isActive: true,
     isDefault: true
   },
   {
     id: 'curr_bmeb_dakhil',
     code: 'BMEB-DAKHIL-2025',
     name: 'Madrasah Education Board (Dakhil)',
-    nameBn: 'মাদ্রাসা শিক্ষা বোর্ড (দাখিল কারিকুলাম)',
+    nameEn: 'Madrasah Education Board (Dakhil Class 6-10)',
+    nameBn: 'মাদ্রাসা শিক্ষা বোর্ড (দাখিল কারিকুলাম ৬ষ্ঠ-১০ম)',
     stream: 'madrasah',
     effectiveYearFrom: '2025',
-    description: 'Bangladesh Madrasah Education Board (BMEB) Dakhil Level Curriculum.',
-    descriptionBn: 'বাংলাদেশ মাদ্রাসা শিক্ষা বোর্ড (বিএমইবি) এর দাখিল স্তরের নির্ধারিত কারিকুলাম ও নম্বর বণ্টন।',
+    effectiveYear: '2025',
+    classesCovered: ['Class 6', 'Class 7', 'Class 8', 'Class 9', 'Class 10'],
+    description: 'Bangladesh Madrasah Education Board (BMEB) Dakhil Level Curriculum (Class 6 to 10).',
+    descriptionEn: 'Bangladesh Madrasah Education Board (BMEB) Dakhil Level Curriculum (Class 6 to 10).',
+    descriptionBn: 'বাংলাদেশ মাদ্রাসা শিক্ষা বোর্ড (বিএমইবি) এর দাখিল ৬ষ্ঠ থেকে ১০ম শ্রেণির নির্ধারিত কারিকুলাম, বিষয় কাঠামো ও নম্বর বণ্টন।',
     status: 'active',
+    isActive: true,
     isDefault: false
   },
   {
     id: 'curr_bteb_voc',
     code: 'BTEB-VOC-2025',
     name: 'Technical & Vocational (SSC Voc)',
+    nameEn: 'Technical & Vocational (SSC Voc)',
     nameBn: 'কারিগরি শিক্ষা বোর্ড (এসএসসি ভোকেশনাল)',
     stream: 'vocational',
     effectiveYearFrom: '2025',
+    effectiveYear: '2025',
+    classesCovered: ['Class 9', 'Class 10'],
     description: 'Bangladesh Technical Education Board (BTEB) SSC Vocational Stream.',
+    descriptionEn: 'Bangladesh Technical Education Board (BTEB) SSC Vocational Stream.',
     descriptionBn: 'বাংলাদেশ কারিগরি শিক্ষা বোর্ড এর এসএসসি (ভোকেশনাল) শিক্ষাক্রম।',
     status: 'active',
+    isActive: true,
     isDefault: false
   }
 ];
@@ -76,6 +92,21 @@ export const DEFAULT_SUBJECT_SHORT_NAMES: Record<string, { shortName: string; sh
   '124': { shortName: 'PAL', shortNameBn: 'পালি' },
   '149': { shortName: 'MUS', shortNameBn: 'সংগীত' },
   '142': { shortName: 'PES', shortNameBn: 'ক্রীড়া' },
+  // Madrasah Education Board (BMEB Dakhil) Subjects
+  '201': { shortName: 'QUR', shortNameBn: 'কুরআন' },
+  '202': { shortName: 'HAD', shortNameBn: 'হাদিস' },
+  '203': { shortName: 'ARB-1', shortNameBn: 'আরবি-১' },
+  '204': { shortName: 'ARB-2', shortNameBn: 'আরবি-২' },
+  '205': { shortName: 'AQD', shortNameBn: 'আকাইদ' },
+  '206': { shortName: 'FIQH-1', shortNameBn: 'ফিকহ-১' },
+  '207': { shortName: 'FIQH-2', shortNameBn: 'ফিকহ-২' },
+  '209': { shortName: 'I-HIST', shortNameBn: 'ইস:ইতি' },
+  '210': { shortName: 'TAJ-NN', shortNameBn: 'তাজভিদ-ন' },
+  '211': { shortName: 'MAN', shortNameBn: 'মানতিক' },
+  '212': { shortName: 'TAJ', shortNameBn: 'তাজভিদ' },
+  '213': { shortName: 'QIR', shortNameBn: 'কিরআত' },
+  '214': { shortName: 'URD', shortNameBn: 'উর্দু' },
+  '215': { shortName: 'PER', shortNameBn: 'ফারসি' },
 };
 
 export function getSubjectShortNames(code: string, fallbackName?: string, fallbackNameBn?: string): { shortName: string; shortNameBn: string } {
@@ -702,6 +733,7 @@ export const defaultMasterSubjects: MasterSubject[] = [
     id: 'msub_157',
     code: '157',
     name: 'Basic Trade',
+    nameEn: 'Basic Trade',
     nameBn: 'বেসিক ট্রেড',
     category: 'optional_4th',
     hasSecondPaper: false,
@@ -714,6 +746,279 @@ export const defaultMasterSubjects: MasterSubject[] = [
     defaultPassLogic: 'individual_separator',
     isSystem: true,
     descriptionBn: 'নবম ও দশম শ্রেণির ঐচ্ছিক ৪র্থ বিষয় (পূর্ণমান ১০০, সাপ্তাহিক পিরিয়ড ৩)'
+  },
+  // ==========================================
+  // 5. MADRASAH EDUCATION BOARD (BMEB DAKHIL) SUBJECTS
+  // ==========================================
+  {
+    id: 'msub_201',
+    code: '201',
+    name: 'Quran Majid and Tajweed',
+    nameEn: 'Quran Majid and Tajweed',
+    nameBn: 'কুরআন মাজিদ ও তাজভিদ',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 70,
+    defaultMcqMarks: 30,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল ৬ষ্ঠ থেকে ১০ম শ্রেণির আবশ্যিক মাদ্রাসা বিষয় (সৃজনশীল ৭০ + বহুনির্বাচনি ৩০)'
+  },
+  {
+    id: 'msub_202',
+    code: '202',
+    name: 'Hadith Sharif',
+    nameEn: 'Hadith Sharif',
+    nameBn: 'হাদিস শরীফ',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 70,
+    defaultMcqMarks: 30,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল ৯ম ও ১০ম শ্রেণির আবশ্যিক হাদিস বিষয় (সৃজনশীল ৭০ + বহুনির্বাচনি ৩০)'
+  },
+  {
+    id: 'msub_203',
+    code: '203',
+    name: 'Arabic 1st Paper',
+    nameEn: 'Arabic 1st Paper',
+    nameBn: 'আরবি ১ম পত্র',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: true,
+    pairedSubjectCode: '204',
+    paperNumber: 1,
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 100,
+    defaultMcqMarks: 0,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'overall_simple',
+    isSystem: true,
+    descriptionBn: 'দাখিল ৬ষ্ঠ থেকে ১০ম শ্রেণির আরবি সাহিত্য (১ম পত্র)'
+  },
+  {
+    id: 'msub_204',
+    code: '204',
+    name: 'Arabic 2nd Paper',
+    nameEn: 'Arabic 2nd Paper',
+    nameBn: 'আরবি ২য় পত্র',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: true,
+    pairedSubjectCode: '203',
+    paperNumber: 2,
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 100,
+    defaultMcqMarks: 0,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'overall_simple',
+    isSystem: true,
+    descriptionBn: 'দাখিল ৬ষ্ঠ থেকে ১০ম শ্রেণির আরবি ব্যাকরণ ও রচনা (২য় পত্র)'
+  },
+  {
+    id: 'msub_205',
+    code: '205',
+    name: 'Aqaid and Fiqh',
+    nameEn: 'Aqaid and Fiqh',
+    nameBn: 'আকাইদ ও ফিকহ',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 70,
+    defaultMcqMarks: 30,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল ৬ষ্ঠ থেকে ১০ম শ্রেণির আবশ্যিক আকাইদ ও ফিকহ বিষয় (সৃজনশীল ৭০ + বহুনির্বাচনি ৩০)'
+  },
+  {
+    id: 'msub_206',
+    code: '206',
+    name: 'Fiqh and Usul-ul-Fiqh 1st Paper',
+    nameEn: 'Fiqh and Usul-ul-Fiqh 1st Paper',
+    nameBn: 'ফিকহ ও উসুলে ফিকহ ১ম পত্র',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: true,
+    pairedSubjectCode: '207',
+    paperNumber: 1,
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 70,
+    defaultMcqMarks: 30,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল মাদ্রাসা বিশেষায়িত ফিকহ ১ম পত্র'
+  },
+  {
+    id: 'msub_207',
+    code: '207',
+    name: 'Fiqh and Usul-ul-Fiqh 2nd Paper',
+    nameEn: 'Fiqh and Usul-ul-Fiqh 2nd Paper',
+    nameBn: 'ফিকহ ও উসুলে ফিকহ ২য় পত্র',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: true,
+    pairedSubjectCode: '206',
+    paperNumber: 2,
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 70,
+    defaultMcqMarks: 30,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল মাদ্রাসা বিশেষায়িত ফিকহ ২য় পত্র'
+  },
+  {
+    id: 'msub_209',
+    code: '209',
+    name: 'Islamic History',
+    nameEn: 'Islamic History',
+    nameBn: 'ইসলামের ইতিহাস',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 70,
+    defaultMcqMarks: 30,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল ৯ম ও ১০ম শ্রেণির সাধারণ/মানবিক বিভাগের বিষয় (সৃজনশীল ৭০ + বহুনির্বাচনি ৩০)'
+  },
+  {
+    id: 'msub_210',
+    code: '210',
+    name: 'Tajweed Nasr and Nazm',
+    nameEn: 'Tajweed Nasr and Nazm',
+    nameBn: 'তাজভিদ নসর ও নযম',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: true,
+    defaultFullMarks: 100,
+    defaultCqMarks: 50,
+    defaultMcqMarks: 25,
+    defaultPracticalMarks: 25,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল মুজাব্বিদ ও হিফজুল কুরআন বিভাগের তাজভিদ বিষয়'
+  },
+  {
+    id: 'msub_211',
+    code: '211',
+    name: 'Mantiq (Logic)',
+    nameEn: 'Mantiq (Logic)',
+    nameBn: 'মানতিক',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 70,
+    defaultMcqMarks: 30,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল ৯ম ও ১০ম শ্রেণির ঐচ্ছিক মাদ্রাসা বিষয়'
+  },
+  {
+    id: 'msub_212',
+    code: '212',
+    name: 'Tajweed',
+    nameEn: 'Tajweed',
+    nameBn: 'তাজভিদ',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: true,
+    defaultFullMarks: 100,
+    defaultCqMarks: 50,
+    defaultMcqMarks: 25,
+    defaultPracticalMarks: 25,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল তাজভিদ বিষয়'
+  },
+  {
+    id: 'msub_213',
+    code: '213',
+    name: 'Qiraat-e-Tartil and Hadar',
+    nameEn: 'Qiraat-e-Tartil and Hadar',
+    nameBn: 'কিরআতে তারতিল ও হদর',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: true,
+    defaultFullMarks: 100,
+    defaultCqMarks: 50,
+    defaultMcqMarks: 25,
+    defaultPracticalMarks: 25,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল মুজাব্বিদ বিভাগের কিরআত বিষয়'
+  },
+  {
+    id: 'msub_214',
+    code: '214',
+    name: 'Urdu',
+    nameEn: 'Urdu',
+    nameBn: 'উর্দু',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 70,
+    defaultMcqMarks: 30,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল ঐচ্ছিক ভাষা বিষয় (উর্দু)'
+  },
+  {
+    id: 'msub_215',
+    code: '215',
+    name: 'Persian (Farsi)',
+    nameEn: 'Persian (Farsi)',
+    nameBn: 'ফারসি',
+    category: 'madrasah',
+    stream: 'madrasah',
+    hasSecondPaper: false,
+    paperNumber: 'single',
+    hasPractical: false,
+    defaultFullMarks: 100,
+    defaultCqMarks: 70,
+    defaultMcqMarks: 30,
+    defaultPracticalMarks: 0,
+    defaultPassLogic: 'individual_separator',
+    isSystem: true,
+    descriptionBn: 'দাখিল ঐচ্ছিক ভাষা বিষয় (ফারসি)'
   }
 ];
 
@@ -2085,18 +2390,1090 @@ function generateClass9To10Mappings(classId: string, className: string): Curricu
   ];
 }
 
+/**
+ * Generates Bangladesh Madrasah Education Board (BMEB) Dakhil Class 6 to Class 8 subject mappings.
+ * Fully editable by institutional users in Academic > Curriculum & Subjects.
+ */
+function generateMadrasahClass6To8Mappings(classId: string, className: string): CurriculumSubjectMapping[] {
+  const prefix = `csm_bmeb_${classId}_`;
+  return [
+    {
+      id: `${prefix}201`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '201',
+      name: 'Quran Majid and Tajweed',
+      nameBn: 'কুরআন মাজিদ ও তাজভিদ',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 4,
+      displayOrder: 1
+    },
+    {
+      id: `${prefix}205`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '205',
+      name: 'Aqaid and Fiqh',
+      nameBn: 'আকাইদ ও ফিকহ',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 2
+    },
+    {
+      id: `${prefix}203`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '203',
+      name: 'Arabic 1st Paper',
+      nameBn: 'আরবি ১ম পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 100,
+      cqPassMarks: 33,
+      mcqMarks: 0,
+      mcqPassMarks: 0,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'separate',
+      combinedWithSubjectCode: '204',
+      passLogic: 'overall_simple',
+      weeklyPeriods: 4,
+      displayOrder: 3
+    },
+    {
+      id: `${prefix}204`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '204',
+      name: 'Arabic 2nd Paper',
+      nameBn: 'আরবি ২য় পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 100,
+      cqPassMarks: 33,
+      mcqMarks: 0,
+      mcqPassMarks: 0,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'separate',
+      combinedWithSubjectCode: '203',
+      passLogic: 'overall_simple',
+      weeklyPeriods: 3,
+      displayOrder: 4
+    },
+    {
+      id: `${prefix}101`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '101',
+      name: 'Bangla 1st Paper',
+      nameBn: 'বাংলা ১ম পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'combined',
+      passLogic: 'gross_combined',
+      combinedWithSubjectCode: '102',
+      combinedTotalMarks: 150,
+      combinedPassMarks: 50,
+      combinedCqTotal: 105,
+      combinedCqPass: 35,
+      weeklyPeriods: 3,
+      displayOrder: 5
+    },
+    {
+      id: `${prefix}102`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '102',
+      name: 'Bangla 2nd Paper',
+      nameBn: 'বাংলা ২য় পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 35,
+      cqPassMarks: 12,
+      mcqMarks: 15,
+      mcqPassMarks: 5,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'combined',
+      passLogic: 'gross_combined',
+      combinedWithSubjectCode: '101',
+      combinedTotalMarks: 150,
+      combinedPassMarks: 50,
+      combinedCqTotal: 105,
+      combinedCqPass: 35,
+      weeklyPeriods: 2,
+      displayOrder: 6
+    },
+    {
+      id: `${prefix}107`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '107',
+      name: 'English 1st Paper',
+      nameBn: 'ইংরেজি ১ম পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 100,
+      cqPassMarks: 33,
+      mcqMarks: 0,
+      mcqPassMarks: 0,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'combined',
+      passLogic: 'gross_combined',
+      combinedWithSubjectCode: '108',
+      combinedTotalMarks: 150,
+      combinedPassMarks: 50,
+      combinedCqTotal: 150,
+      combinedCqPass: 50,
+      weeklyPeriods: 3,
+      displayOrder: 7
+    },
+    {
+      id: `${prefix}108`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '108',
+      name: 'English 2nd Paper',
+      nameBn: 'ইংরেজি ২য় পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 50,
+      cqPassMarks: 17,
+      mcqMarks: 0,
+      mcqPassMarks: 0,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'combined',
+      passLogic: 'gross_combined',
+      combinedWithSubjectCode: '107',
+      combinedTotalMarks: 150,
+      combinedPassMarks: 50,
+      combinedCqTotal: 150,
+      combinedCqPass: 50,
+      weeklyPeriods: 2,
+      displayOrder: 8
+    },
+    {
+      id: `${prefix}109`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '109',
+      name: 'Mathematics',
+      nameBn: 'গণিত',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 4,
+      displayOrder: 9
+    },
+    {
+      id: `${prefix}127`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '127',
+      name: 'Science',
+      nameBn: 'বিজ্ঞান',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 10
+    },
+    {
+      id: `${prefix}150`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '150',
+      name: 'Bangladesh and Global Studies',
+      nameBn: 'বাংলাদেশ ও বিশ্বপরিচয়',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 2,
+      displayOrder: 11
+    },
+    {
+      id: `${prefix}154`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '154',
+      name: 'Information and Communication Technology',
+      nameBn: 'তথ্য ও যোগাযোগ প্রযুক্তি',
+      subjectType: 'compulsory',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 0,
+      mcqMarks: 25,
+      mcqPassMarks: 8,
+      practicalMarks: 25,
+      practicalPassMarks: 8,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 2,
+      displayOrder: 12
+    },
+    // ধারাবাহিক মূল্যায়ন বিষয়সমূহ (CW: 20, Prac: 10, CT: 20 = 50)
+    {
+      id: `${prefix}134`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '134',
+      name: 'Agriculture Studies',
+      nameBn: 'কৃষিশিক্ষা',
+      subjectType: 'continuous_assessment',
+      electiveGroupId: 'continuous_elective_6_8',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 0,
+      mcqMarks: 0,
+      classWorkMarks: 20,
+      classWorkPassMarks: 0,
+      practicalMarks: 10,
+      practicalPassMarks: 0,
+      assignmentProjectMarks: 10,
+      classTestMarks: 20,
+      classTestPassMarks: 0,
+      continuousMarks: 50,
+      continuousBreakdown: { classWork: 20, project: 10, classTest: 20 },
+      passLogic: 'continuous_non_gpa',
+      weeklyPeriods: 1,
+      displayOrder: 13
+    },
+    {
+      id: `${prefix}151`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '151',
+      name: 'Home Science',
+      nameBn: 'গার্হস্থ্যবিজ্ঞান',
+      subjectType: 'continuous_assessment',
+      electiveGroupId: 'continuous_elective_6_8',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 0,
+      mcqMarks: 0,
+      classWorkMarks: 20,
+      classWorkPassMarks: 0,
+      practicalMarks: 10,
+      practicalPassMarks: 0,
+      assignmentProjectMarks: 10,
+      classTestMarks: 20,
+      classTestPassMarks: 0,
+      continuousMarks: 50,
+      continuousBreakdown: { classWork: 20, project: 10, classTest: 20 },
+      passLogic: 'continuous_non_gpa',
+      weeklyPeriods: 1,
+      displayOrder: 14
+    },
+    {
+      id: `${prefix}147`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '147',
+      name: 'Physical Education and Health',
+      nameBn: 'শারীরিক শিক্ষা ও স্বাস্থ্য',
+      subjectType: 'continuous_assessment',
+      electiveGroupId: 'continuous_elective_6_8',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 0,
+      mcqMarks: 0,
+      classWorkMarks: 20,
+      classWorkPassMarks: 0,
+      practicalMarks: 10,
+      practicalPassMarks: 0,
+      assignmentProjectMarks: 10,
+      classTestMarks: 20,
+      classTestPassMarks: 0,
+      continuousMarks: 50,
+      continuousBreakdown: { classWork: 20, project: 10, classTest: 20 },
+      passLogic: 'continuous_non_gpa',
+      weeklyPeriods: 1,
+      displayOrder: 15
+    }
+  ];
+}
+
+/**
+ * Generates Bangladesh Madrasah Education Board (BMEB) Dakhil Class 9 to Class 10 subject mappings
+ * covering Common Compulsory, General/Humanities Group, Science Group, 4th Optionals, and Continuous Assessment.
+ */
+function generateMadrasahClass9To10Mappings(classId: string, className: string): CurriculumSubjectMapping[] {
+  const prefix = `csm_bmeb_${classId}_`;
+  return [
+    // Common Compulsory Subjects (All Groups)
+    {
+      id: `${prefix}201`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '201',
+      name: 'Quran Majid and Tajweed',
+      nameBn: 'কুরআন মাজিদ ও তাজভিদ',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 4,
+      displayOrder: 1
+    },
+    {
+      id: `${prefix}202`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '202',
+      name: 'Hadith Sharif',
+      nameBn: 'হাদিস শরীফ',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 4,
+      displayOrder: 2
+    },
+    {
+      id: `${prefix}203`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '203',
+      name: 'Arabic 1st Paper',
+      nameBn: 'আরবি ১ম পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 100,
+      cqPassMarks: 33,
+      mcqMarks: 0,
+      mcqPassMarks: 0,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'separate',
+      combinedWithSubjectCode: '204',
+      passLogic: 'overall_simple',
+      weeklyPeriods: 4,
+      displayOrder: 3
+    },
+    {
+      id: `${prefix}204`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '204',
+      name: 'Arabic 2nd Paper',
+      nameBn: 'আরবি ২য় পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 100,
+      cqPassMarks: 33,
+      mcqMarks: 0,
+      mcqPassMarks: 0,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'separate',
+      combinedWithSubjectCode: '203',
+      passLogic: 'overall_simple',
+      weeklyPeriods: 4,
+      displayOrder: 4
+    },
+    {
+      id: `${prefix}205`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '205',
+      name: 'Aqaid and Fiqh',
+      nameBn: 'আকাইদ ও ফিকহ',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 5
+    },
+    {
+      id: `${prefix}101`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '101',
+      name: 'Bangla 1st Paper',
+      nameBn: 'বাংলা ১ম পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      paperPassType: 'separate',
+      combinedWithSubjectCode: '102',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 6
+    },
+    {
+      id: `${prefix}102`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '102',
+      name: 'Bangla 2nd Paper',
+      nameBn: 'বাংলা ২য় পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      paperPassType: 'separate',
+      combinedWithSubjectCode: '101',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 7
+    },
+    {
+      id: `${prefix}107`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '107',
+      name: 'English 1st Paper',
+      nameBn: 'ইংরেজি ১ম পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 100,
+      cqPassMarks: 33,
+      mcqMarks: 0,
+      mcqPassMarks: 0,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'separate',
+      combinedWithSubjectCode: '108',
+      passLogic: 'overall_simple',
+      weeklyPeriods: 3,
+      displayOrder: 8
+    },
+    {
+      id: `${prefix}108`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '108',
+      name: 'English 2nd Paper',
+      nameBn: 'ইংরেজি ২য় পত্র',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 100,
+      cqPassMarks: 33,
+      mcqMarks: 0,
+      mcqPassMarks: 0,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'combined',
+      paperPassType: 'separate',
+      combinedWithSubjectCode: '107',
+      passLogic: 'overall_simple',
+      weeklyPeriods: 3,
+      displayOrder: 9
+    },
+    {
+      id: `${prefix}109`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '109',
+      name: 'Mathematics',
+      nameBn: 'গণিত',
+      subjectType: 'compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 4,
+      displayOrder: 10
+    },
+    {
+      id: `${prefix}154`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '154',
+      name: 'Information and Communication Technology',
+      nameBn: 'তথ্য ও যোগাযোগ প্রযুক্তি',
+      subjectType: 'compulsory',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 0,
+      mcqMarks: 25,
+      mcqPassMarks: 8,
+      practicalMarks: 25,
+      practicalPassMarks: 8,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 2,
+      displayOrder: 11
+    },
+    // General / Humanities Group Subjects in Dakhil 9-10
+    {
+      id: `${prefix}hum_209`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_humanities',
+      groupName: 'Humanities',
+      subjectCode: '209',
+      name: 'Islamic History',
+      nameBn: 'ইসলামের ইতিহাস',
+      subjectType: 'group_compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 12
+    },
+    {
+      id: `${prefix}hum_150`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_humanities',
+      groupName: 'Humanities',
+      subjectCode: '150',
+      name: 'Bangladesh and Global Studies',
+      nameBn: 'বাংলাদেশ ও বিশ্বপরিচয়',
+      subjectType: 'group_compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 13
+    },
+    {
+      id: `${prefix}hum_134`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_humanities',
+      groupName: 'Humanities',
+      subjectCode: '134',
+      name: 'Agriculture Studies',
+      nameBn: 'কৃষিশিক্ষা',
+      subjectType: 'optional_4th',
+      isOptional: true,
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 50,
+      cqPassMarks: 17,
+      mcqMarks: 25,
+      mcqPassMarks: 8,
+      practicalMarks: 25,
+      practicalPassMarks: 8,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 14
+    },
+    {
+      id: `${prefix}hum_140`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_humanities',
+      groupName: 'Humanities',
+      subjectCode: '140',
+      name: 'Civics and Citizenship',
+      nameBn: 'পৌরনীতি ও নাগরিকতা',
+      subjectType: 'optional_4th',
+      isOptional: true,
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 15
+    },
+    {
+      id: `${prefix}hum_211`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_humanities',
+      groupName: 'Humanities',
+      subjectCode: '211',
+      name: 'Mantiq (Logic)',
+      nameBn: 'মানতিক',
+      subjectType: 'optional_4th',
+      isOptional: true,
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 70,
+      cqPassMarks: 23,
+      mcqMarks: 30,
+      mcqPassMarks: 10,
+      practicalMarks: 0,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 16
+    },
+    // Science Group Subjects in Dakhil 9-10
+    {
+      id: `${prefix}sci_136`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_science',
+      groupName: 'Science',
+      subjectCode: '136',
+      name: 'Physics',
+      nameBn: 'পদার্থবিজ্ঞান',
+      subjectType: 'group_compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 50,
+      cqPassMarks: 17,
+      mcqMarks: 25,
+      mcqPassMarks: 8,
+      practicalMarks: 25,
+      practicalPassMarks: 8,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 12
+    },
+    {
+      id: `${prefix}sci_137`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_science',
+      groupName: 'Science',
+      subjectCode: '137',
+      name: 'Chemistry',
+      nameBn: 'রসায়ন',
+      subjectType: 'group_compulsory',
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 50,
+      cqPassMarks: 17,
+      mcqMarks: 25,
+      mcqPassMarks: 8,
+      practicalMarks: 25,
+      practicalPassMarks: 8,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 13
+    },
+    {
+      id: `${prefix}sci_138`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_science',
+      groupName: 'Science',
+      subjectCode: '138',
+      name: 'Biology',
+      nameBn: 'জীববিজ্ঞান',
+      subjectType: 'optional_4th',
+      isOptional: true,
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 50,
+      cqPassMarks: 17,
+      mcqMarks: 25,
+      mcqPassMarks: 8,
+      practicalMarks: 25,
+      practicalPassMarks: 8,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 14
+    },
+    {
+      id: `${prefix}sci_126`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_science',
+      groupName: 'Science',
+      subjectCode: '126',
+      name: 'Higher Mathematics',
+      nameBn: 'উচ্চতর গণিত',
+      subjectType: 'optional_4th',
+      isOptional: true,
+      fullMarks: 100,
+      passMarks: 33,
+      cqMarks: 50,
+      cqPassMarks: 17,
+      mcqMarks: 25,
+      mcqPassMarks: 8,
+      practicalMarks: 25,
+      practicalPassMarks: 8,
+      continuousMarks: 0,
+      cqMcqPassType: 'separate',
+      passLogic: 'individual_separator',
+      weeklyPeriods: 3,
+      displayOrder: 15
+    },
+    // Continuous Assessment Subjects in Dakhil 9-10 (CW: 20, Prac: 10, CT: 20)
+    {
+      id: `${prefix}147`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '147',
+      name: 'Physical Education, Health Science and Sports',
+      nameBn: 'শারীরিক শিক্ষা, স্বাস্থ্যবিজ্ঞান ও খেলাধুলা',
+      subjectType: 'continuous_assessment',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 0,
+      mcqMarks: 0,
+      classWorkMarks: 20,
+      classWorkPassMarks: 0,
+      practicalMarks: 10,
+      practicalPassMarks: 0,
+      assignmentProjectMarks: 10,
+      classTestMarks: 20,
+      classTestPassMarks: 0,
+      continuousMarks: 50,
+      continuousBreakdown: { classWork: 20, project: 10, classTest: 20 },
+      passLogic: 'continuous_non_gpa',
+      weeklyPeriods: 2,
+      displayOrder: 20
+    },
+    {
+      id: `${prefix}156`,
+      curriculumId: madrasahCurriculumId,
+      classId,
+      className,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: '156',
+      name: 'Career Education',
+      nameBn: 'ক্যারিয়ার শিক্ষা',
+      subjectType: 'continuous_assessment',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 0,
+      mcqMarks: 0,
+      classWorkMarks: 20,
+      classWorkPassMarks: 0,
+      practicalMarks: 10,
+      practicalPassMarks: 0,
+      assignmentProjectMarks: 10,
+      classTestMarks: 20,
+      classTestPassMarks: 0,
+      continuousMarks: 50,
+      continuousBreakdown: { classWork: 20, project: 10, classTest: 20 },
+      passLogic: 'continuous_non_gpa',
+      weeklyPeriods: 1,
+      displayOrder: 21
+    }
+  ];
+}
+
+function normalizeContinuousAssessmentMapping(m: CurriculumSubjectMapping): CurriculumSubjectMapping {
+  const isCA =
+    m.subjectType === 'continuous_assessment' ||
+    m.passLogic === 'continuous_non_gpa' ||
+    m.category === 'continuous_assessment';
+  if (!isCA) return m;
+
+  const cw = m.classWorkMarks ?? m.continuousBreakdown?.classWork ?? 20;
+  const prac =
+    m.practicalMarks && m.practicalMarks > 0
+      ? m.practicalMarks
+      : m.assignmentProjectMarks ?? m.continuousBreakdown?.project ?? 10;
+  const ct = m.classTestMarks ?? m.continuousBreakdown?.classTest ?? 20;
+  const computedFull = m.fullMarks || cw + prac + ct || 50;
+
+  return {
+    ...m,
+    fullMarks: computedFull,
+    passMarks: m.passMarks ?? Math.ceil(computedFull * 0.33),
+    classWorkMarks: cw,
+    classWorkPassMarks: m.classWorkPassMarks ?? 0,
+    practicalMarks: prac,
+    practicalPassMarks: m.practicalPassMarks ?? 0,
+    assignmentProjectMarks: prac,
+    classTestMarks: ct,
+    classTestPassMarks: m.classTestPassMarks ?? 0,
+    continuousMarks: m.continuousMarks || computedFull,
+    continuousBreakdown: {
+      classWork: cw,
+      project: prac,
+      classTest: ct
+    }
+  };
+}
+
+export function computeCanonicalCurriculumMappingKey(m: Partial<CurriculumSubjectMapping>): string {
+  const curr = String(m.curriculumId || defaultCurriculumId).trim();
+  const rawCls = String(m.classId || m.className || '').toLowerCase().trim();
+  let clsKey = rawCls;
+  if (/six|6|৬|ষষ্ঠ/.test(rawCls)) clsKey = 'cls_six';
+  else if (/seven|7|৭|সপ্তম/.test(rawCls)) clsKey = 'cls_seven';
+  else if (/eight|8|৮|অষ্টম/.test(rawCls)) clsKey = 'cls_eight';
+  else if (/nine|9|৯|নবম/.test(rawCls)) clsKey = 'cls_nine';
+  else if (/ten|10|১০|দশম/.test(rawCls)) clsKey = 'cls_ten';
+
+  const rawGrp = String(m.groupName || m.groupId || 'General').toLowerCase().trim();
+  let grpKey = 'general';
+  if (/sci|বিজ্ঞান/.test(rawGrp)) grpKey = 'science';
+  else if (/hum|মানবিক/.test(rawGrp)) grpKey = 'humanities';
+  else if (/bus|ব্যবসায়/.test(rawGrp)) grpKey = 'business';
+
+  const code = String(m.subjectCode || m.code || '').trim();
+  return `${curr}::${clsKey}::${grpKey}::${code}`;
+}
+
+export function deduplicateCurriculumMappings(
+  mappings: CurriculumSubjectMapping[]
+): { deduplicated: CurriculumSubjectMapping[]; removedCount: number } {
+  const mapByNaturalKey = new Map<string, CurriculumSubjectMapping>();
+  let removedCount = 0;
+
+  for (const item of mappings || []) {
+    if (!item || !item.subjectCode) continue;
+    const key = computeCanonicalCurriculumMappingKey(item);
+    if (mapByNaturalKey.has(key)) {
+      removedCount += 1;
+    }
+    // Later user-saved/updated items win over earlier default seed entries with different legacy IDs
+    mapByNaturalKey.set(key, normalizeContinuousAssessmentMapping(item));
+  }
+
+  return {
+    deduplicated: Array.from(mapByNaturalKey.values()),
+    removedCount
+  };
+}
+
+export const defaultMadrasahCurriculumMappings: CurriculumSubjectMapping[] = [
+  ...generateMadrasahClass6To8Mappings('cls_six', 'Six'),
+  ...generateMadrasahClass6To8Mappings('cls_seven', 'Seven'),
+  ...generateMadrasahClass6To8Mappings('cls_eight', 'Eight'),
+  ...generateMadrasahClass9To10Mappings('cls_nine', 'Nine'),
+  ...generateMadrasahClass9To10Mappings('cls_ten', 'Ten')
+].map(normalizeContinuousAssessmentMapping);
+
 export const defaultCurriculumMappings: CurriculumSubjectMapping[] = [
   ...generateClass6To8Mappings('cls_six', 'Six'),
   ...generateClass6To8Mappings('cls_seven', 'Seven'),
   ...generateClass6To8Mappings('cls_eight', 'Eight'),
   ...generateClass9To10Mappings('cls_nine', 'Nine'),
-  ...generateClass9To10Mappings('cls_ten', 'Ten')
-];
+  ...generateClass9To10Mappings('cls_ten', 'Ten'),
+  ...defaultMadrasahCurriculumMappings
+].map(normalizeContinuousAssessmentMapping);
 
 /**
  * Ensures any legacy cached curriculum mappings or master subjects in IndexedDB/localStorage
- * are seamlessly upgraded to the complete NCTB 2012 (Revised 2025) specification while
- * preserving user-added custom subjects and mappings.
+ * are seamlessly upgraded to the complete NCTB 2012 (Revised 2025) & BMEB Madrasah Dakhil
+ * specifications while preserving user-added custom subjects/mappings and eliminating duplicates.
  */
 export function ensureNctb2025CurriculumSeed(
   existingMappings: CurriculumSubjectMapping[] | undefined,
@@ -2111,24 +3488,26 @@ export function ensureNctb2025CurriculumSeed(
   // 1. Upgrade Master Subjects
   const masterMap = new Map<string, MasterSubject>();
   (existingMasterSubjects || []).forEach(ms => {
-    masterMap.set(ms.code, ms);
+    masterMap.set(ms.code, { ...ms, nameEn: ms.nameEn || ms.name });
   });
   defaultMasterSubjects.forEach(defMs => {
     const existing = masterMap.get(defMs.code);
     const shortInfo = DEFAULT_SUBJECT_SHORT_NAMES[defMs.code] || { shortName: defMs.code, shortNameBn: defMs.code };
     if (!existing) {
-      masterMap.set(defMs.code, { ...defMs, ...shortInfo });
+      masterMap.set(defMs.code, { ...defMs, nameEn: defMs.nameEn || defMs.name, ...shortInfo });
       didUpgrade = true;
     } else {
-      const needsShort = !existing.shortName || !existing.shortNameBn;
+      const needsShort = !existing.shortName || !existing.shortNameBn || !existing.nameEn;
       const needsUpdate = existing.isSystem && (existing.nameBn !== defMs.nameBn || existing.descriptionBn !== defMs.descriptionBn);
       if (needsShort || needsUpdate) {
         masterMap.set(defMs.code, {
           ...existing,
+          nameEn: existing.nameEn || defMs.nameEn || defMs.name,
           shortName: existing.shortName || shortInfo.shortName,
           shortNameBn: existing.shortNameBn || shortInfo.shortNameBn,
           nameBn: defMs.nameBn,
           name: defMs.name,
+          stream: existing.stream || defMs.stream,
           descriptionBn: defMs.descriptionBn
         });
         didUpgrade = true;
@@ -2137,18 +3516,18 @@ export function ensureNctb2025CurriculumSeed(
   });
   const masterSubjects = Array.from(masterMap.values());
 
-  // 2. Check if existingMappings has the legacy 'csm_nctb2012_class6_' format (without classId or missing 2025 subjects)
+  // 2. Initialize when empty
   if (!existingMappings || existingMappings.length === 0) {
     const initialMappings = defaultCurriculumMappings.map(m => {
       const ms = masterMap.get(m.subjectCode);
       const shortInfo = ms?.shortName && ms?.shortNameBn
         ? { shortName: ms.shortName, shortNameBn: ms.shortNameBn }
         : getSubjectShortNames(m.subjectCode, m.name, m.nameBn);
-      return {
+      return normalizeContinuousAssessmentMapping({
         ...m,
         shortName: m.shortName || shortInfo.shortName,
         shortNameBn: m.shortNameBn || shortInfo.shortNameBn
-      };
+      });
     });
     return {
       curriculumMappings: initialMappings,
@@ -2160,29 +3539,48 @@ export function ensureNctb2025CurriculumSeed(
   const hasLegacyIds = existingMappings.some(m => m.id.startsWith('csm_nctb2012_class'));
   const hasCareerEdu = existingMappings.some(m => m.curriculumId === defaultCurriculumId && m.subjectCode === '156');
   const hasSciBgs = existingMappings.some(m => m.curriculumId === defaultCurriculumId && m.groupName === 'Science' && m.subjectCode === '150');
+  const hasMadrasahSeed = existingMappings.some(m => m.curriculumId === madrasahCurriculumId);
 
-  const rawMappings = (hasLegacyIds || !hasCareerEdu || !hasSciBgs)
-    ? [...defaultCurriculumMappings, ...existingMappings.filter(m => !m.id.startsWith('csm_nctb2012_'))]
-    : existingMappings;
+  let rawMappings = (hasLegacyIds || !hasCareerEdu || !hasSciBgs)
+    ? [...defaultCurriculumMappings, ...existingMappings.filter(m => !m.id.startsWith('csm_nctb2012_class'))]
+    : [...existingMappings];
 
-  const curriculumMappings = rawMappings.map(m => {
-    if (!m.shortName || !m.shortNameBn) {
-      const ms = masterMap.get(m.subjectCode);
+  if (!hasMadrasahSeed) {
+    rawMappings = [...rawMappings, ...defaultMadrasahCurriculumMappings];
+    didUpgrade = true;
+  }
+
+  const enriched = rawMappings.map(m => {
+    const normalized = normalizeContinuousAssessmentMapping(m);
+    if (
+      normalized.classWorkMarks !== m.classWorkMarks ||
+      normalized.practicalMarks !== m.practicalMarks ||
+      normalized.classTestMarks !== m.classTestMarks
+    ) {
+      didUpgrade = true;
+    }
+    if (!normalized.shortName || !normalized.shortNameBn) {
+      const ms = masterMap.get(normalized.subjectCode);
       const shortInfo = ms?.shortName && ms?.shortNameBn
         ? { shortName: ms.shortName, shortNameBn: ms.shortNameBn }
-        : getSubjectShortNames(m.subjectCode, m.name, m.nameBn);
+        : getSubjectShortNames(normalized.subjectCode, normalized.name, normalized.nameBn);
       didUpgrade = true;
       return {
-        ...m,
-        shortName: m.shortName || shortInfo.shortName,
-        shortNameBn: m.shortNameBn || shortInfo.shortNameBn
+        ...normalized,
+        shortName: normalized.shortName || shortInfo.shortName,
+        shortNameBn: normalized.shortNameBn || shortInfo.shortNameBn
       };
     }
-    return m;
+    return normalized;
   });
 
+  const { deduplicated, removedCount } = deduplicateCurriculumMappings(enriched);
+  if (removedCount > 0) {
+    didUpgrade = true;
+  }
+
   return {
-    curriculumMappings,
+    curriculumMappings: deduplicated,
     masterSubjects,
     didUpgrade
   };

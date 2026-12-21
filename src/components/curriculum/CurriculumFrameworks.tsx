@@ -125,8 +125,9 @@ export const CurriculumFrameworks: React.FC<Props> = ({ onSelectCurriculumForMap
  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
  {(curriculums || []).map((curr) => {
  const mappingCount = (curriculumMappings || []).filter(m => m.curriculumId === curr.id).length;
- const currTitle = isBn ? curr.nameBn : curr.nameEn;
- const currDesc = isBn ? curr.descriptionBn : curr.descriptionEn;
+ const currTitle = isBn ? curr.nameBn : (curr.nameEn || curr.name);
+ const currDesc = isBn ? curr.descriptionBn : (curr.descriptionEn || curr.description);
+ const currYear = curr.effectiveYear || curr.effectiveYearFrom || '2025';
 
  return (
  <div
@@ -151,7 +152,7 @@ export const CurriculumFrameworks: React.FC<Props> = ({ onSelectCurriculumForMap
  </span>
  )}
  <span className="text-xs text-slate-500">
- {isBn ? `কার্যকর: ${curr.effectiveYear}` : `Year: ${curr.effectiveYear}`}
+ {isBn ? `কার্যকর: ${currYear}` : `Year: ${currYear}`}
  </span>
  </div>
 

@@ -42,11 +42,13 @@ import {
   calculateStudentExamSummary,
   calculateClassMeritList,
   toBengaliRank,
+  toEnglishRank,
   StudentExamSummary
 } from '../../utils/examCalculations';
 import {
   buildMarksheetQrPayload,
   extractContinuousAssessmentBreakdown,
+  formatStudentResultStatus,
   generateDynamicResultPolicyNote,
   getSubjectCode,
   isContinuousAssessmentSubject,
@@ -56,6 +58,7 @@ import {
 import { toBengaliNumber, getBengaliGroup } from '../../utils/bengaliUtils';
 import { downloadExamReportPDF } from '../../utils/pdfGenerator';
 import { toast } from '../../utils/toast';
+import { ReportLanguageToggle, useReportLanguage } from './reports/ReportLanguageToggle';
 
 // Strict A4 Portrait pixel geometry at 96 DPI (210mm x 297mm)
 const A4_WIDTH_PX = 794;
@@ -789,13 +792,13 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                     {isBn ? 'ধারাবাহিক মূল্যায়ন বিষয়' : 'Continuous Assessment Subject'}
                   </th>
                   <th className="border border-slate-800 w-20" style={cellStyle}>
-                    {isBn ? 'শ্রেণির কাজ' : 'Class Work'}
+                    {isBn ? 'শ্রেণির কাজ (CW)' : 'Class Work (CW)'}
                   </th>
                   <th className="border border-slate-800 w-22" style={cellStyle}>
-                    {isBn ? 'অ্যাসাইনমেন্ট' : 'Assignment'}
+                    {isBn ? 'ব্যবহারিক (Prac)' : 'Practical (Prac)'}
                   </th>
                   <th className="border border-slate-800 w-22" style={cellStyle}>
-                    {isBn ? 'শ্রেণি অভিক্ষা' : 'Class Test'}
+                    {isBn ? 'শ্রেণি অভীক্ষা (CT)' : 'Class Test (CT)'}
                   </th>
                   <th className="border border-slate-800 w-14 bg-amber-100/50" style={cellStyle}>
                     {isBn ? 'মোট' : 'Total'}
@@ -922,16 +925,21 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
 
           <div>
             <div className="text-[10px] text-slate-600 font-bold">
-              {isBn ? 'মেধাক্রম' : 'Merit Rank'}
+              {isBn ? 'মেধাক্রম ও ফলাফল' : 'Merit & Result'}
             </div>
             <div className="text-sm font-bold mt-0.5">
               {studentSummary.isPassed ? (
                 <span className="text-indigo-900">
-                  {isBn ? toBengaliRank(studentSummary.rank) : `#${studentSummary.rank}`} (
-                  {isBn ? 'উত্তীর্ণ' : 'Pass'})
+                  {isBn ? toBengaliRank(studentSummary.rank) : toEnglishRank(studentSummary.rank)} (
+                  {isBn ? 'উত্তীর্ণ' : 'Passed'})
                 </span>
               ) : (
-                <span className="text-rose-700">{isBn ? 'অনুত্তীর্ণ' : 'Fail'}</span>
+                <span className="text-rose-700">
+                  {studentSummary.rank > 0
+                    ? `${isBn ? toBengaliRank(studentSummary.rank) : toEnglishRank(studentSummary.rank)} • `
+                    : ''}
+                  {formatStudentResultStatus(studentSummary, isBn)}
+                </span>
               )}
             </div>
           </div>
@@ -1167,6 +1175,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
   const previewStageRef = useRef<HTMLDivElement>(null);
   const bulkRenderRef = useRef<HTMLDivElement>(null);
 
+  const [reportLang, setReportLang, rptIsBn] = useReportLanguage(isBn);
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     initialStudentId || students[0]?.id || ''
   );
@@ -1468,6 +1477,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <ReportLanguageToggle value={reportLang} onChange={setReportLang} />
           {hasUnsavedChanges && (
             <button
               type="button"
@@ -1808,7 +1818,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                 settings={draftSettings}
                 principalName={principalName}
                 principalSignatureUrl={principalSignatureUrl}
-                isBn={isBn}
+                isBn={rptIsBn}
                 onAutoFitChange={setA4FitPct}
               />
             </div>
@@ -2229,7 +2239,7 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                   settings={draftSettings}
                   principalName={principalName}
                   principalSignatureUrl={principalSignatureUrl}
-                  isBn={isBn}
+                  isBn={rptIsBn}
                 />
               );
             })}

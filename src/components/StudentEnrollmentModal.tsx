@@ -49,6 +49,7 @@ import {
   downloadDocumentVerificationReportPdf,
   downloadFullStudentReportPdf,
 } from '../utils/studentReportPdfExporter';
+import { generateStudentId } from '../utils/generateId';
 import { toast } from '../utils/toast';
 
 interface Props {
@@ -56,7 +57,7 @@ interface Props {
   onClose: () => void;
   onSave: (student: Partial<Student>) => void;
   student?: Student | null;
-  generateId: (className: string) => string;
+  generateId?: (className: string) => string;
 }
 
 export const StudentEnrollmentModal: React.FC<Props> = ({
@@ -64,7 +65,6 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   onClose,
   onSave,
   student,
-  generateId
 }) => {
   const navigate = useNavigate();
   const activeRole = useAuthStore(state => state.activeRole);
@@ -75,6 +75,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   const [isDownloadingVerificationPdf, setIsDownloadingVerificationPdf] = useState(false);
   const [isDownloadingFullReportPdf, setIsDownloadingFullReportPdf] = useState(false);
   const formContainerRef = useRef<HTMLDivElement>(null);
+  const isCustomStudentIdRef = useRef<boolean>(false);
 
   // Sibling search & editor UI state
   const [sibSearchClass, setSibSearchClass] = useState('');
@@ -463,6 +464,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       const defaultPrevBoardId = defaultIsClass6 && defaultPrevClass ? dbDpeBoard.id : undefined;
       const defaultParentsStatus = isBn ? BN_DICT['both_alive'] : EN_DICT['both_alive'];
 
+      isCustomStudentIdRef.current = false;
       if (restored) {
         let mergedDraft: Partial<Student> = { ...restored };
         // Always ensure institution default address is filled if draft has empty address
@@ -500,10 +502,24 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
           const autoGuard = buildGuardianFromParentsStatus(mergedDraft.parentsStatus || defaultParentsStatus, mergedDraft, isBn);
           mergedDraft = { ...mergedDraft, ...autoGuard };
         }
+        mergedDraft.studentId = generateStudentId(
+          mergedDraft.class || defaultClass,
+          allStudents || [],
+          {
+            year: mergedDraft.year || defaultYr,
+            session: mergedDraft.session || defaultSess,
+            roll: mergedDraft.roll,
+            academicClasses: academicClasses || [],
+          }
+        );
         setFormData(mergedDraft);
       } else {
         setFormData({
-          studentId: generateId(defaultClass),
+          studentId: generateStudentId(defaultClass, allStudents || [], {
+            year: defaultYr,
+            session: defaultSess,
+            academicClasses: academicClasses || [],
+          }),
           class: defaultClass,
           group: defaultGroup,
           section: defaultSection,
@@ -1033,7 +1049,22 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
         next.presentHouseNo = next.houseNo;
       }
 
-      if (name === 'year') {
+      if (name === 'studentId') {
+        const trimmedId = String(value || '').trim();
+        if (trimmedId) {
+          isCustomStudentIdRef.current = true;
+        } else {
+          isCustomStudentIdRef.current = false;
+          if (!student) {
+            next.studentId = generateStudentId(next.class || '', allStudents || [], {
+              year: next.year,
+              session: next.session,
+              roll: next.roll,
+              academicClasses: academicClasses || [],
+            });
+          }
+        }
+      } else if (name === 'year') {
         const computedPrevYr = resolvePrevPassingYearFromDb(
           value,
           academicSessions || [],
@@ -1043,14 +1074,27 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
         if (computedPrevYr) {
           next.prevPassingYear = computedPrevYr;
         }
+        if (!student && !isCustomStudentIdRef.current) {
+          next.studentId = generateStudentId(next.class || '', allStudents || [], {
+            year: value,
+            session: next.session,
+            roll: next.roll,
+            academicClasses: academicClasses || [],
+          });
+        }
       } else if (name === 'class') {
         const clsObj = findClass(value, academicClasses || []);
         if (clsObj) {
           next.classId = clsObj.id;
           next.class = clsObj.name;
         }
-        if (!student) {
-          next.studentId = generateId(value);
+        if (!student && !isCustomStudentIdRef.current) {
+          next.studentId = generateStudentId(clsObj?.name || value, allStudents || [], {
+            year: next.year,
+            session: next.session,
+            roll: next.roll,
+            academicClasses: academicClasses || [],
+          });
         }
         // Strictly DB-driven: Class 6 -> Class 5 from DB -> DPE Board from DB
         if (isClassSix(value, academicClasses || [])) {
@@ -1077,6 +1121,23 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
         );
         if (computedPrevYr) {
           next.prevPassingYear = computedPrevYr;
+        }
+        if (!student && !isCustomStudentIdRef.current) {
+          next.studentId = generateStudentId(next.class || '', allStudents || [], {
+            year: next.year || sessObj?.name || value,
+            session: sessObj?.name || value,
+            roll: next.roll,
+            academicClasses: academicClasses || [],
+          });
+        }
+      } else if (name === 'roll') {
+        if (!student && !isCustomStudentIdRef.current) {
+          next.studentId = generateStudentId(next.class || '', allStudents || [], {
+            year: next.year,
+            session: next.session,
+            roll: value,
+            academicClasses: academicClasses || [],
+          });
         }
       } else if (name === 'group') {
         const grpObj = findGroup(value, academicGroups || []);

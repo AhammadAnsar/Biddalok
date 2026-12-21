@@ -181,8 +181,14 @@ const AdmissionEnrollment = () => {
           const rawSection = getValue(row, ['Section', 'শাখা']) || defaultSection;
           const normalizedSection = normalizeSectionName(String(rawSection), sectionsList, defaultSection);
 
-          const generatedId = generateStudentId(normalizedClass, studentList);
-          const fallbackId = `${generatedId.slice(0,4)}${(parseInt(generatedId.slice(4)) + index).toString().padStart(3, '0')}`;
+          const resolvedRoll = getValue(row, ['Roll', 'রোল']) || String(index + 1);
+          const rawYear = getValue(row, ['Year', 'Admission Year', 'ভর্তি সাল']) || normalizedSess;
+          const fallbackId = generateStudentId(normalizedClass, studentList, {
+            year: rawYear,
+            session: normalizedSess,
+            roll: resolvedRoll,
+            academicClasses: classesList,
+          });
           
           const rawDob = getValue(row, ['Date of Birth', 'DOB', 'জন্ম তারিখ']);
           let parsedDob = extractDobFromRow(row); // fallback to old logic
@@ -198,11 +204,12 @@ const AdmissionEnrollment = () => {
             studentId: getValue(row, ['Student ID', 'ID', 'আইডি']) || fallbackId,
             formNo: getValue(row, ['Form No', 'ফরম নং']),
             applicationDate: parseExcelDate(getValue(row, ['Application Date'])) || new Date().toISOString().split('T')[0],
+            year: rawYear,
             session: normalizedSess,
             class: normalizedClass,
             group: normalizedGroup,
             section: normalizedSection,
-            roll: getValue(row, ['Roll', 'রোল']) || String(index + 1),
+            roll: resolvedRoll,
             name: getValue(row, ['Name (English)', 'Name', 'নাম', 'শিক্ষার্থীর নাম']),
             nameBn: getValue(row, ['Name (Bangla)', 'Bangla Name', 'বাংলা নাম']),
             birthRegistrationNo: getValue(row, ['Birth Registration No', 'জন্ম নিবন্ধন', 'জন্ম নিবন্ধন নম্বর']),

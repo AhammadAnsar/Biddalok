@@ -28,6 +28,8 @@ export interface StudentSubjectReport {
   hasMarks: boolean;
 }
 
+export type MeritRankingBasis = 'total_marks' | 'gpa';
+
 export interface StudentExamSummary {
   studentId: string;
   totalObtained: number;
@@ -37,8 +39,13 @@ export interface StudentExamSummary {
   grade: string;
   isPassed: boolean;
   isAbsent?: boolean;
+  isCompletelyAbsent?: boolean;
   isWithheld?: boolean;
   failedSubjectCount: number;
+  failedWrittenSubjectCount?: number;
+  absentSubjectCount?: number;
+  effectiveSubjectCount?: number;
+  hasAnyMarks?: boolean;
   subjectReports: StudentSubjectReport[];
   rank?: number;
 }
@@ -56,6 +63,23 @@ export const defaultFallbackGradingRules: GradingRule[] = [
   { id: '7', grade: 'F', gpa: 0.0, minMarks: 0, maxMarks: 32, remarks: 'Fail', remarksBn: 'অনুত্তীর্ণ' }
 ];
 
+function isContinuousSubjectConfig(subject: Partial<SubjectItem | CurriculumSubjectMapping> | undefined): boolean {
+  if (!subject) return false;
+  const s = subject as any;
+  return (
+    s.passLogic === 'continuous_non_gpa' ||
+    s.subjectType === 'continuous_assessment' ||
+    s.isContinuousAssessmentOnly === true
+  );
+}
+
+export function isCombinedPaperSubjectConfig(subject: Partial<SubjectItem | CurriculumSubjectMapping> | undefined): boolean {
+  if (!subject) return false;
+  const s = subject as any;
+  if (s.paperPassType === 'separate') return false;
+  return s.paperPassType === 'combined' || s.passLogic === 'gross_combined';
+}
+
 /**
  * Evaluates performance for a single subject based on component scores and curriculum pass rules
  */
@@ -65,9 +89,10 @@ export function evaluateSubjectMarks(
   gradingRules: GradingRule[] = defaultFallbackGradingRules
 ): SubjectEvaluationResult {
   const isComponentMissing = (val: any) => val === 'A' || val === 'W' || val === null || val === '' || val === undefined;
-  const getNum = (val: any) => isComponentMissing(val) ? 0 : Number(val);
+  const getNum = (val: any) => (isComponentMissing(val) ? 0 : Number(val));
 
   const subAny = subject as any;
+  const isContinuousType = isContinuousSubjectConfig(subject);
   const cq = getNum(scores.cq);
   const mcq = getNum(scores.mcq);
   const practical = getNum(scores.practical);
@@ -82,47 +107,83 @@ export function evaluateSubjectMarks(
 
   const fullMarks = Number(subject?.fullMarks) || 100;
   const percentage = fullMarks > 0 ? (total / fullMarks) * 100 : 0;
-  const roundedPercentage = Math.round(percentage); // Rounding policy: round to nearest integer
+  const roundedPercentage = Math.round(percentage);
 
   let cqPassed = true;
   let mcqPassed = true;
   let practicalPassed = true;
+  let cwPassed = true;
+  let ctPassed = true;
   let isMissingRequired = false;
 
-  const isSeparatePass = 
-    subject?.passLogic === 'individual_separator' || 
+  const isSeparatePass =
+    subject?.passLogic === 'individual_separator' ||
     subject?.passLogic === 'component_33' ||
     subject?.cqMcqPassType === 'separate';
 
-  if (subAny?.cqMarks > 0) {
-    if (isComponentMissing(scores.cq)) { isMissingRequired = true; cqPassed = false; }
-    else if (isSeparatePass && subAny.cqPassMarks !== undefined && Math.round(cq) < subAny.cqPassMarks) { cqPassed = false; }
-  }
-  if (subAny?.mcqMarks > 0) {
-    if (isComponentMissing(scores.mcq)) { isMissingRequired = true; mcqPassed = false; }
-    else if (isSeparatePass && subAny.mcqPassMarks !== undefined && Math.round(mcq) < subAny.mcqPassMarks) { mcqPassed = false; }
-  }
-  if (subAny?.practicalMarks > 0) {
-    if (isComponentMissing(scores.practical)) { isMissingRequired = true; practicalPassed = false; }
-    else if (isSeparatePass && subAny.practicalPassMarks !== undefined && Math.round(practical) < subAny.practicalPassMarks) { practicalPassed = false; }
-  }
-  // continuous marks might be required if passLogic === 'continuous_non_gpa'
-  if (
-    subAny?.continuousMarks > 0 &&
-    isComponentMissing(scores.continuous) &&
-    isComponentMissing(scores.cq) &&
-    isComponentMissing(scores.cw) &&
-    isComponentMissing(scores.ct) &&
-    isComponentMissing(scores.mcq) &&
-    isComponentMissing(scores.practical)
-  ) {
-    isMissingRequired = true;
+  if (isContinuousType) {
+    if (
+      isComponentMissing(scores.continuous) &&
+      isComponentMissing(scores.cq) &&
+      isComponentMissing(scores.cw) &&
+      isComponentMissing(scores.ct) &&
+      isComponentMissing(scores.mcq) &&
+      isComponentMissing(scores.practical)
+    ) {
+      isMissingRequired = true;
+    }
+    if (hasDetailedCaSplit) {
+      if ((subAny?.classWorkPassMarks ?? 0) > 0 && Math.round(cw) < Number(subAny.classWorkPassMarks)) {
+        cwPassed = false;
+      }
+      if ((subAny?.practicalPassMarks ?? 0) > 0 && Math.round(practical) < Number(subAny.practicalPassMarks)) {
+        practicalPassed = false;
+      }
+      if ((subAny?.classTestPassMarks ?? 0) > 0 && Math.round(ct) < Number(subAny.classTestPassMarks)) {
+        ctPassed = false;
+      }
+    }
+    if ((subAny?.mcqMarks ?? 0) > 0 && (subAny?.mcqPassMarks ?? 0) > 0 && Math.round(mcq) < Number(subAny.mcqPassMarks)) {
+      mcqPassed = false;
+    }
+  } else {
+    if (subAny?.cqMarks > 0) {
+      if (isComponentMissing(scores.cq)) {
+        isMissingRequired = true;
+        cqPassed = false;
+      } else if (isSeparatePass && subAny.cqPassMarks !== undefined && subAny.cqPassMarks > 0 && Math.round(cq) < subAny.cqPassMarks) {
+        cqPassed = false;
+      }
+    }
+    if (subAny?.mcqMarks > 0) {
+      if (isComponentMissing(scores.mcq)) {
+        isMissingRequired = true;
+        mcqPassed = false;
+      } else if (isSeparatePass && subAny.mcqPassMarks !== undefined && subAny.mcqPassMarks > 0 && Math.round(mcq) < subAny.mcqPassMarks) {
+        mcqPassed = false;
+      }
+    }
+    if (subAny?.practicalMarks > 0) {
+      if (isComponentMissing(scores.practical)) {
+        isMissingRequired = true;
+        practicalPassed = false;
+      } else if (isSeparatePass && subAny.practicalPassMarks !== undefined && subAny.practicalPassMarks > 0 && Math.round(practical) < subAny.practicalPassMarks) {
+        practicalPassed = false;
+      }
+    }
   }
 
   const minPassMarks = subject?.passMarks !== undefined ? subject.passMarks : Math.ceil(fullMarks * 0.33);
   const aggregatePassed = Math.round(total) >= minPassMarks;
 
-  const isPassed = cqPassed && mcqPassed && practicalPassed && aggregatePassed && !isMissingRequired;
+  const isPassed =
+    cqPassed &&
+    mcqPassed &&
+    practicalPassed &&
+    cwPassed &&
+    ctPassed &&
+    aggregatePassed &&
+    !isMissingRequired;
 
   if (isMissingRequired) {
     return {
@@ -150,11 +211,9 @@ export function evaluateSubjectMarks(
     };
   }
 
-  // Determine Grade based on rounded percentage
   let grade = 'A+';
   let gpa = 5.0;
 
-  // Grade mapping requires strictly contiguous thresholds.
   const matchedRule = gradingRules.find(r => roundedPercentage >= r.minMarks && roundedPercentage <= r.maxMarks);
   if (matchedRule) {
     grade = matchedRule.grade;
@@ -178,8 +237,12 @@ export function evaluateSubjectMarks(
 
 /**
  * Calculates student's complete academic exam summary:
- * Handles student-specific subject filtering (religion & group), gross combined pass (e.g. Bangla 1st + 2nd),
- * 4th optional subject bonus points, continuous assessment exclusion from GPA/grade, and final GPA.
+ * - Student-specific subject filtering (group, religion, 4th optional subject, continuous electives)
+ * - Combined Multi-Paper Subject logic: when 2 papers (e.g., Bangla 1st + 2nd, English 1st + 2nd)
+ *   are configured with combined pass (`paperPassType === 'combined'`), they count as 1 logical subject
+ *   for GPA division (`effectiveSubjectCount`), combined grade point, and failed/absent subject count.
+ * - 4th optional subject bonus points (> 2.00 GPA)
+ * - Continuous assessment (`CW + Prac + CT`) exclusion from total marks & GPA
  */
 export function calculateStudentExamSummary(
   studentId: string,
@@ -197,8 +260,20 @@ export function calculateStudentExamSummary(
     r => r.examId === examId && r.studentId === studentId
   );
 
-  // Filter subjects for this student (by group, religion 111-114, 4th optional subject, and continuous electives)
-  const effectiveSubjects =
+  const findResultRecord = (sub: SubjectItem | CurriculumSubjectMapping) => {
+    const subCode = String((sub as any).code || (sub as any).subjectCode || '').trim();
+    return studentExamResults.find(
+      r =>
+        r.subjectId === sub.id ||
+        (subCode &&
+          (r.subjectId === subCode ||
+            (r as any).subjectCode === subCode ||
+            String(r.subjectId || '').endsWith(`_${subCode}`)))
+    );
+  };
+
+  // Filter subjects for this student (by group, religion 111-114, 4th optional subject, continuous electives, and deduplication)
+  const rawEffectiveSubjects =
     student || subjectsForClass.filter(s => isReligionSubject(s)).length > 1
       ? filterSubjectsForStudent(
           subjectsForClass,
@@ -209,12 +284,18 @@ export function calculateStudentExamSummary(
         )
       : subjectsForClass;
 
-  // Build individual reports
+  const seenSubjectKeys = new Set<string>();
+  const effectiveSubjects = rawEffectiveSubjects.filter(s => {
+    const key = String((s as any).code || (s as any).subjectCode || s.id || '').trim().toLowerCase();
+    if (!key) return true;
+    if (seenSubjectKeys.has(key)) return false;
+    seenSubjectKeys.add(key);
+    return true;
+  });
+
+  // Build individual paper/subject reports
   let reports: StudentSubjectReport[] = effectiveSubjects.map(sub => {
-    const subCode = (sub as any).code || (sub as any).subjectCode;
-    const existing = studentExamResults.find(
-      r => r.subjectId === sub.id || (subCode && r.subjectId === subCode)
-    );
+    const existing = findResultRecord(sub);
 
     const hasMarks = existing !== undefined;
     const isAbsentOrWithheld = Boolean(existing?.isAbsent || existing?.isWithheld);
@@ -259,33 +340,54 @@ export function calculateStudentExamSummary(
     };
   });
 
-  // Gross Combined Pass Logic (e.g., Bangla 1st + 2nd, English 1st + 2nd)
+  // Update per-paper pass/fail status for Gross Combined 2-Paper Subjects (Bangla 1st + 2nd, English 1st + 2nd)
   reports = reports.map(rep => {
     const sub = rep.subject;
-    const pairedCode = (sub as any).combinedWithSubjectCode || (sub as any).combinedWithCode || (sub as any).pairedSubjectCode;
-    const isCombined = (sub as any).paperPassType === 'combined' || (sub as any).passLogic === 'gross_combined';
+    const pairedCode = String(
+      (sub as any).combinedWithSubjectCode || (sub as any).combinedWithCode || (sub as any).pairedSubjectCode || ''
+    ).trim();
+    const isCombined = isCombinedPaperSubjectConfig(sub);
 
     if (isCombined && pairedCode && rep.hasMarks) {
       const pairedReport = reports.find(r => {
-        const rCode = (r.subject as any).code || (r.subject as any).subjectCode;
+        const rCode = String((r.subject as any).code || (r.subject as any).subjectCode || '').trim();
         return rCode === pairedCode;
       });
       if (pairedReport && pairedReport.hasMarks) {
+        const resSelf = findResultRecord(sub);
+        const resPair = findResultRecord(pairedReport.subject);
+        if (resSelf?.isAbsent || resSelf?.isWithheld || resPair?.isAbsent || resPair?.isWithheld) {
+          if (rep.evaluation.isPassed) {
+            return {
+              ...rep,
+              evaluation: {
+                ...rep.evaluation,
+                isPassed: false,
+                grade: 'F',
+                gpa: 0.0
+              }
+            };
+          }
+          return rep;
+        }
+
         const combinedTotal = rep.evaluation.total + pairedReport.evaluation.total;
-        const combinedPass = (sub as any).combinedPassMarks || ((sub.passMarks || 33) + (pairedReport.subject.passMarks || 33));
+        const combinedPass =
+          Number((sub as any).combinedPassMarks || (pairedReport.subject as any).combinedPassMarks) ||
+          ((sub.passMarks || 33) + (pairedReport.subject.passMarks || 33));
         const combinedCq = Number(rep.scores.cq || 0) + Number(pairedReport.scores.cq || 0);
         const combinedMcq = Number(rep.scores.mcq || 0) + Number(pairedReport.scores.mcq || 0);
-        const minCombinedCq = (sub as any).combinedCqPass || 0;
-        const isSeparateComp = (sub as any).cqMcqPassType === 'separate' || (sub as any).passLogic === 'individual_separator';
+        const minCombinedCq = Number((sub as any).combinedCqPass || (pairedReport.subject as any).combinedCqPass || 0);
+        const isSeparateComp =
+          (sub as any).cqMcqPassType === 'separate' || (sub as any).passLogic === 'individual_separator';
         const minCombinedMcq = isSeparateComp
           ? (((sub as any).mcqPassMarks || 0) + ((pairedReport.subject as any).mcqPassMarks || 0))
-          : 0;
+          : Number((sub as any).combinedMcqPass || (pairedReport.subject as any).combinedMcqPass || 0);
 
         const cqOk = minCombinedCq > 0 ? Math.round(combinedCq) >= minCombinedCq : true;
         const mcqOk = minCombinedMcq > 0 ? Math.round(combinedMcq) >= minCombinedMcq : true;
 
         if (Math.round(combinedTotal) >= combinedPass && cqOk && mcqOk) {
-          // If combined passes, upgrade failed individual paper to passing D
           if (!rep.evaluation.isPassed && rep.evaluation.grade !== 'Incomplete' && rep.evaluation.grade !== 'WH') {
             return {
               ...rep,
@@ -315,50 +417,172 @@ export function calculateStudentExamSummary(
     return rep;
   });
 
-  // Separate regular vs 4th optional vs continuous assessment
   const isOptionalSubject = (sub: SubjectItem | CurriculumSubjectMapping) => {
-    return sub.isOptional || (sub as any).subjectType === 'optional_4th';
+    return Boolean(sub.isOptional) || (sub as any).subjectType === 'optional_4th';
   };
 
-  const isContinuousOnly = (sub: SubjectItem | CurriculumSubjectMapping) => {
-    return (
-      (sub as any).passLogic === 'continuous_non_gpa' ||
-      (sub as any).subjectType === 'continuous_assessment' ||
-      (sub as any).isContinuousAssessmentOnly === true
-    );
-  };
-
-  const regularReports = reports.filter(r => !isOptionalSubject(r.subject) && !isContinuousOnly(r.subject));
+  const regularReports = reports.filter(
+    r => !isOptionalSubject(r.subject) && !isContinuousSubjectConfig(r.subject)
+  );
   const optionalReport = reports.find(r => isOptionalSubject(r.subject));
 
-  const hasAnyMarks = reports.some(r => r.hasMarks);
-  const hasAbsentRegular = regularReports.some(r => {
-    const subCode = (r.subject as any).code || (r.subject as any).subjectCode;
-    const existing = studentExamResults.find(
-      res => res.subjectId === r.subject.id || (subCode && res.subjectId === subCode)
-    );
-    return existing?.isAbsent === true;
-  });
-  const hasWithheldRegular = regularReports.some(r => {
-    const subCode = (r.subject as any).code || (r.subject as any).subjectCode;
-    const existing = studentExamResults.find(
-      res => res.subjectId === r.subject.id || (subCode && res.subjectId === subCode)
-    );
-    return existing?.isWithheld === true;
-  });
+  // Build logical GPA-bearing compulsory units:
+  // Any combined 2-paper pair (e.g., 101+102, 107+108 when paperPassType === 'combined') collapses into 1 logical subject!
+  interface LogicalRegularUnit {
+    gpa: number;
+    isPassed: boolean;
+    isAbsent: boolean;
+    isWithheld: boolean;
+    isMissing: boolean;
+    hasAttendedPaper: boolean;
+  }
 
-  const failedRegular = regularReports.filter(r => r.hasMarks && !r.evaluation.isPassed);
-  const missingRegular = regularReports.filter(r => !r.hasMarks);
-  const failedSubjectCount = failedRegular.length + missingRegular.length;
-  const isOverallPassed = hasAnyMarks && failedSubjectCount === 0 && !hasAbsentRegular && !hasWithheldRegular && regularReports.length > 0;
+  const logicalRegularUnits: LogicalRegularUnit[] = [];
+  const pairedIndices = new Set<number>();
+
+  for (let i = 0; i < regularReports.length; i++) {
+    if (pairedIndices.has(i)) continue;
+    const rep = regularReports[i];
+    const sub = rep.subject;
+    const selfCode = String((sub as any).code || (sub as any).subjectCode || '').trim();
+    const pairedCode = String(
+      (sub as any).combinedWithSubjectCode || (sub as any).combinedWithCode || (sub as any).pairedSubjectCode || ''
+    ).trim();
+
+    let partnerIndex = -1;
+    if (pairedCode) {
+      partnerIndex = regularReports.findIndex((cand, idx) => {
+        if (idx <= i || pairedIndices.has(idx)) return false;
+        const candCode = String((cand.subject as any).code || (cand.subject as any).subjectCode || '').trim();
+        if (candCode !== pairedCode) return false;
+        return isCombinedPaperSubjectConfig(sub) || isCombinedPaperSubjectConfig(cand.subject);
+      });
+    } else if (selfCode && isCombinedPaperSubjectConfig(sub)) {
+      partnerIndex = regularReports.findIndex((cand, idx) => {
+        if (idx <= i || pairedIndices.has(idx)) return false;
+        const candPaired = String(
+          (cand.subject as any).combinedWithSubjectCode ||
+            (cand.subject as any).combinedWithCode ||
+            (cand.subject as any).pairedSubjectCode ||
+            ''
+        ).trim();
+        return candPaired === selfCode && isCombinedPaperSubjectConfig(cand.subject);
+      });
+    }
+
+    if (partnerIndex !== -1) {
+      pairedIndices.add(i);
+      pairedIndices.add(partnerIndex);
+      const partnerRep = regularReports[partnerIndex];
+      const resA = findResultRecord(sub);
+      const resB = findResultRecord(partnerRep.subject);
+
+      const isWithheld = Boolean(resA?.isWithheld || resB?.isWithheld);
+      const isAbsent = !isWithheld && Boolean(resA?.isAbsent || resB?.isAbsent);
+      const isMissing = !rep.hasMarks || !partnerRep.hasMarks;
+      const hasAttendedPaper =
+        (rep.hasMarks && !resA?.isAbsent && !resA?.isWithheld) ||
+        (partnerRep.hasMarks && !resB?.isAbsent && !resB?.isWithheld);
+
+      const combinedTotal = (rep.hasMarks ? rep.evaluation.total : 0) + (partnerRep.hasMarks ? partnerRep.evaluation.total : 0);
+      const combinedFullMarks =
+        Number((sub as any).combinedTotalMarks || (partnerRep.subject as any).combinedTotalMarks) ||
+        ((Number(sub.fullMarks) || 100) + (Number(partnerRep.subject.fullMarks) || 100));
+      const combinedPass =
+        Number((sub as any).combinedPassMarks || (partnerRep.subject as any).combinedPassMarks) ||
+        ((sub.passMarks || 33) + (partnerRep.subject.passMarks || 33));
+
+      const combinedCq = Number(rep.scores.cq || 0) + Number(partnerRep.scores.cq || 0);
+      const combinedMcq = Number(rep.scores.mcq || 0) + Number(partnerRep.scores.mcq || 0);
+      const minCombinedCq = Number((sub as any).combinedCqPass || (partnerRep.subject as any).combinedCqPass || 0);
+      const isSeparateComp =
+        (sub as any).cqMcqPassType === 'separate' ||
+        (partnerRep.subject as any).cqMcqPassType === 'separate' ||
+        (sub as any).passLogic === 'individual_separator' ||
+        (partnerRep.subject as any).passLogic === 'individual_separator';
+      const minCombinedMcq = isSeparateComp
+        ? (((sub as any).mcqPassMarks || 0) + ((partnerRep.subject as any).mcqPassMarks || 0))
+        : Number((sub as any).combinedMcqPass || (partnerRep.subject as any).combinedMcqPass || 0);
+
+      const cqOk = minCombinedCq > 0 ? Math.round(combinedCq) >= minCombinedCq : true;
+      const mcqOk = minCombinedMcq > 0 ? Math.round(combinedMcq) >= minCombinedMcq : true;
+      const unitPassed =
+        !isWithheld &&
+        !isAbsent &&
+        !isMissing &&
+        Math.round(combinedTotal) >= combinedPass &&
+        cqOk &&
+        mcqOk;
+
+      let unitGpa = 0.0;
+      if (unitPassed) {
+        const roundedPct = combinedFullMarks > 0 ? Math.round((combinedTotal / combinedFullMarks) * 100) : 0;
+        const matchedRule = rules.find(r => roundedPct >= r.minMarks && roundedPct <= r.maxMarks);
+        unitGpa = matchedRule ? matchedRule.gpa : 1.0;
+      }
+
+      logicalRegularUnits.push({
+        gpa: unitGpa,
+        isPassed: unitPassed,
+        isAbsent,
+        isWithheld,
+        isMissing,
+        hasAttendedPaper
+      });
+    } else {
+      const res = findResultRecord(sub);
+      const isWithheld = Boolean(res?.isWithheld);
+      const isAbsent = !isWithheld && Boolean(res?.isAbsent);
+      const isMissing = !rep.hasMarks;
+      const hasAttendedPaper = rep.hasMarks && !isAbsent && !isWithheld;
+      const unitPassed = !isWithheld && !isAbsent && !isMissing && rep.evaluation.isPassed;
+
+      logicalRegularUnits.push({
+        gpa: unitPassed ? rep.evaluation.gpa : 0.0,
+        isPassed: unitPassed,
+        isAbsent,
+        isWithheld,
+        isMissing,
+        hasAttendedPaper
+      });
+    }
+  }
+
+  const hasAnyMarks = reports.some(r => r.hasMarks);
+  const hasAnyAttendedPaper = reports.some(r => {
+    if (!r.hasMarks) return false;
+    const res = findResultRecord(r.subject);
+    return !res?.isAbsent;
+  });
+  const isCompletelyAbsent = !hasAnyMarks || !hasAnyAttendedPaper;
+
+  const hasAbsentRegular = logicalRegularUnits.some(u => u.isAbsent);
+  const hasWithheldRegular = logicalRegularUnits.some(u => u.isWithheld);
+
+  const absentSubjectCount = logicalRegularUnits.filter(u => u.isAbsent).length;
+  const failedWrittenSubjectCount = logicalRegularUnits.filter(
+    u => !u.isAbsent && !u.isWithheld && !u.isPassed
+  ).length;
+  const withheldSubjectCount = logicalRegularUnits.filter(u => u.isWithheld).length;
+  const failedSubjectCount = failedWrittenSubjectCount + absentSubjectCount + withheldSubjectCount;
+
+  const isOverallPassed =
+    hasAnyMarks &&
+    !isCompletelyAbsent &&
+    failedSubjectCount === 0 &&
+    !hasAbsentRegular &&
+    !hasWithheldRegular &&
+    logicalRegularUnits.length > 0;
 
   // 4th Subject Bonus (GPA > 2.0 contributes up to 3.0 points bonus)
-  const fourthBonus = optionalReport && optionalReport.hasMarks && optionalReport.evaluation.isPassed
-    ? Math.max(0, optionalReport.evaluation.gpa - 2.0)
-    : 0;
+  const fourthBonus =
+    optionalReport && optionalReport.hasMarks && optionalReport.evaluation.isPassed
+      ? Math.max(0, optionalReport.evaluation.gpa - 2.0)
+      : 0;
 
-  const regularPointsSum = regularReports.reduce((sum, r) => sum + (r.hasMarks ? r.evaluation.gpa : 0), 0);
-  const baseCount = regularReports.length > 0 ? regularReports.length : 1;
+  const regularPointsSum = logicalRegularUnits.reduce((sum, u) => sum + u.gpa, 0);
+  const effectiveSubjectCount = logicalRegularUnits.length;
+  const baseCount = effectiveSubjectCount > 0 ? effectiveSubjectCount : 1;
 
   let gpa = 0.0;
   if (isOverallPassed) {
@@ -366,13 +590,19 @@ export function calculateStudentExamSummary(
     gpa = Math.min(5.0, Number(rawGpa.toFixed(2)));
   }
 
-  // Per NCTB 2025 PDF Page 4: Continuous assessment marks are shown on report card,
+  // Continuous assessment marks are shown on report card,
   // but NOT included in total marks / GPA / grade determination.
-  const gpaBearingReports = reports.filter(r => !isContinuousOnly(r.subject));
+  const gpaBearingReports = reports.filter(r => !isContinuousSubjectConfig(r.subject));
   const summaryTargetReports = gpaBearingReports.length > 0 ? gpaBearingReports : reports;
 
-  const totalObtained = summaryTargetReports.reduce((sum, r) => sum + (r.hasMarks ? r.evaluation.total : 0), 0);
-  const totalMaxMarks = summaryTargetReports.reduce((sum, r) => sum + (r.subject.fullMarks || 100), 0);
+  const totalObtained = summaryTargetReports.reduce(
+    (sum, r) => sum + (r.hasMarks ? r.evaluation.total : 0),
+    0
+  );
+  const totalMaxMarks = summaryTargetReports.reduce(
+    (sum, r) => sum + (r.subject.fullMarks || 100),
+    0
+  );
   const percentage = totalMaxMarks > 0 ? (totalObtained / totalMaxMarks) * 100 : 0;
 
   let overallGrade = '-';
@@ -381,7 +611,7 @@ export function calculateStudentExamSummary(
       overallGrade = 'F';
     } else {
       const matched = rules.find(r => gpa >= r.gpa);
-      overallGrade = matched ? matched.grade : (gpa >= 1.0 ? 'D' : 'F');
+      overallGrade = matched ? matched.grade : gpa >= 1.0 ? 'D' : 'F';
     }
   }
 
@@ -394,46 +624,64 @@ export function calculateStudentExamSummary(
     grade: overallGrade,
     isPassed: isOverallPassed,
     isAbsent: hasAbsentRegular,
+    isCompletelyAbsent,
     isWithheld: hasWithheldRegular,
     failedSubjectCount,
+    failedWrittenSubjectCount,
+    absentSubjectCount,
+    effectiveSubjectCount,
+    hasAnyMarks,
     subjectReports: reports
   };
 }
 
 /**
- * Calculates merit rank across a cohort of students
+ * Calculates merit rank across a cohort of students.
+ * - Default ranking basis: 'total_marks' (total obtained marks descending).
+ * - Alternative ranking basis: 'gpa' (passed/GPA first, then total obtained marks).
+ * - Ranks ALL participating students (both passed and failed), excluding only completely absent / unentered students.
  */
 export function calculateClassMeritList(
   summaries: StudentExamSummary[],
-  studentRollsMap: Record<string, number>
+  studentRollsMap: Record<string, number>,
+  rankingBasis: MeritRankingBasis = 'total_marks'
 ): (StudentExamSummary & { rank: number })[] {
-  // Sort order:
-  // 1. Passed students first, then failed students
-  // 2. GPA descending
-  // 3. Total marks obtained descending
-  // 4. Roll number ascending
+  const isParticipant = (item: StudentExamSummary) => {
+    const hasMarks = item.hasAnyMarks ?? item.subjectReports.some(r => r.hasMarks);
+    return hasMarks && !item.isCompletelyAbsent;
+  };
+
   const sorted = [...summaries].sort((a, b) => {
-    // Passed first
-    if (a.isPassed && !b.isPassed) return -1;
-    if (!a.isPassed && b.isPassed) return 1;
+    const partA = isParticipant(a);
+    const partB = isParticipant(b);
+    if (partA && !partB) return -1;
+    if (!partA && partB) return 1;
 
-    // Highest GPA
-    if (b.gpa !== a.gpa) return b.gpa - a.gpa;
+    if (rankingBasis === 'gpa') {
+      if (a.isPassed && !b.isPassed) return -1;
+      if (!a.isPassed && b.isPassed) return 1;
+      if (b.gpa !== a.gpa) return b.gpa - a.gpa;
+      if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;
+      if (a.failedSubjectCount !== b.failedSubjectCount) return a.failedSubjectCount - b.failedSubjectCount;
+    } else {
+      // Default: Total Obtained Marks descending across all participating students
+      if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;
+      if (a.isPassed && !b.isPassed) return -1;
+      if (!a.isPassed && b.isPassed) return 1;
+      if (b.gpa !== a.gpa) return b.gpa - a.gpa;
+      if (a.failedSubjectCount !== b.failedSubjectCount) return a.failedSubjectCount - b.failedSubjectCount;
+    }
 
-    // Highest Total Marks
-    if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;
-
-    // Roll number tie-breaker
     const rollA = studentRollsMap[a.studentId] || 999999;
     const rollB = studentRollsMap[b.studentId] || 999999;
     return rollA - rollB;
   });
 
-  let passedRank = 0;
-  return sorted.map((item) => {
-    if (item.isPassed) {
-      passedRank += 1;
-      return { ...item, rank: passedRank };
+  let activeRank = 0;
+  return sorted.map(item => {
+    if (isParticipant(item)) {
+      activeRank += 1;
+      return { ...item, rank: activeRank };
     }
     return { ...item, rank: 0 };
   });
@@ -445,7 +693,10 @@ export function calculateClassMeritList(
 export function toBengaliRank(rank: number): string {
   const bnNums = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
   const rankStr = rank.toString();
-  const bnDigits = rankStr.split('').map(d => bnNums[parseInt(d)] || d).join('');
+  const bnDigits = rankStr
+    .split('')
+    .map(d => bnNums[parseInt(d)] || d)
+    .join('');
 
   if (rank === 1) return `${bnDigits}ম`;
   if (rank === 2) return `${bnDigits}য়`;
@@ -453,4 +704,22 @@ export function toBengaliRank(rank: number): string {
   if (rank === 4) return `${bnDigits}র্থ`;
   if (rank >= 5 && rank <= 10) return `${bnDigits}ম`;
   return `${bnDigits}তম`;
+}
+
+/**
+ * Formats ordinal rank in English (1st, 2nd, 3rd, 4th...)
+ */
+export function toEnglishRank(rank: number): string {
+  const mod100 = rank % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${rank}th`;
+  switch (rank % 10) {
+    case 1:
+      return `${rank}st`;
+    case 2:
+      return `${rank}nd`;
+    case 3:
+      return `${rank}rd`;
+    default:
+      return `${rank}th`;
+  }
 }

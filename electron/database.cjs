@@ -1653,6 +1653,43 @@ function initDatabase(mainWindow) {
       }
     });
 
+    ipcMain.handle('db:save-backup-file', async (event, token, suggestedFileName, serializedContent) => {
+      try {
+        validateSender(event);
+        if (!db) return { success: false, error: 'Database not initialized' };
+        const user = validateSession(token);
+        if (!user || (user.role !== 'super_admin' && user.role !== 'admin')) {
+          return { success: false, error: 'Unauthorized' };
+        }
+        if (typeof serializedContent !== 'string' || serializedContent.length === 0) {
+          return { success: false, error: 'Empty backup archive content.' };
+        }
+        const safeSuggested = Array.from(String(suggestedFileName || 'Biddalok_Backup.bdlk'))
+          .map((ch) => (ch.charCodeAt(0) < 32 || /[<>:"/\\|?*]/.test(ch) ? '_' : ch))
+          .join('');
+        const dialogResult = await dialog.showSaveDialog(mainWindow, {
+          title: 'বিদ্যালোক ব্যাকআপ সংরক্ষণ করুন (Save Biddalok Encrypted Backup)',
+          defaultPath: safeSuggested,
+          filters: [
+            { name: 'Biddalok Encrypted Archive (.bdlk)', extensions: ['bdlk'] },
+            { name: 'All Files', extensions: ['*'] },
+          ],
+        });
+        if (dialogResult.canceled || !dialogResult.filePath) {
+          return { success: false, canceled: true };
+        }
+        await fs.promises.writeFile(dialogResult.filePath, serializedContent, 'utf8');
+        const stat = await fs.promises.stat(dialogResult.filePath);
+        return {
+          success: true,
+          filePath: dialogResult.filePath,
+          byteSize: stat.size,
+        };
+      } catch (e) {
+        return { success: false, error: e.message };
+      }
+    });
+
     ipcMain.handle('db:restore', (event, token, payload, mode, options) => {
       try {
         validateSender(event);

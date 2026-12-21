@@ -16,6 +16,7 @@ import {
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { downloadExamReportPDF } from '../../../utils/pdfGenerator';
 import { ExamLetterhead } from './ExamLetterhead';
+import { ReportLanguageToggle, useReportLanguage } from './ReportLanguageToggle';
 
 interface BlankMarksEntrySheetProps {
   institution?: Institution;
@@ -51,6 +52,7 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
   students,
   isBn
 }) => {
+  const [reportLang, setReportLang, rptIsBn] = useReportLanguage(isBn);
   const [scope, setScope] = useState<'single' | 'all'>('single');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [exportProgress, setExportProgress] = useState<{ current: number; total: number } | null>(null);
@@ -97,9 +99,14 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
     if (isCA) {
       const mcqMax = sub.mcqMarks && sub.mcqMarks > 0 ? sub.mcqMarks : 0;
       const cwMax = (sub as CurriculumSubjectMapping).classWorkMarks ?? 20;
-      const pracMax = (sub as CurriculumSubjectMapping).assignmentProjectMarks ?? sub.practicalMarks ?? 10;
+      const pracMax =
+        sub.practicalMarks && sub.practicalMarks > 0
+          ? sub.practicalMarks
+          : (sub as CurriculumSubjectMapping).assignmentProjectMarks ?? 10;
       const ctMax = (sub as CurriculumSubjectMapping).classTestMarks ?? 20;
-      cols.push({ key: 'mcq', label: mcqMax > 0 ? `MCQ (${mcqMax})` : 'MCQ', max: mcqMax || undefined });
+      if (mcqMax > 0) {
+        cols.push({ key: 'mcq', label: `MCQ (${mcqMax})`, max: mcqMax });
+      }
       cols.push({ key: 'cw', label: `CW (${cwMax})`, max: cwMax });
       cols.push({ key: 'prac', label: `Prac (${pracMax})`, max: pracMax });
       cols.push({ key: 'ct', label: `CT (${ctMax})`, max: ctMax });
@@ -107,21 +114,21 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
       if (sub.cqMarks && sub.cqMarks > 0) {
         cols.push({
           key: 'cq',
-          label: isBn ? `সৃজনশীল (${toBengaliNumber(sub.cqMarks)})` : `CQ (${sub.cqMarks})`,
+          label: rptIsBn ? `সৃজনশীল (${toBengaliNumber(sub.cqMarks)})` : `CQ (${sub.cqMarks})`,
           max: sub.cqMarks
         });
       }
       if (sub.mcqMarks && sub.mcqMarks > 0) {
         cols.push({
           key: 'mcq',
-          label: isBn ? `বহুনির্বাচনী (${toBengaliNumber(sub.mcqMarks)})` : `MCQ (${sub.mcqMarks})`,
+          label: rptIsBn ? `বহুনির্বাচনী (${toBengaliNumber(sub.mcqMarks)})` : `MCQ (${sub.mcqMarks})`,
           max: sub.mcqMarks
         });
       }
       if (sub.practicalMarks && sub.practicalMarks > 0) {
         cols.push({
           key: 'prac',
-          label: isBn ? `ব্যবহারিক (${toBengaliNumber(sub.practicalMarks)})` : `Practical (${sub.practicalMarks})`,
+          label: rptIsBn ? `ব্যবহারিক (${toBengaliNumber(sub.practicalMarks)})` : `Practical (${sub.practicalMarks})`,
           max: sub.practicalMarks
         });
       }
@@ -129,14 +136,14 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
       if (caMarks > 0) {
         cols.push({
           key: 'ca',
-          label: isBn ? `ধারাবাহিক (${toBengaliNumber(caMarks)})` : `CA (${caMarks})`,
+          label: rptIsBn ? `ধারাবাহিক (${toBengaliNumber(caMarks)})` : `CA (${caMarks})`,
           max: caMarks
         });
       }
       if (cols.length === 0) {
         cols.push({
           key: 'written',
-          label: isBn ? `লিখিত (${toBengaliNumber(sub.fullMarks || 100)})` : `Written (${sub.fullMarks || 100})`,
+          label: rptIsBn ? `লিখিত (${toBengaliNumber(sub.fullMarks || 100)})` : `Written (${sub.fullMarks || 100})`,
           max: sub.fullMarks || 100
         });
       }
@@ -144,7 +151,7 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
 
     cols.push({
       key: 'total',
-      label: isBn ? `মোট (${toBengaliNumber(sub.fullMarks || 100)})` : `Total (${sub.fullMarks || 100})`
+      label: rptIsBn ? `মোট (${toBengaliNumber(sub.fullMarks || 100)})` : `Total (${sub.fullMarks || 100})`
     });
 
     return cols;
@@ -174,12 +181,12 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
     }
   };
 
-  const examNameDisplay = isBn ? exam.nameBn || exam.name : exam.name;
+  const examNameDisplay = rptIsBn ? exam.nameBn || exam.name : exam.name;
   const classDetailsParts = [
-    `${isBn ? 'শ্রেণি:' : 'Class:'} ${className}`,
-    groupName ? `${isBn ? 'বিভাগ:' : 'Group:'} ${groupName}` : '',
-    sectionName ? `${isBn ? 'শাখা:' : 'Section:'} ${sectionName}` : '',
-    `${isBn ? 'শিক্ষাবর্ষ:' : 'Session:'} ${isBn ? toBengaliNumber(sessionName) : sessionName}`
+    `${rptIsBn ? 'শ্রেণি:' : 'Class:'} ${className}`,
+    groupName ? `${rptIsBn ? 'বিভাগ:' : 'Group:'} ${groupName}` : '',
+    sectionName ? `${rptIsBn ? 'শাখা:' : 'Section:'} ${sectionName}` : '',
+    `${rptIsBn ? 'শিক্ষাবর্ষ:' : 'Session:'} ${rptIsBn ? toBengaliNumber(sessionName) : sessionName}`
   ].filter(Boolean);
 
   return (
@@ -217,7 +224,8 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <ReportLanguageToggle value={reportLang} onChange={setReportLang} />
           <span className="text-xs font-medium text-slate-600">
             {isBn
               ? `মোট পৃষ্ঠা: ${toBengaliNumber(pages.length)}`
@@ -259,7 +267,7 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
         {pages.map((page) => {
           const sub = page.subject;
           const subCode = getSubjectCode(sub);
-          const subTitle = isBn ? sub.nameBn || sub.name : sub.name;
+          const subTitle = rptIsBn ? sub.nameBn || sub.name : sub.name;
           const cols = getColumnsForSubject(sub);
 
           return (
@@ -272,15 +280,15 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
               <div>
                 <ExamLetterhead
                   institution={institution}
-                  reportTitle={isBn ? 'ব্লাঙ্ক নম্বর ফর্দ' : 'Blank Marks Entry Sheet'}
-                  examLine={`${isBn ? 'পরীক্ষা:' : 'Examination:'} ${examNameDisplay}`}
+                  reportTitle={rptIsBn ? 'ব্লাঙ্ক নম্বর ফর্দ' : 'Blank Marks Entry Sheet'}
+                  examLine={`${rptIsBn ? 'পরীক্ষা:' : 'Examination:'} ${examNameDisplay}`}
                   classLine={classDetailsParts.join(' • ')}
-                  extraMetaLine={`${isBn ? 'বিষয়:' : 'Subject:'} ${subTitle}${
-                    subCode ? ` (${isBn ? toBengaliNumber(subCode) : subCode})` : ''
-                  } • ${isBn ? 'পূর্ণমান:' : 'Full Marks:'} ${
-                    isBn ? toBengaliNumber(sub.fullMarks || 100) : sub.fullMarks || 100
+                  extraMetaLine={`${rptIsBn ? 'বিষয়:' : 'Subject:'} ${subTitle}${
+                    subCode ? ` (${rptIsBn ? toBengaliNumber(subCode) : subCode})` : ''
+                  } • ${rptIsBn ? 'পূর্ণমান:' : 'Full Marks:'} ${
+                    rptIsBn ? toBengaliNumber(sub.fullMarks || 100) : sub.fullMarks || 100
                   }`}
-                  isBn={isBn}
+                  isBn={rptIsBn}
                   variant="left-logo"
                   compact={!page.isFirstPageOfSubject}
                 />
@@ -289,11 +297,11 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
                 {page.isFirstPageOfSubject && (
                   <div className="mb-3 grid grid-cols-2 gap-4 text-xs text-slate-700 bg-slate-50 px-3 py-2 rounded border border-slate-300">
                     <div>
-                      <span className="font-bold">{isBn ? 'বিষয় শিক্ষকের নাম:' : 'Examiner Name:'}</span>{' '}
+                      <span className="font-bold">{rptIsBn ? 'বিষয় শিক্ষকের নাম:' : 'Examiner Name:'}</span>{' '}
                       <span className="inline-block w-44 border-b border-dotted border-slate-500" />
                     </div>
                     <div className="text-right">
-                      <span className="font-bold">{isBn ? 'তারিখ:' : 'Date:'}</span>{' '}
+                      <span className="font-bold">{rptIsBn ? 'তারিখ:' : 'Date:'}</span>{' '}
                       <span className="inline-block w-28 border-b border-dotted border-slate-500" />
                     </div>
                   </div>
@@ -304,13 +312,13 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
                   <thead>
                     <tr className="bg-slate-100 text-slate-900 font-bold text-center">
                       <th className="border border-slate-800 px-2 py-2 w-12">
-                        {isBn ? 'ক্রম' : 'Sl'}
+                        {rptIsBn ? 'ক্রম' : 'Sl'}
                       </th>
                       <th className="border border-slate-800 px-2 py-2 w-16">
-                        {isBn ? 'রোল' : 'Roll'}
+                        {rptIsBn ? 'রোল' : 'Roll'}
                       </th>
                       <th className="border border-slate-800 px-2.5 py-2 text-left">
-                        {isBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}
+                        {rptIsBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}
                       </th>
                       {cols.map((col) => (
                         <th key={col.key} className="border border-slate-800 px-2 py-2 w-20">
@@ -318,7 +326,7 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
                         </th>
                       ))}
                       <th className="border border-slate-800 px-2 py-2 w-20">
-                        {isBn ? 'মন্তব্য' : 'Remarks'}
+                        {rptIsBn ? 'মন্তব্য' : 'Remarks'}
                       </th>
                     </tr>
                   </thead>
@@ -329,7 +337,7 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
                           colSpan={4 + cols.length}
                           className="border border-slate-800 p-6 text-center text-slate-500"
                         >
-                          {isBn ? 'এই বিষয়ে কোনো শিক্ষার্থী পাওয়া যায়নি' : 'No eligible students'}
+                          {rptIsBn ? 'এই বিষয়ে কোনো শিক্ষার্থী পাওয়া যায়নি' : 'No eligible students'}
                         </td>
                       </tr>
                     ) : (
@@ -341,13 +349,13 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
                         return (
                           <tr key={st.id} className="h-9 text-center">
                             <td className="border border-slate-800 px-2 py-1.5 text-slate-600">
-                              {isBn ? toBengaliNumber(globalIdx) : globalIdx}
+                              {rptIsBn ? toBengaliNumber(globalIdx) : globalIdx}
                             </td>
                             <td className="border border-slate-800 px-2 py-1.5 font-bold text-slate-900">
-                              {isBn ? toBengaliNumber(st.roll || '—') : st.roll || '—'}
+                              {rptIsBn ? toBengaliNumber(st.roll || '—') : st.roll || '—'}
                             </td>
                             <td className="border border-slate-800 px-2.5 py-1.5 text-left font-medium text-slate-900">
-                              {isBn ? st.nameBn || st.name : st.name}
+                              {rptIsBn ? st.nameBn || st.name : st.name}
                             </td>
                             {cols.map((col) => (
                               <td key={col.key} className="border border-slate-800 px-2 py-1.5" />
@@ -366,17 +374,17 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
                 <div className="grid grid-cols-3 gap-6 text-center text-xs font-bold text-slate-800">
                   <div>
                     <div className="w-36 border-t border-slate-800 mx-auto pt-1">
-                      {isBn ? 'বিষয় শিক্ষকের স্বাক্ষর' : 'Examiner Signature'}
+                      {rptIsBn ? 'বিষয় শিক্ষকের স্বাক্ষর' : 'Examiner Signature'}
                     </div>
                   </div>
                   <div>
                     <div className="w-36 border-t border-slate-800 mx-auto pt-1">
-                      {isBn ? 'নিরীক্ষকের স্বাক্ষর' : 'Scrutinizer Signature'}
+                      {rptIsBn ? 'নিরীক্ষকের স্বাক্ষর' : 'Scrutinizer Signature'}
                     </div>
                   </div>
                   <div>
                     <div className="w-36 border-t border-slate-800 mx-auto pt-1">
-                      {isBn
+                      {rptIsBn
                         ? institution?.headmasterTitleBn || 'প্রধান শিক্ষক'
                         : institution?.headmasterTitle || 'Headmaster'}
                     </div>
@@ -384,10 +392,10 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
                 </div>
                 <div className="mt-3 pt-1.5 border-t border-slate-200 flex items-center justify-between text-[10px] text-slate-500">
                   <span>
-                    {subTitle} {subCode ? `(${isBn ? toBengaliNumber(subCode) : subCode})` : ''}
+                    {subTitle} {subCode ? `(${rptIsBn ? toBengaliNumber(subCode) : subCode})` : ''}
                   </span>
                   <span className="font-semibold text-slate-700">
-                    {isBn
+                    {rptIsBn
                       ? `পৃষ্ঠা ${toBengaliNumber(page.pageNumber)} / ${toBengaliNumber(
                           page.totalPages
                         )}`

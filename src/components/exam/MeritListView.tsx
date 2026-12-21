@@ -14,16 +14,20 @@ import { useAppStore } from '../../store/useAppStore';
 import {
   calculateStudentExamSummary,
   calculateClassMeritList,
-  toBengaliRank
+  toBengaliRank,
+  toEnglishRank,
+  MeritRankingBasis
 } from '../../utils/examCalculations';
 import {
   resolveExamCommitteeSignatories,
-  paginateRows
+  paginateRows,
+  formatStudentResultStatus
 } from '../../utils/examReportUtils';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
 import { downloadExamReportPDF } from '../../utils/pdfGenerator';
 import { ExamLetterhead } from './reports/ExamLetterhead';
 import { ExamCommitteeSignatureFooter } from './reports/ExamCommitteeSignatureFooter';
+import { ReportLanguageToggle, useReportLanguage } from './reports/ReportLanguageToggle';
 
 interface MeritListViewProps {
   institution?: Institution;
@@ -54,6 +58,8 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
 }) => {
   const { masterReligions, academicGroups, staff, subCommittees } = useAppStore();
   const reportRef = useRef<HTMLDivElement>(null);
+  const [reportLang, setReportLang, rptIsBn] = useReportLanguage(isBn);
+  const [rankingBasis, setRankingBasis] = useState<MeritRankingBasis>('total_marks');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [exportProgress, setExportProgress] = useState<{ current: number; total: number } | null>(null);
   // Auto Signature strictly OFF by default
@@ -98,8 +104,8 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
   }, [students, subjects, examResults, exam.id, gradingRules, masterReligions, academicGroups]);
 
   const rankedStudents = useMemo(() => {
-    return calculateClassMeritList(summaries, rollsMap);
-  }, [summaries, rollsMap]);
+    return calculateClassMeritList(summaries, rollsMap, rankingBasis);
+  }, [summaries, rollsMap, rankingBasis]);
 
   // Paginate cleanly so every page repeats header, table header, committee signatures & page numbers
   const pages = useMemo(() => {
@@ -107,26 +113,21 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
   }, [rankedStudents]);
 
   const handleExportExcel = () => {
-    const rows = rankedStudents.map(item => {
+    const rows = rankedStudents.map((item, idx) => {
       const student = studentById.get(item.studentId);
       return {
-        [isBn ? 'মেধাক্রম' : 'Merit']: item.isPassed ? item.rank : '-',
-        [isBn ? 'রোল' : 'Roll']: student?.roll || '',
-        [isBn ? 'শিক্ষার্থীর নাম' : 'Student Name']: isBn
+        [rptIsBn ? 'ক্রম' : 'SL']: idx + 1,
+        [rptIsBn ? 'শিক্ষার্থী আইডি' : 'Student ID']: student?.studentId || '',
+        [rptIsBn ? 'শিক্ষার্থীর নাম' : 'Student Name']: rptIsBn
           ? student?.nameBn || student?.name || ''
           : student?.name || '',
-        [isBn ? 'শিক্ষার্থী আইডি' : 'Student ID']: student?.studentId || '',
-        [isBn ? 'মোট নম্বর' : 'Total Marks']: item.totalObtained,
-        [isBn ? 'শতকরা (%)' : 'Percentage']: `${item.percentage}%`,
-        [isBn ? 'জিপিএ' : 'GPA']: item.gpa.toFixed(2),
-        [isBn ? 'গ্রেড' : 'Grade']: item.grade,
-        [isBn ? 'ফলাফল' : 'Result']: item.isPassed
-          ? isBn
-            ? 'উত্তীর্ণ'
-            : 'Passed'
-          : isBn
-          ? 'অনুত্তীর্ণ'
-          : 'Failed'
+        [rptIsBn ? 'বর্তমান রোল' : 'Current Roll']: student?.roll || '',
+        [rptIsBn ? 'প্রাপ্ত নম্বর' : 'Obtained Marks']: item.totalObtained,
+        [rptIsBn ? 'জিপিএ' : 'GPA']: item.gpa.toFixed(2),
+        [rptIsBn ? 'গ্রেড' : 'Grade']: item.grade,
+        [rptIsBn ? 'ফলাফল' : 'Result']: formatStudentResultStatus(item, rptIsBn),
+        [rptIsBn ? 'মেরিট পজিশন' : 'Merit Position']:
+          item.rank > 0 ? (rptIsBn ? toBengaliRank(item.rank) : toEnglishRank(item.rank)) : '-'
       };
     });
 
@@ -157,20 +158,20 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
   };
 
   const displayYear = sessionName || exam.year || '2026';
-  const examLine = isBn
+  const examLine = rptIsBn
     ? `পরীক্ষা: ${exam.nameBn || exam.name} — ${toBengaliNumber(displayYear)}`
     : `Examination: ${exam.name} — ${displayYear}`;
 
   const classParts = [
-    `${isBn ? 'শ্রেণি:' : 'Class:'} ${className}`,
-    groupName ? `${isBn ? 'বিভাগ:' : 'Group:'} ${groupName}` : '',
-    sectionName ? `${isBn ? 'শাখা:' : 'Section:'} ${sectionName}` : ''
+    `${rptIsBn ? 'শ্রেণি:' : 'Class:'} ${className}`,
+    groupName ? `${rptIsBn ? 'বিভাগ:' : 'Group:'} ${groupName}` : '',
+    sectionName ? `${rptIsBn ? 'শাখা:' : 'Section:'} ${sectionName}` : ''
   ].filter(Boolean);
   const classLine = classParts.join(' • ');
 
   return (
     <div className="space-y-4">
-      {/* Compact Action & Signature Control Bar */}
+      {/* Compact Action, Ranking Basis & Language Control Bar */}
       <div className="bg-white px-4 py-3 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex items-center gap-2">
           <Trophy className="w-4 h-4 text-amber-600 shrink-0" />
@@ -185,6 +186,34 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Ranking Basis Switcher (Default: Total Marks) */}
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setRankingBasis('total_marks')}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                rankingBasis === 'total_marks'
+                  ? 'bg-white text-indigo-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isBn ? 'মোট নম্বরের ভিত্তিতে' : 'By Total Marks'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRankingBasis('gpa')}
+              className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                rankingBasis === 'gpa'
+                  ? 'bg-white text-indigo-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isBn ? 'GPA-এর ভিত্তিতে' : 'By GPA'}
+            </button>
+          </div>
+
+          <ReportLanguageToggle value={reportLang} onChange={setReportLang} />
+
           {/* Optional Auto Signature Toggle (OFF by default) */}
           <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer select-none">
             <PenTool className="w-3.5 h-3.5 text-slate-500" />
@@ -241,6 +270,7 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
       <div ref={reportRef} className="space-y-6">
         {pages.map((pageRows, pageIndex) => {
           const isFirstPage = pageIndex === 0;
+          const pageOffset = pageIndex === 0 ? 0 : 20 + (pageIndex - 1) * 24;
           return (
             <div
               key={`merit_page_${pageIndex + 1}`}
@@ -251,40 +281,43 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
               <div>
                 <ExamLetterhead
                   institution={institution}
-                  reportTitle={isBn ? 'মেধাতালিকা' : 'Merit List'}
+                  reportTitle={rptIsBn ? 'মেধাতালিকা' : 'Merit List'}
                   examLine={examLine}
                   classLine={classLine}
-                  isBn={isBn}
+                  isBn={rptIsBn}
                   variant="left-logo"
                   compact={!isFirstPage}
                 />
 
-                <table className="w-full border-collapse border border-slate-800 text-[12px]">
+                <table className="w-full border-collapse border border-slate-800 text-[11.5px]">
                   <thead>
                     <tr className="bg-slate-100 text-slate-900 font-bold text-center">
-                      <th className="border border-slate-800 px-2 py-2 w-16">
-                        {isBn ? 'মেধাক্রম' : 'Merit'}
+                      <th className="border border-slate-800 px-1.5 py-2 w-10">
+                        {rptIsBn ? 'ক্রম' : 'SL'}
                       </th>
-                      <th className="border border-slate-800 px-2 py-2 w-14">
-                        {isBn ? 'রোল' : 'Roll'}
+                      <th className="border border-slate-800 px-1.5 py-2 w-24">
+                        {rptIsBn ? 'শিক্ষার্থী আইডি' : 'Student ID'}
                       </th>
-                      <th className="border border-slate-800 px-2.5 py-2 text-left">
-                        {isBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}
+                      <th className="border border-slate-800 px-2 py-2 text-left">
+                        {rptIsBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}
                       </th>
-                      <th className="border border-slate-800 px-2 py-2 w-24">
-                        {isBn ? 'আইডি' : 'ID'}
+                      <th className="border border-slate-800 px-1.5 py-2 w-14">
+                        {rptIsBn ? 'বর্তমান রোল' : 'Roll'}
                       </th>
-                      <th className="border border-slate-800 px-2 py-2 w-24">
-                        {isBn ? 'প্রাপ্ত নম্বর' : 'Marks'}
+                      <th className="border border-slate-800 px-1.5 py-2 w-16">
+                        {rptIsBn ? 'প্রাপ্ত নম্বর' : 'Marks'}
                       </th>
-                      <th className="border border-slate-800 px-2 py-2 w-16">
-                        {isBn ? 'জিপিএ' : 'GPA'}
+                      <th className="border border-slate-800 px-1.5 py-2 w-14">
+                        {rptIsBn ? 'জিপিএ' : 'GPA'}
                       </th>
-                      <th className="border border-slate-800 px-2 py-2 w-14">
-                        {isBn ? 'গ্রেড' : 'Grade'}
+                      <th className="border border-slate-800 px-1.5 py-2 w-12">
+                        {rptIsBn ? 'গ্রেড' : 'Grade'}
                       </th>
-                      <th className="border border-slate-800 px-2 py-2 w-20">
-                        {isBn ? 'ফলাফল' : 'Status'}
+                      <th className="border border-slate-800 px-2 py-2 w-32">
+                        {rptIsBn ? 'ফলাফল' : 'Result'}
+                      </th>
+                      <th className="border border-slate-800 px-1.5 py-2 w-16">
+                        {rptIsBn ? 'মেরিট পজিশন' : 'Merit'}
                       </th>
                     </tr>
                   </thead>
@@ -292,63 +325,74 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
                     {pageRows.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={8}
+                          colSpan={9}
                           className="border border-slate-800 p-6 text-center text-slate-500"
                         >
-                          {isBn ? 'কোনো শিক্ষার্থীর ফলাফল পাওয়া যায়নি' : 'No student results found'}
+                          {rptIsBn ? 'কোনো শিক্ষার্থীর ফলাফল পাওয়া যায়নি' : 'No student results found'}
                         </td>
                       </tr>
                     ) : (
-                      pageRows.map(item => {
+                      pageRows.map((item, idx) => {
                         const student = studentById.get(item.studentId);
                         if (!student) return null;
+                        const sl = pageOffset + idx + 1;
+                        const statusLabel = formatStudentResultStatus(item, rptIsBn);
                         return (
                           <tr key={student.id} className="text-center h-8">
-                            <td className="border border-slate-800 px-2 py-1.5 font-bold bg-slate-50/60">
-                              {item.isPassed
-                                ? isBn
-                                  ? toBengaliRank(item.rank)
-                                  : item.rank
-                                : '—'}
+                            <td className="border border-slate-800 px-1.5 py-1.5 font-medium text-slate-700">
+                              {rptIsBn ? toBengaliNumber(sl) : sl}
                             </td>
-                            <td className="border border-slate-800 px-2 py-1.5 font-semibold">
-                              {isBn ? toBengaliNumber(student.roll || '—') : student.roll || '—'}
-                            </td>
-                            <td className="border border-slate-800 px-2.5 py-1.5 text-left font-semibold text-slate-900">
-                              {isBn ? student.nameBn || student.name : student.name}
-                            </td>
-                            <td className="border border-slate-800 px-2 py-1.5 text-[11px] text-slate-600">
-                              {isBn
+                            <td className="border border-slate-800 px-1.5 py-1.5 text-[11px] font-mono text-slate-700">
+                              {rptIsBn
                                 ? toBengaliNumber(student.studentId || '—')
                                 : student.studentId || '—'}
                             </td>
-                            <td className="border border-slate-800 px-2 py-1.5 font-semibold">
-                              {isBn
-                                ? `${toBengaliNumber(item.totalObtained)} / ${toBengaliNumber(
-                                    item.totalMaxMarks
-                                  )}`
-                                : `${item.totalObtained} / ${item.totalMaxMarks}`}
+                            <td className="border border-slate-800 px-2 py-1.5 text-left font-semibold text-slate-900">
+                              {rptIsBn ? student.nameBn || student.name : student.name}
                             </td>
-                            <td className="border border-slate-800 px-2 py-1.5 font-bold">
-                              {isBn ? toBengaliNumber(item.gpa.toFixed(2)) : item.gpa.toFixed(2)}
+                            <td className="border border-slate-800 px-1.5 py-1.5 font-semibold">
+                              {rptIsBn ? toBengaliNumber(student.roll || '—') : student.roll || '—'}
                             </td>
-                            <td className="border border-slate-800 px-2 py-1.5 font-bold">
+                            <td className="border border-slate-800 px-1.5 py-1.5 font-bold">
+                              {item.hasAnyMarks && !item.isCompletelyAbsent
+                                ? rptIsBn
+                                  ? toBengaliNumber(item.totalObtained)
+                                  : item.totalObtained
+                                : '—'}
+                            </td>
+                            <td className="border border-slate-800 px-1.5 py-1.5 font-bold">
+                              {item.hasAnyMarks && !item.isCompletelyAbsent
+                                ? rptIsBn
+                                  ? toBengaliNumber(item.gpa.toFixed(2))
+                                  : item.gpa.toFixed(2)
+                                : '—'}
+                            </td>
+                            <td className="border border-slate-800 px-1.5 py-1.5 font-bold">
                               <span
                                 className={item.grade === 'F' ? 'text-rose-700' : 'text-slate-900'}
                               >
                                 {item.grade}
                               </span>
                             </td>
-                            <td className="border border-slate-800 px-2 py-1.5 font-semibold">
-                              {item.isPassed ? (
-                                <span className="text-emerald-700">
-                                  {isBn ? 'উত্তীর্ণ' : 'Passed'}
-                                </span>
-                              ) : (
-                                <span className="text-rose-700">
-                                  {isBn ? 'অনুত্তীর্ণ' : 'Failed'}
-                                </span>
-                              )}
+                            <td className="border border-slate-800 px-2 py-1.5 font-semibold text-[11px]">
+                              <span
+                                className={
+                                  item.isPassed
+                                    ? 'text-emerald-700'
+                                    : item.isCompletelyAbsent
+                                    ? 'text-slate-500'
+                                    : 'text-rose-700'
+                                }
+                              >
+                                {statusLabel}
+                              </span>
+                            </td>
+                            <td className="border border-slate-800 px-1.5 py-1.5 font-bold bg-slate-50/60">
+                              {item.rank > 0
+                                ? rptIsBn
+                                  ? toBengaliRank(item.rank)
+                                  : toEnglishRank(item.rank)
+                                : '—'}
                             </td>
                           </tr>
                         );
@@ -364,7 +408,7 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
                 showAutoSignature={showAutoSignature}
                 pageNumber={pageIndex + 1}
                 totalPages={pages.length}
-                isBn={isBn}
+                isBn={rptIsBn}
                 compact
               />
             </div>

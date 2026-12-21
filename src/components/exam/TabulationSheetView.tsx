@@ -5,6 +5,7 @@ import {
   Download,
   LayoutGrid,
   ShieldAlert,
+  ShieldCheck,
   PenTool,
   FileText
 } from 'lucide-react';
@@ -22,11 +23,14 @@ import { useAppStore } from '../../store/useAppStore';
 import {
   calculateStudentExamSummary,
   calculateClassMeritList,
-  toBengaliRank
+  toBengaliRank,
+  toEnglishRank,
+  MeritRankingBasis
 } from '../../utils/examCalculations';
 import { isReligionSubject } from '../../utils/academicRelations';
 import {
   extractContinuousAssessmentBreakdown,
+  formatStudentResultStatus,
   getSubjectCode,
   isContinuousAssessmentSubject,
   isOptionalFourthSubject,
@@ -42,6 +46,7 @@ import {
 } from '../../utils/pdfGenerator';
 import { ExamLetterhead } from './reports/ExamLetterhead';
 import { ExamCommitteeSignatureFooter } from './reports/ExamCommitteeSignatureFooter';
+import { ReportLanguageToggle, useReportLanguage } from './reports/ReportLanguageToggle';
 import { PieDonutChart } from '../ui/DataCharts';
 
 interface TabulationSheetViewProps {
@@ -85,9 +90,11 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
   examResults,
   isBn
 }) => {
-  const { masterReligions, masterSubjects, academicGroups, staff, subCommittees } = useAppStore();
+  const { masterReligions, masterSubjects, academicGroups, staff, subCommittees, updateExamTerm } = useAppStore();
   const reportRef = useRef<HTMLDivElement>(null);
 
+  const [reportLang, setReportLang, rptIsBn] = useReportLanguage(isBn);
+  const [rankingBasis, setRankingBasis] = useState<MeritRankingBasis>('total_marks');
   // Default paper size: Legal (8.5 x 14 in); alternatives: A3, A4
   const [paperFormat, setPaperFormat] = useState<PdfPaperFormat>('legal');
   // Auto Signature OFF by default
@@ -134,8 +141,8 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
   }, [students, orderedSubjects, examResults, exam.id, gradingRules, masterReligions, academicGroups]);
 
   const rankedSummaries = useMemo(() => {
-    return calculateClassMeritList(summaries, rollsMap);
-  }, [summaries, rollsMap]);
+    return calculateClassMeritList(summaries, rollsMap, rankingBasis);
+  }, [summaries, rollsMap, rankingBasis]);
 
   const summaryByStudentId = useMemo(() => {
     const map = new Map<string, (typeof rankedSummaries)[0]>();
@@ -148,6 +155,10 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     (examResults || []).forEach((r) => {
       if (r.examId === exam.id && r.studentId && r.subjectId) {
         map.set(`${r.studentId}::${r.subjectId}`, r);
+        const suffixMatch = String(r.subjectId).match(/_([0-9]{2,4})$/);
+        if (suffixMatch) {
+          map.set(`${r.studentId}::${suffixMatch[1]}`, r);
+        }
       }
     });
     return map;
@@ -171,8 +182,8 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     let countF = 0;
 
     rankedSummaries.forEach((sum) => {
-      const hasMarks = sum.subjectReports.some((r) => r.hasMarks);
-      if (sum.isAbsent || !hasMarks) {
+      const hasMarks = sum.hasAnyMarks ?? sum.subjectReports.some((r) => r.hasMarks);
+      if (sum.isCompletelyAbsent || !hasMarks) {
         absentCount += 1;
         return;
       }
@@ -320,7 +331,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
       new Set(
         tabulationColumns
           .filter((c) => c.isContinuousAssessment)
-          .map((c) => (isBn ? c.fullNameBn : c.fullNameEn))
+          .map((c) => (rptIsBn ? c.fullNameBn : c.fullNameEn))
       )
     );
     const hasOptional = tabulationColumns.some(
@@ -330,20 +341,20 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     const parts: string[] = [];
     if (caNames.length > 0) {
       parts.push(
-        isBn
+        rptIsBn
           ? `বি.দ্র.: সর্বমোট নম্বর ও জিপিএ নির্ধারণের ক্ষেত্রে ${caNames.join(', ')} বিষয়ের প্রাপ্ত নম্বর হিসাবে ধরা হয়নি।`
           : `Note: ${caNames.join(', ')} marks are excluded from Total Marks and GPA.`
       );
     }
     if (hasOptional) {
       parts.push(
-        isBn
+        rptIsBn
           ? 'চতুর্থ বিষয়ের ২.০০-এর অতিরিক্ত গ্রেড পয়েন্ট মূল জিপিএ-তে যোগ হয়েছে।'
           : '4th optional subject GP above 2.00 is added to final GPA.'
       );
     }
     return parts.join(' ');
-  }, [tabulationColumns, isBn]);
+  }, [tabulationColumns, rptIsBn]);
 
   // Dynamic Column-Fit & Full-Page Height Pagination Engine
   const layoutMetrics = useMemo(() => {
@@ -358,7 +369,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     const totalW = paperFormat === 'a3' ? 46 : paperFormat === 'legal' ? 42 : 38;
     const gpaW = paperFormat === 'a3' ? 42 : paperFormat === 'legal' ? 38 : 34;
     const gradeW = paperFormat === 'a3' ? 36 : paperFormat === 'legal' ? 32 : 28;
-    const statusW = paperFormat === 'a3' ? 58 : paperFormat === 'legal' ? 52 : 46;
+    const statusW = paperFormat === 'a3' ? 68 : paperFormat === 'legal' ? 62 : 54;
     const meritW = paperFormat === 'a3' ? 48 : paperFormat === 'legal' ? 44 : 38;
 
     const fixedWidthSum = rollW + nameW + totalW + gpaW + gradeW + statusW + meritW;
@@ -442,9 +453,9 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     const rows = students.map((st) => {
       const sum = summaryByStudentId.get(st.id);
       const row: Record<string, string | number> = {
-        [isBn ? 'রোল' : 'Roll']: st.roll || '',
-        [isBn ? 'শিক্ষার্থীর নাম' : 'Student Name']: isBn ? st.nameBn || st.name : st.name,
-        [isBn ? 'আইডি' : 'ID']: st.studentId || ''
+        [rptIsBn ? 'রোল' : 'Roll']: st.roll || '',
+        [rptIsBn ? 'শিক্ষার্থীর নাম' : 'Student Name']: rptIsBn ? st.nameBn || st.name : st.name,
+        [rptIsBn ? 'আইডি' : 'ID']: st.studentId || ''
       };
 
       tabulationColumns.forEach((col) => {
@@ -455,7 +466,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
           : sum?.subjectReports.find(
               (r) => r.subject.id === sub.id || (subCode && getSubjectCode(r.subject) === subCode)
             );
-        const subLabel = isBn ? col.displayNameBn : col.displayNameEn;
+        const subLabel = rptIsBn ? col.displayNameBn : col.displayNameEn;
 
         if (col.isContinuousAssessment) {
           const raw =
@@ -481,14 +492,11 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
       row['Total'] = sum?.totalObtained ?? 0;
       row['GPA'] = sum?.gpa.toFixed(2) ?? '0.00';
       row['Grade'] = sum?.grade ?? '-';
-      row[isBn ? 'ফলাফল' : 'Status'] = sum?.isPassed
-        ? isBn
-          ? 'উত্তীর্ণ'
-          : 'Pass'
-        : isBn
-        ? 'অনুত্তীর্ণ'
-        : 'Fail';
-      row[isBn ? 'মেধাক্রম' : 'Merit'] = sum?.isPassed ? sum.rank : '';
+      row[rptIsBn ? 'ফলাফল' : 'Status'] = formatStudentResultStatus(sum, rptIsBn, {
+        excludeAbsentInFailLabel: true,
+        compact: true
+      });
+      row[rptIsBn ? 'মেধাক্রম' : 'Merit'] = sum && sum.rank > 0 ? sum.rank : '';
 
       return row;
     });
@@ -500,31 +508,40 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
   };
 
   const displayYear = sessionName || exam.year || '2026';
-  const examLine = isBn
+  const examLine = rptIsBn
     ? `${exam.nameBn || exam.name} — ${toBengaliNumber(displayYear)}`
     : `${exam.name} — ${displayYear}`;
   const classLine = [
-    `${isBn ? 'শ্রেণি:' : 'Class:'} ${className}`,
-    groupName ? `${isBn ? 'বিভাগ:' : 'Group:'} ${groupName}` : '',
-    sectionName ? `${isBn ? 'শাখা:' : 'Section:'} ${sectionName}` : ''
+    `${rptIsBn ? 'শ্রেণি:' : 'Class:'} ${className}`,
+    groupName ? `${rptIsBn ? 'বিভাগ:' : 'Group:'} ${groupName}` : '',
+    sectionName ? `${rptIsBn ? 'শাখা:' : 'Section:'} ${sectionName}` : ''
   ]
     .filter(Boolean)
     .join(' • ');
 
-  const instName = isBn
+  const instName = rptIsBn
     ? institution?.nameBn || institution?.name || ''
     : institution?.name || institution?.nameBn || '';
-  const instAddress = isBn
+  const instAddress = rptIsBn
     ? institution?.addressBn || institution?.address || ''
     : institution?.address || institution?.addressBn || '';
   const logoSrc = institution?.logoUrl || institution?.logo;
 
   const isPolicyApproved = exam.isPolicyApproved === true;
 
+  const handleApproveExamPolicy = () => {
+    updateExamTerm(exam.id, {
+      isPolicyApproved: true,
+      policyApprovedAt: new Date().toISOString(),
+      policyApprovedBy: 'Academic Authority',
+      policyVersion: '2025.1.0'
+    });
+  };
+
   return (
     <div className="space-y-3">
       {!isPolicyApproved && (
-        <div className="bg-amber-50 border border-amber-300 px-3 py-2 rounded-lg flex items-center justify-between gap-2 text-xs text-amber-900 print:hidden">
+        <div className="bg-amber-50 border border-amber-300 px-3 py-2 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 print:hidden">
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
             <span className="font-medium">
@@ -533,13 +550,18 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                 : 'Draft Tabulation Sheet — Examination policy is not finalized yet.'}
             </span>
           </div>
-          <span className="px-2 py-0.5 bg-amber-200/80 rounded text-[10px] font-bold shrink-0">
-            {isBn ? 'খসড়া' : 'Draft'}
-          </span>
+          <button
+            type="button"
+            onClick={handleApproveExamPolicy}
+            className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{isBn ? 'নীতিমালা চূড়ান্ত অনুমোদন করুন' : 'Approve Exam Policy'}</span>
+          </button>
         </div>
       )}
 
-      {/* Control Bar: Paper Size (Legal default / A3 / A4), Auto Signature, Excel & PDF */}
+      {/* Control Bar: Paper Size (Legal default / A3 / A4), Ranking Basis, Language, Auto Signature, Excel & PDF */}
       <div className="bg-white px-4 py-2.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex items-center gap-2">
           <LayoutGrid className="w-4 h-4 text-indigo-600 shrink-0" />
@@ -554,6 +576,34 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Merit Ranking Basis Switcher (Default: Total Marks) */}
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setRankingBasis('total_marks')}
+              className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                rankingBasis === 'total_marks'
+                  ? 'bg-white text-indigo-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isBn ? 'মেধা: মোট নম্বর' : 'Merit: Marks'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRankingBasis('gpa')}
+              className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
+                rankingBasis === 'gpa'
+                  ? 'bg-white text-indigo-700 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isBn ? 'মেধা: GPA' : 'Merit: GPA'}
+            </button>
+          </div>
+
+          <ReportLanguageToggle value={reportLang} onChange={setReportLang} />
+
           <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 text-xs">
             <span className="px-2 text-[11px] font-semibold text-slate-500 flex items-center gap-1">
               <FileText className="w-3 h-3" />
@@ -871,10 +921,10 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                     /* Compact Repeating Header on Pages 2+ (NO Paper Size Label!) */
                     <ExamLetterhead
                       institution={institution}
-                      reportTitle={isBn ? 'ট্যাবুলেশন শীট' : 'Tabulation Sheet'}
-                      examLine={`${isBn ? 'পরীক্ষা:' : 'Exam:'} ${examLine}`}
+                      reportTitle={rptIsBn ? 'ট্যাবুলেশন শীট' : 'Tabulation Sheet'}
+                      examLine={`${rptIsBn ? 'পরীক্ষা:' : 'Exam:'} ${examLine}`}
                       classLine={classLine}
-                      isBn={isBn}
+                      isBn={rptIsBn}
                       variant="left-logo"
                       compact
                     />
@@ -911,18 +961,18 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                           className="border border-slate-800 whitespace-nowrap"
                           style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                         >
-                          {isBn ? 'রোল' : 'Roll'}
+                          {rptIsBn ? 'রোল' : 'Roll'}
                         </th>
                         <th
                           rowSpan={2}
                           className="border border-slate-800 text-left whitespace-nowrap"
                           style={{ padding: `${layoutMetrics.cellPadY}px 4px` }}
                         >
-                          {isBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}
+                          {rptIsBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}
                         </th>
 
                         {tabulationColumns.map((col) => {
-                          const fullName = isBn ? col.fullNameBn : col.fullNameEn;
+                          const fullName = rptIsBn ? col.fullNameBn : col.fullNameEn;
                           return (
                             <th
                               key={col.id}
@@ -934,7 +984,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                               style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                             >
                               <div className="font-bold text-slate-900 truncate">
-                                {isBn ? col.displayNameBn : col.displayNameEn}
+                                {rptIsBn ? col.displayNameBn : col.displayNameEn}
                               </div>
                               <div
                                 className="font-mono font-normal text-slate-600 truncate"
@@ -955,7 +1005,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                           className="border border-slate-800 bg-slate-200/80 whitespace-nowrap"
                           style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                         >
-                          {isBn ? 'সর্বমোট ফলাফল ও মেধাক্রম' : 'Overall Result & Merit'}
+                          {rptIsBn ? 'সর্বমোট ফলাফল ও মেধাক্রম' : 'Overall Result & Merit'}
                         </th>
                       </tr>
 
@@ -1003,10 +1053,10 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                         <th className="border border-slate-800 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>GPA</th>
                         <th className="border border-slate-800 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>Grd</th>
                         <th className="border border-slate-800 font-bold whitespace-nowrap" style={{ padding: '2px 1px' }}>
-                          {isBn ? 'ফলাফল' : 'Status'}
+                          {rptIsBn ? 'ফলাফল' : 'Status'}
                         </th>
                         <th className="border border-slate-800 font-bold whitespace-nowrap bg-indigo-50/60" style={{ padding: '2px 1px' }}>
-                          {isBn ? 'মেধা' : 'Merit'}
+                          {rptIsBn ? 'মেধা' : 'Merit'}
                         </th>
                       </tr>
                     </thead>
@@ -1018,7 +1068,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                             colSpan={layoutMetrics.totalMicroCols}
                             className="border border-slate-800 p-6 text-center text-slate-500"
                           >
-                            {isBn ? 'কোনো শিক্ষার্থীর ডাটা পাওয়া যায়নি' : 'No student records found'}
+                            {rptIsBn ? 'কোনো শিক্ষার্থীর ডাটা পাওয়া যায়নি' : 'No student records found'}
                           </td>
                         </tr>
                       ) : (
@@ -1035,9 +1085,9 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                               <td
                                 className="border border-slate-800 text-left font-semibold text-slate-900 truncate"
                                 style={{ padding: `${layoutMetrics.cellPadY}px 4px` }}
-                                title={isBn ? st.nameBn || st.name : st.name}
+                                title={rptIsBn ? st.nameBn || st.name : st.name}
                               >
-                                {isBn ? st.nameBn || st.name : st.name}
+                                {rptIsBn ? st.nameBn || st.name : st.name}
                               </td>
 
                               {tabulationColumns.map((col) => {
@@ -1188,27 +1238,32 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                 className="border border-slate-800 font-bold whitespace-nowrap"
                                 style={{
                                   padding: `${layoutMetrics.cellPadY}px 2px`,
-                                  fontSize: `${Math.max(6.4, layoutMetrics.baseFontPx - 0.4)}px`
+                                  fontSize: `${Math.max(6.2, layoutMetrics.baseFontPx - 0.6)}px`
                                 }}
                               >
-                                {sum?.isPassed ? (
-                                  <span className="text-emerald-700">
-                                    {isBn ? 'উত্তীর্ণ' : 'Pass'}
-                                  </span>
-                                ) : (
-                                  <span className="text-rose-700">
-                                    {isBn ? 'অনুত্তীর্ণ' : 'Fail'}
-                                  </span>
-                                )}
+                                <span
+                                  className={
+                                    sum?.isPassed
+                                      ? 'text-emerald-700'
+                                      : sum?.isCompletelyAbsent
+                                      ? 'text-slate-500'
+                                      : 'text-rose-700'
+                                  }
+                                >
+                                  {formatStudentResultStatus(sum, rptIsBn, {
+                                    excludeAbsentInFailLabel: true,
+                                    compact: true
+                                  })}
+                                </span>
                               </td>
                               <td
                                 className="border border-slate-800 font-mono font-bold text-indigo-900 bg-indigo-50/40 whitespace-nowrap"
                                 style={{ padding: `${layoutMetrics.cellPadY}px 2px` }}
                               >
-                                {sum?.isPassed
-                                  ? isBn
+                                {sum && sum.rank > 0
+                                  ? rptIsBn
                                     ? toBengaliRank(sum.rank)
-                                    : sum.rank
+                                    : toEnglishRank(sum.rank)
                                   : '—'}
                               </td>
                             </tr>
@@ -1225,7 +1280,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                   showAutoSignature={showAutoSignature}
                   pageNumber={pageIndex + 1}
                   totalPages={studentPages.length}
-                  isBn={isBn}
+                  isBn={rptIsBn}
                   dense
                   pinBottom={false}
                 />

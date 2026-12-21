@@ -478,24 +478,37 @@ export async function collectLiveInstitutionPayload(): Promise<{
 
   const appState = useAppStore.getState() as any;
   const authState = useAuthStore.getState();
+  const desktopAuthoritativeSet = new Set<string>(desktopResult?.sqliteDomains || []);
 
-  // 1. Read all 61 Dexie relational tables if IndexedDB is available
+  // 1. Read Dexie relational tables if IndexedDB is available (skip tables already authoritative in Desktop SQLite with non-empty data to prevent double memory footprint)
   const dexieSnapshot: Record<string, any[]> = {};
   if (hasIndexedDb()) {
-    await Promise.all(
-      DEXIE_TABLE_ENTRIES.map(async ({ payloadKey, dexieTable }) => {
-        try {
-          const tbl = (dexieDb as any)[dexieTable];
-          if (tbl && typeof tbl.toArray === 'function') {
-            dexieSnapshot[payloadKey] = await tbl.toArray();
-          } else {
+    for (let i = 0; i < DEXIE_TABLE_ENTRIES.length; i += 10) {
+      const batch = DEXIE_TABLE_ENTRIES.slice(i, i + 10);
+      await Promise.all(
+        batch.map(async ({ payloadKey, dexieTable }) => {
+          if (
+            desktop &&
+            desktopAuthoritativeSet.has(payloadKey) &&
+            Array.isArray(desktopResult?.payload?.[payloadKey]) &&
+            desktopResult.payload[payloadKey].length > 0
+          ) {
+            dexieSnapshot[payloadKey] = [];
+            return;
+          }
+          try {
+            const tbl = (dexieDb as any)[dexieTable];
+            if (tbl && typeof tbl.toArray === 'function') {
+              dexieSnapshot[payloadKey] = await tbl.toArray();
+            } else {
+              dexieSnapshot[payloadKey] = [];
+            }
+          } catch {
             dexieSnapshot[payloadKey] = [];
           }
-        } catch {
-          dexieSnapshot[payloadKey] = [];
-        }
-      })
-    );
+        })
+      );
+    }
   }
 
   // 2. Build complete settings snapshot from AppStore + persisted system_settings

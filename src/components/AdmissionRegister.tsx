@@ -87,6 +87,8 @@ export const AdmissionRegister: React.FC = () => {
   const academicClasses = useAppStore(state => state.academicClasses);
   const academicGroups = useAppStore(state => state.academicGroups);
   const academicSections = useAppStore(state => state.academicSections);
+  const academicSessions = useAppStore(state => state.academicSessions);
+  const admissionYears = useAppStore(state => state.admissionYears);
   const learnedLocations = useAppStore(state => state.learnedLocations);
 
   const isBn = language === 'bn';
@@ -95,6 +97,8 @@ export const AdmissionRegister: React.FC = () => {
   const classesList: AcademicClass[] = useMemo(() => Array.isArray(academicClasses) ? academicClasses : [], [academicClasses]);
   const groupsList: AcademicGroup[] = useMemo(() => Array.isArray(academicGroups) ? academicGroups : [], [academicGroups]);
   const sectionsList: AcademicSection[] = useMemo(() => Array.isArray(academicSections) ? academicSections : [], [academicSections]);
+  const sessionsList = useMemo(() => Array.isArray(academicSessions) ? academicSessions : [], [academicSessions]);
+  const yearsList = useMemo(() => Array.isArray(admissionYears) ? admissionYears : [], [admissionYears]);
 
   // Relationally resolve Head Teacher / Principal signature from HR staff[] with fallback to institution
   const resolvedHeadmasterSignature = useMemo(() => {
@@ -107,12 +111,45 @@ export const AdmissionRegister: React.FC = () => {
     return headTeacher?.signaturePhoto || institution?.headmasterSignature || '';
   }, [staff, institution?.headmasterSignature]);
 
+  // Default Filters resolved from Academic > Classes & Sections (Admission Year -> Session -> Class -> Group -> Section)
+  // Prevents slow multi-class full-database rendering on initial open while allowing users to switch freely.
+  const defaultYearVal = useMemo(() => {
+    return (
+      yearsList.find((y) => y.isDefault)?.year ||
+      institution?.defaultYear ||
+      yearsList[0]?.year ||
+      'all'
+    );
+  }, [yearsList, institution?.defaultYear]);
+
+  const defaultSessionVal = useMemo(() => {
+    return (
+      sessionsList.find((s) => s.isDefault)?.name ||
+      institution?.defaultSession ||
+      sessionsList[0]?.name ||
+      'all'
+    );
+  }, [sessionsList, institution?.defaultSession]);
+
+  const defaultClassVal = useMemo(() => {
+    const sorted = [...classesList].sort((a, b) => (a.orderIndex ?? 999) - (b.orderIndex ?? 999));
+    return classesList.find((c) => c.isDefault)?.name || sorted[0]?.name || 'all';
+  }, [classesList]);
+
+  const defaultGroupVal = useMemo(() => {
+    return groupsList.find((g) => g.isDefault)?.name || 'all';
+  }, [groupsList]);
+
+  const defaultSectionVal = useMemo(() => {
+    return sectionsList.find((s) => s.isDefault)?.name || 'all';
+  }, [sectionsList]);
+
   // Filters State
-  const [selectedClass, setSelectedClass] = useState<string>('all');
-  const [selectedYear, setSelectedYear] = useState<string>('all');
-  const [selectedSession, setSelectedSession] = useState<string>('all');
-  const [selectedGroup, setSelectedGroup] = useState<string>('all');
-  const [selectedSection, setSelectedSection] = useState<string>('all');
+  const [selectedYear, setSelectedYear] = useState<string>(() => defaultYearVal);
+  const [selectedSession, setSelectedSession] = useState<string>(() => defaultSessionVal);
+  const [selectedClass, setSelectedClass] = useState<string>(() => defaultClassVal);
+  const [selectedGroup, setSelectedGroup] = useState<string>(() => defaultGroupVal);
+  const [selectedSection, setSelectedSection] = useState<string>(() => defaultSectionVal);
   const [selectedGender, setSelectedGender] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -144,6 +181,7 @@ export const AdmissionRegister: React.FC = () => {
   // Available Years
   const availableYears = useMemo(() => {
     const ySet = new Set<string>();
+    yearsList.forEach(y => { if (y.year) ySet.add(y.year); });
     const currentYr = new Date().getFullYear().toString();
     ySet.add(currentYr);
     ySet.add((new Date().getFullYear() - 1).toString());
@@ -153,11 +191,12 @@ export const AdmissionRegister: React.FC = () => {
       if (s.year) ySet.add(s.year);
     });
     return Array.from(ySet);
-  }, [studentList, institution?.defaultYear]);
+  }, [yearsList, studentList, institution?.defaultYear]);
 
   // Available Sessions
   const availableSessions = useMemo(() => {
     const sSet = new Set<string>();
+    sessionsList.forEach(s => { if (s.name) sSet.add(s.name); });
     const currentYr = new Date().getFullYear().toString();
     sSet.add(`${currentYr}-${new Date().getFullYear() + 1}`);
     sSet.add(currentYr);
@@ -166,16 +205,32 @@ export const AdmissionRegister: React.FC = () => {
       if (s.session) sSet.add(s.session);
     });
     return Array.from(sSet);
-  }, [studentList, institution?.defaultSession]);
+  }, [sessionsList, studentList, institution?.defaultSession]);
+
+  const isNeutralPlaceholder = (val?: string) => {
+    const clean = (val || '').trim().toLowerCase();
+    return !clean || clean === 'প্রযোজ্য নয়' || clean === 'general' || clean === 'সাধারণ' || clean === 'n/a' || clean === 'none';
+  };
 
   // Filtered Students for Admission Register
   const filteredStudents = useMemo(() => {
     return studentList.filter(s => {
       if (selectedClass !== 'all' && !isClassMatch(s, selectedClass, classesList)) return false;
-      if (selectedYear !== 'all' && s.year !== selectedYear) return false;
-      if (selectedSession !== 'all' && !isSessionMatch(s, selectedSession, [])) return false;
-      if (selectedGroup !== 'all' && !isGroupMatch(s, selectedGroup, groupsList)) return false;
-      if (selectedSection !== 'all' && !isSectionMatch(s, selectedSection, sectionsList)) return false;
+      if (selectedYear !== 'all') {
+        const stuYear = s.year || s.admissionYear || s.session || '';
+        if (stuYear && stuYear !== selectedYear && !stuYear.startsWith(selectedYear)) return false;
+      }
+      if (selectedSession !== 'all' && !isSessionMatch(s, selectedSession, sessionsList)) return false;
+      if (selectedGroup !== 'all') {
+        const matchesGrp = isGroupMatch(s, selectedGroup, groupsList) ||
+          (isNeutralPlaceholder(selectedGroup) && isNeutralPlaceholder(s.group));
+        if (!matchesGrp) return false;
+      }
+      if (selectedSection !== 'all') {
+        const matchesSec = isSectionMatch(s, selectedSection, sectionsList) ||
+          (isNeutralPlaceholder(selectedSection) && isNeutralPlaceholder(s.section));
+        if (!matchesSec) return false;
+      }
       if (selectedGender !== 'all' && s.gender !== selectedGender) return false;
 
       if (!searchTerm.trim()) return true;
@@ -203,7 +258,7 @@ export const AdmissionRegister: React.FC = () => {
       }
       return (a.roll || '').localeCompare(b.roll || '');
     });
-  }, [studentList, selectedClass, selectedYear, selectedSession, selectedGroup, selectedSection, selectedGender, searchTerm, classesList, groupsList, sectionsList]);
+  }, [studentList, selectedClass, selectedYear, selectedSession, selectedGroup, selectedSection, selectedGender, searchTerm, classesList, groupsList, sectionsList, sessionsList]);
 
   // Statistics
   const { totalCount, maleCount, femaleCount } = useMemo(() => {
@@ -1163,29 +1218,12 @@ export const AdmissionRegister: React.FC = () => {
           </div>
         </div>
 
-        {/* Filter Toolbar */}
+        {/* Filter Toolbar (Admission Year -> Session -> Class -> Group -> Section -> Gender) */}
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
-          {/* Class Filter */}
+          {/* Admission Year Filter */}
           <div>
             <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
-              {isBn ? BN_DICT['class_2'] : EN_DICT['class_2']}
-            </label>
-            <select
-              value={selectedClass}
-              onChange={(e) => setSelectedClass(e.target.value)}
-              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
-            >
-              <option value="all">{isBn ? BN_DICT['all_classes'] : EN_DICT['all_classes']}</option>
-              {classesList.map(c => (
-                <option key={c.id} value={c.name}>{isBn ? (c.nameBn || getBengaliClassName(c.name)) : c.name}</option>
-              ))}
-            </select>
-          </div>
-
-          {/* Year Filter */}
-          <div>
-            <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
-              {isBn ? BN_DICT['academic_year_1'] : EN_DICT['academic_year_1']}
+              {isBn ? 'ভর্তি সাল' : 'Admission Year'}
             </label>
             <select
               value={selectedYear}
@@ -1212,6 +1250,23 @@ export const AdmissionRegister: React.FC = () => {
               <option value="all">{isBn ? BN_DICT['all_sessions'] : EN_DICT['all_sessions']}</option>
               {availableSessions.map(s => (
                 <option key={s} value={s}>{isBn ? toBengaliNumber(s) : s}</option>
+              ))}
+            </select>
+          </div>
+
+          {/* Academic Class Filter */}
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+              {isBn ? BN_DICT['class_2'] : EN_DICT['class_2']}
+            </label>
+            <select
+              value={selectedClass}
+              onChange={(e) => setSelectedClass(e.target.value)}
+              className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800 focus:bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+            >
+              <option value="all">{isBn ? BN_DICT['all_classes'] : EN_DICT['all_classes']}</option>
+              {classesList.map(c => (
+                <option key={c.id} value={c.name}>{isBn ? (c.nameBn || getBengaliClassName(c.name)) : c.name}</option>
               ))}
             </select>
           </div>

@@ -134,7 +134,7 @@ import { defaultStaffDesignations, defaultStaffSubjects, defaultManagingCommitte
 import { STANDARD_COMMITTEE_PRESETS } from '../data/defaultCommitteeData';
 import { defaultMasterBanks } from '../data/defaultBankMasterData';
 import { defaultExamTerms, defaultSubjects, defaultGradingRules, defaultAdmitCardSettings, defaultMarksheetSettings } from '../data/defaultExamData';
-import { defaultMasterSubjects, defaultCurriculums, defaultCurriculumMappings, defaultCurriculumId, ensureNctb2025CurriculumSeed } from '../data/defaultCurriculumData';
+import { defaultMasterSubjects, defaultCurriculums, defaultCurriculumMappings, defaultCurriculumId, ensureNctb2025CurriculumSeed, computeCanonicalCurriculumMappingKey, deduplicateCurriculumMappings } from '../data/defaultCurriculumData';
 import { asyncNonBlockingStorage, storageQueueManager, StorageStatus, createSafeJsonStorage } from './asyncStorage';
 import { 
  syncStudentToDexie, 
@@ -4296,7 +4296,9 @@ export const useAppStore = create<AppState>()(
  isDefault: c.id === id
  }));
  safePersist('curriculums', 'sync', syncCurriculumsToDexie(next));
- return { curriculums: next };
+ const relevantMappings = (state.curriculumMappings || []).filter((m) => m.curriculumId === id);
+ const syncedSubjects = mapCurriculumMappingsToSubjects(relevantMappings, state.academicClasses, state.academicGroups);
+ return { curriculums: next, subjects: syncedSubjects };
  }),
 
  // Curriculum Subject Mappings (Class-wise)
@@ -4304,13 +4306,19 @@ export const useAppStore = create<AppState>()(
  addCurriculumMapping: (mapping) =>
  set((state) => {
  const list = state.curriculumMappings || defaultCurriculumMappings;
- const existingItem = list.find(m => m.id === mapping.id);
+ const incomingKey = computeCanonicalCurriculumMappingKey(mapping);
+ const existingItem = list.find(
+   m => m.id === mapping.id || computeCanonicalCurriculumMappingKey(m) === incomingKey
+ );
+ const effectiveId = existingItem ? existingItem.id : mapping.id;
+ const normalizedIncoming = { ...mapping, id: effectiveId };
  const oldPartnerCode = existingItem ? (existingItem.combinedWithSubjectCode || existingItem.combinedWithCode) : undefined;
  const rawNext = existingItem
-   ? list.map(m => m.id === mapping.id ? { ...m, ...mapping } : m)
-   : [...list, mapping];
- const mergedTarget = rawNext.find(m => m.id === mapping.id) || mapping;
- const next = reconcilePairedPapersInMappings(rawNext, mergedTarget, oldPartnerCode);
+   ? list.map(m => m.id === effectiveId ? { ...m, ...normalizedIncoming } : m)
+   : [...list, normalizedIncoming];
+ const mergedTarget = rawNext.find(m => m.id === effectiveId) || normalizedIncoming;
+ const reconciled = reconcilePairedPapersInMappings(rawNext, mergedTarget, oldPartnerCode);
+ const { deduplicated: next } = deduplicateCurriculumMappings(reconciled);
  safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
  
  // Keep subjects in sync with curriculum
@@ -4327,9 +4335,10 @@ export const useAppStore = create<AppState>()(
  const oldPartnerCode = existingItem ? (existingItem.combinedWithSubjectCode || existingItem.combinedWithCode) : undefined;
  const rawNext = list.map((m) => (m.id === id ? { ...m, ...data } : m));
  const mergedTarget = rawNext.find(m => m.id === id);
- const next = mergedTarget
+ const reconciled = mergedTarget
    ? reconcilePairedPapersInMappings(rawNext, mergedTarget, oldPartnerCode)
    : rawNext;
+ const { deduplicated: next } = deduplicateCurriculumMappings(reconciled);
  safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
  
  const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
@@ -4382,9 +4391,8 @@ export const useAppStore = create<AppState>()(
  bulkAddCurriculumMappings: (mappings) =>
  set((state) => {
  const current = state.curriculumMappings || defaultCurriculumMappings;
- const mapById = new Map(current.map(m => [m.id, m]));
- mappings.forEach(m => mapById.set(m.id, m));
- const next = Array.from(mapById.values());
+ const combined = [...current, ...mappings];
+ const { deduplicated: next } = deduplicateCurriculumMappings(combined);
  safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
  
  const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
@@ -4403,13 +4411,13 @@ export const useAppStore = create<AppState>()(
     const cleanTarget = targetClass.id.replace(/[^0-9a-zA-Z]/g, '');
     const newItems = sourceItems.map(item => ({
       ...item,
-      id: `csm_${item.curriculumId}_c${cleanTarget}_${item.groupName && item.groupName !== 'General' ? item.groupName.toLowerCase().slice(0, 3) + '_' : ''}${item.subjectCode}`,
+      id: `csm_${item.curriculumId}_${cleanTarget}_${item.groupName && item.groupName !== 'General' ? item.groupName.toLowerCase().slice(0, 3) + '_' : ''}${item.subjectCode}`,
       classId: targetClass.id,
       className: targetClass.name
     }));
     
     const existingNonTarget = current.filter(m => !(m.classId === targetClassId && (!curriculumId || m.curriculumId === curriculumId)));
-    const next = [...existingNonTarget, ...newItems];
+    const { deduplicated: next } = deduplicateCurriculumMappings([...existingNonTarget, ...newItems]);
     safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
  
  const activeCurr = curriculumId || (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
@@ -4424,7 +4432,8 @@ export const useAppStore = create<AppState>()(
  safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(defaultMasterSubjects));
  safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(defaultCurriculumMappings));
  
- const syncedSubjects = mapCurriculumMappingsToSubjects(defaultCurriculumMappings, state.academicClasses, state.academicGroups);
+ const relevantMappings = defaultCurriculumMappings.filter(m => m.curriculumId === defaultCurriculumId);
+ const syncedSubjects = mapCurriculumMappingsToSubjects(relevantMappings, state.academicClasses, state.academicGroups);
 
  return {
  curriculums: defaultCurriculums,
@@ -4436,9 +4445,11 @@ export const useAppStore = create<AppState>()(
  syncCurriculumToExamSubjects: (curriculumId) =>
  set((state) => {
  const activeCurr = curriculumId || (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
- const mappings = (state.curriculumMappings || []).filter(m => m.curriculumId === activeCurr);
+ const { deduplicated } = deduplicateCurriculumMappings(
+   (state.curriculumMappings || []).filter(m => m.curriculumId === activeCurr)
+ );
 
- const linked = mapCurriculumMappingsToSubjects(mappings, state.academicClasses, state.academicGroups);
+ const linked = mapCurriculumMappingsToSubjects(deduplicated, state.academicClasses, state.academicGroups);
  return { subjects: linked };
  }),
 
@@ -5695,13 +5706,15 @@ export const useAppStore = create<AppState>()(
  if (!state.curriculums || state.curriculums.length === 0) {
  state.curriculums = defaultCurriculums;
  }
+ const activeCurrId = (state.curriculums || defaultCurriculums).find((c) => c.isDefault)?.id || defaultCurriculumId;
  const currCheck = ensureNctb2025CurriculumSeed(state.curriculumMappings, state.masterSubjects);
  state.masterSubjects = currCheck.masterSubjects;
  state.curriculumMappings = currCheck.curriculumMappings;
  if (currCheck.didUpgrade) {
  safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(currCheck.masterSubjects));
  safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(currCheck.curriculumMappings));
- state.subjects = mapCurriculumMappingsToSubjects(currCheck.curriculumMappings, classes, groups);
+ const activeMappings = currCheck.curriculumMappings.filter((m) => m.curriculumId === activeCurrId);
+ state.subjects = mapCurriculumMappingsToSubjects(activeMappings, classes, groups);
  }
 
  if (!state.gradingRules || state.gradingRules.length === 0) {
@@ -5713,7 +5726,8 @@ export const useAppStore = create<AppState>()(
  }
 
  if (!state.subjects || state.subjects.length === 0) {
- state.subjects = mapCurriculumMappingsToSubjects(state.curriculumMappings || defaultCurriculumMappings, classes, groups);
+ const activeMappings = (state.curriculumMappings || defaultCurriculumMappings).filter((m) => m.curriculumId === activeCurrId);
+ state.subjects = mapCurriculumMappingsToSubjects(activeMappings, classes, groups);
  } else {
  state.subjects = state.subjects.map((sub) => linkSubjectIds(sub, { classes, groups }));
  }

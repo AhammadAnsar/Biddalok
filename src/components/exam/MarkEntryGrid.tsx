@@ -63,10 +63,14 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
   const isContinuousSub = isContinuousAssessmentSubject(subject);
 
   // Determine active score fields based on subject configuration:
-  // Continuous Assessment subjects (Class 6–8 & 9–10) use structured MCQ, CW, Prac, CT columns
+  // Continuous Assessment subjects use structured CW (20), Prac (10), CT (20) columns
+  // (and MCQ only when explicitly configured with mcqMarks > 0).
   const activeFields = useMemo<ScoreField[]>(() => {
     if (isContinuousSub) {
-      return ['mcq', 'cw', 'practical', 'ct'];
+      const caFields: ScoreField[] = [];
+      if (subject.mcqMarks && subject.mcqMarks > 0) caFields.push('mcq');
+      caFields.push('cw', 'practical', 'ct');
+      return caFields;
     }
     const fields: ScoreField[] = [];
     if (subject.cqMarks && subject.cqMarks > 0) fields.push('cq');
@@ -93,10 +97,14 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
       const mapping = subject as CurriculumSubjectMapping;
       const fullMarks = Number(subject.fullMarks) || 100;
       if (isContinuousSub) {
-        if (field === 'mcq') return subject.mcqMarks && subject.mcqMarks > 0 ? subject.mcqMarks : fullMarks;
-        if (field === 'cw') return mapping.classWorkMarks ?? fullMarks;
-        if (field === 'practical') return mapping.assignmentProjectMarks ?? (subject.practicalMarks || fullMarks);
-        if (field === 'ct') return mapping.classTestMarks ?? fullMarks;
+        if (field === 'mcq') return subject.mcqMarks && subject.mcqMarks > 0 ? subject.mcqMarks : 0;
+        if (field === 'cw') return mapping.classWorkMarks ?? 20;
+        if (field === 'practical') {
+          return subject.practicalMarks && subject.practicalMarks > 0
+            ? subject.practicalMarks
+            : mapping.assignmentProjectMarks ?? 10;
+        }
+        if (field === 'ct') return mapping.classTestMarks ?? 20;
         return fullMarks;
       }
       if (field === 'cq') return subject.cqMarks || fullMarks;
@@ -116,7 +124,11 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
         r =>
           r.examId === examId &&
           r.studentId === st.id &&
-          (r.subjectId === subject.id || (subCode && r.subjectId === subCode))
+          (r.subjectId === subject.id ||
+            (subCode &&
+              (r.subjectId === subCode ||
+                (r as any).subjectCode === subCode ||
+                String(r.subjectId || '').endsWith(`_${subCode}`))))
       );
       const isSystemAbsent = isStudentAbsentInExam(examId, st.id, subject.id || subCode);
       if (isSystemAbsent || (match && match.isAbsent)) {
@@ -194,7 +206,7 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
         const cwNum = parseNum(scores.cw);
         const ctNum = parseNum(scores.ct);
         const contNum = isContinuousSub
-          ? (cwNum ?? 0) + (ctNum ?? 0)
+          ? (cwNum ?? 0) + (pracNum ?? 0) + (ctNum ?? 0)
           : parseNum(scores.continuous);
 
         entries.push({

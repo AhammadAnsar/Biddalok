@@ -14,19 +14,20 @@ import { useAppStore } from '../../../store/useAppStore';
 import { calculateExamOverviewStatistics } from '../../../utils/examOverviewCalculations';
 import {
   calculateStudentExamSummary,
-  calculateClassMeritList,
-  toBengaliRank
+  calculateClassMeritList
 } from '../../../utils/examCalculations';
 import {
-  resolveExamCommitteeSignatories,
-  sortSubjectsByDisplayOrder
+  resolveClassCurriculumSubjects,
+  resolveExamCommitteeSignatories
 } from '../../../utils/examReportUtils';
-import { toBengaliNumber, getBengaliGroup } from '../../../utils/bengaliUtils';
+import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { MeritListView } from '../MeritListView';
 import { TabulationSheetView } from '../TabulationSheetView';
 import { StudentMarksheetCard } from '../StudentMarksheetCard';
 import { ExamLetterhead } from '../reports/ExamLetterhead';
 import { ExamCommitteeSignatureFooter } from '../reports/ExamCommitteeSignatureFooter';
+import { PromotionReportStudio } from '../reports/PromotionReportStudio';
+import { ReportLanguageToggle, useReportLanguage } from '../reports/ReportLanguageToggle';
 import { ExamTerm, SubjectItem, CurriculumSubjectMapping } from '../../../types';
 import {
   isClassMatch,
@@ -63,6 +64,7 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
     academicGroups,
     academicSections,
     students,
+    curriculums,
     curriculumMappings,
     masterSubjects,
     masterReligions,
@@ -74,6 +76,7 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
   } = useAppStore();
 
   const isBn = language === 'bn';
+  const [reportLang, setReportLang, rptIsBn] = useReportLanguage(isBn);
   const reportContainerRef = useRef<HTMLDivElement>(null);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [activeReport, setActiveReport] = useState<ReportViewType>('overview');
@@ -111,6 +114,7 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
       academicSections,
       examTerms,
       curriculumMappings,
+      curriculums,
       gradingRules,
       examResults,
       examineeSelections
@@ -124,6 +128,7 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
     academicSections,
     examTerms,
     curriculumMappings,
+    curriculums,
     gradingRules,
     examResults,
     examineeSelections
@@ -170,34 +175,63 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
     academicGroups
   ]);
 
+  // Strict active-curriculum subjects (group-preserving for accurate per-student evaluation)
   const availableSubjects = useMemo<(SubjectItem | CurriculumSubjectMapping)[]>(() => {
-    const targetCurriculumId = currentExam?.curriculumId || '';
-    const matchedCurriculum = (curriculumMappings || []).filter(cm => {
-      if (targetCurriculumId && cm.curriculumId !== targetCurriculumId) return false;
-      const matchCls = isClassMatch({ class: cm.className, classId: cm.classId }, reportClass, academicClasses);
-      const isCommon =
-        (!cm.groupName || cm.groupName === 'General' || cm.groupName === 'সাধারণ' || cm.groupName === 'Common') &&
-        (!cm.groupId || cm.groupId === 'grp_general');
-      const matchGrp =
-        reportGroup === 'all' ||
-        isCommon ||
-        isGroupMatch({ group: cm.groupName, groupId: cm.groupId }, reportGroup, academicGroups);
-      return matchCls && matchGrp;
-    });
-
-    const mapped = matchedCurriculum.map(cm => ({
+    return resolveClassCurriculumSubjects({
+      curriculumMappings,
+      curriculums,
+      exam: currentExam,
+      targetClass: reportClass,
+      targetGroup: reportGroup,
+      academicClasses,
+      academicGroups,
+      masterSubjects,
+      dedupeAcrossGroups: false
+    }).map(cm => ({
       ...cm,
-      code: cm.subjectCode,
-      continuousMarks: cm.continuousMarks || cm.caMarks,
-      paperPassType: cm.paperPassType || (cm.combinedPassMarks ? 'combined' : 'separate')
+      continuousMarks: cm.continuousMarks || cm.caMarks
     })) as (SubjectItem | CurriculumSubjectMapping)[];
+  }, [
+    curriculumMappings,
+    curriculums,
+    masterSubjects,
+    currentExam,
+    reportClass,
+    reportGroup,
+    academicClasses,
+    academicGroups
+  ]);
 
-    return sortSubjectsByDisplayOrder(mapped, masterSubjects || []);
-  }, [curriculumMappings, masterSubjects, currentExam, reportClass, reportGroup, academicClasses, academicGroups]);
+  // Deduplicated unique subject list for Subject-wise Statistics table
+  const uniqueDisplaySubjects = useMemo<(SubjectItem | CurriculumSubjectMapping)[]>(() => {
+    return resolveClassCurriculumSubjects({
+      curriculumMappings,
+      curriculums,
+      exam: currentExam,
+      targetClass: reportClass,
+      targetGroup: reportGroup,
+      academicClasses,
+      academicGroups,
+      masterSubjects,
+      dedupeAcrossGroups: true
+    }).map(cm => ({
+      ...cm,
+      continuousMarks: cm.continuousMarks || cm.caMarks
+    })) as (SubjectItem | CurriculumSubjectMapping)[];
+  }, [
+    curriculumMappings,
+    curriculums,
+    masterSubjects,
+    currentExam,
+    reportClass,
+    reportGroup,
+    academicClasses,
+    academicGroups
+  ]);
 
-  // Real evaluated summaries for Promotion, Statistics & Distribution reports (zero dummy numbers)
+  // Real evaluated summaries for Statistics & Distribution reports (zero dummy numbers)
   const cohortRankedSummaries = useMemo(() => {
-    if (activeReport !== 'promotion' && activeReport !== 'statistics' && activeReport !== 'distribution') {
+    if (activeReport !== 'statistics' && activeReport !== 'distribution') {
       return [];
     }
     const rollsMap: Record<string, number> = {};
@@ -216,7 +250,7 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
         academicGroups
       )
     );
-    return calculateClassMeritList(summaries, rollsMap);
+    return calculateClassMeritList(summaries, rollsMap, 'total_marks');
   }, [
     activeReport,
     cohortStudents,
@@ -234,30 +268,150 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
     return map;
   }, [cohortRankedSummaries]);
 
-  const cohortMetrics = useMemo(() => {
-    const evaluated = cohortRankedSummaries.filter(s => s.subjectReports.some(r => r.hasMarks));
-    const passed = evaluated.filter(s => s.isPassed).length;
-    const failed = evaluated.length - passed;
-    const passRate = evaluated.length > 0 ? Number(((passed / evaluated.length) * 100).toFixed(1)) : 0;
-    const gpa5 = evaluated.filter(s => s.isPassed && s.gpa === 5.0).length;
-    return {
-      total: cohortStudents.length,
-      evaluated: evaluated.length,
-      passed,
-      failed,
-      passRate,
-      gpa5
+  // Comprehensive institutional statistics for the active class & exam
+  const detailedStatistics = useMemo(() => {
+    if (activeReport !== 'statistics') return null;
+
+    const isFemale = (g?: string) => {
+      const s = String(g || '').toLowerCase();
+      return s === 'female' || s === 'ছাত্রী' || s === 'মহিলা' || s === 'f';
     };
-  }, [cohortRankedSummaries, cohortStudents.length]);
+
+    const genderBuckets = {
+      male: { enrolled: 0, appeared: 0, passed: 0, failed: 0, absent: 0, gpa5: 0 },
+      female: { enrolled: 0, appeared: 0, passed: 0, failed: 0, absent: 0, gpa5: 0 },
+      total: { enrolled: 0, appeared: 0, passed: 0, failed: 0, absent: 0, gpa5: 0 }
+    };
+
+    const gradeCounts: Record<'A+' | 'A' | 'A-' | 'B' | 'C' | 'D' | 'F', number> = {
+      'A+': 0,
+      A: 0,
+      'A-': 0,
+      B: 0,
+      C: 0,
+      D: 0,
+      F: 0
+    };
+
+    let failed1 = 0;
+    let failed2 = 0;
+    let failed3Plus = 0;
+    let highestTotal = 0;
+    let sumTotalMarks = 0;
+
+    cohortStudents.forEach(st => {
+      const sum = summaryByStudentId.get(st.id);
+      const bucket = isFemale(st.gender) ? genderBuckets.female : genderBuckets.male;
+      bucket.enrolled += 1;
+      genderBuckets.total.enrolled += 1;
+
+      const hasMarks = Boolean(sum && (sum.hasAnyMarks ?? sum.subjectReports.some(r => r.hasMarks)) && !sum.isCompletelyAbsent);
+      if (!hasMarks || !sum) {
+        bucket.absent += 1;
+        genderBuckets.total.absent += 1;
+        return;
+      }
+
+      bucket.appeared += 1;
+      genderBuckets.total.appeared += 1;
+      sumTotalMarks += sum.totalObtained;
+      if (sum.totalObtained > highestTotal) highestTotal = sum.totalObtained;
+
+      if (sum.isPassed) {
+        bucket.passed += 1;
+        genderBuckets.total.passed += 1;
+        if (sum.grade === 'A+') {
+          gradeCounts['A+'] += 1;
+          bucket.gpa5 += 1;
+          genderBuckets.total.gpa5 += 1;
+        } else if (sum.grade === 'A') gradeCounts.A += 1;
+        else if (sum.grade === 'A-') gradeCounts['A-'] += 1;
+        else if (sum.grade === 'B') gradeCounts.B += 1;
+        else if (sum.grade === 'C') gradeCounts.C += 1;
+        else if (sum.grade === 'D') gradeCounts.D += 1;
+      } else {
+        bucket.failed += 1;
+        genderBuckets.total.failed += 1;
+        gradeCounts.F += 1;
+        if (sum.failedSubjectCount === 1) failed1 += 1;
+        else if (sum.failedSubjectCount === 2) failed2 += 1;
+        else if (sum.failedSubjectCount >= 3) failed3Plus += 1;
+      }
+    });
+
+    const subjectRows = uniqueDisplaySubjects.map(sub => {
+      const subCode = (sub as SubjectItem).code || (sub as CurriculumSubjectMapping).subjectCode || '';
+      let appeared = 0;
+      let passed = 0;
+      let aPlus = 0;
+      let highest = 0;
+      let sumScore = 0;
+
+      cohortRankedSummaries.forEach(sum => {
+        const rep = sum.subjectReports.find(
+          r =>
+            r.subject.id === sub.id ||
+            (subCode &&
+              ((r.subject as SubjectItem).code || (r.subject as CurriculumSubjectMapping).subjectCode) === subCode)
+        );
+        if (rep && rep.hasMarks) {
+          appeared += 1;
+          if (rep.evaluation.isPassed) passed += 1;
+          if (rep.evaluation.grade === 'A+') aPlus += 1;
+          if (rep.evaluation.total > highest) highest = rep.evaluation.total;
+          sumScore += rep.evaluation.total;
+        }
+      });
+
+      return {
+        id: sub.id,
+        code: subCode,
+        nameBn: sub.nameBn || sub.name,
+        nameEn: sub.name,
+        fullMarks: sub.fullMarks || 100,
+        appeared,
+        passed,
+        failed: Math.max(0, appeared - passed),
+        passRate: appeared > 0 ? Number(((passed / appeared) * 100).toFixed(1)) : 0,
+        aPlus,
+        highest,
+        average: appeared > 0 ? Number((sumScore / appeared).toFixed(1)) : 0
+      };
+    });
+
+    const passRate =
+      genderBuckets.total.appeared > 0
+        ? Number(((genderBuckets.total.passed / genderBuckets.total.appeared) * 100).toFixed(2))
+        : 0;
+    const avgMarks =
+      genderBuckets.total.appeared > 0
+        ? Number((sumTotalMarks / genderBuckets.total.appeared).toFixed(1))
+        : 0;
+
+    return {
+      genderBuckets,
+      gradeCounts,
+      failed1,
+      failed2,
+      failed3Plus,
+      highestTotal,
+      avgMarks,
+      passRate,
+      subjectRows
+    };
+  }, [activeReport, cohortStudents, summaryByStudentId, uniqueDisplaySubjects, cohortRankedSummaries]);
 
   const renderNum = (val: number) => {
     if (val === 0) return <span className="text-slate-300">-</span>;
-    return isBn ? toBengaliNumber(val) : val;
+    return rptIsBn ? toBengaliNumber(val) : val;
   };
 
   // Views that provide their own dedicated Studio PDF controls
   const hasOwnPdfControls =
-    activeReport === 'merit' || activeReport === 'tabulation' || activeReport === 'marksheet';
+    activeReport === 'merit' ||
+    activeReport === 'tabulation' ||
+    activeReport === 'marksheet' ||
+    activeReport === 'promotion';
 
   const handleDownloadActiveReportPdf = async () => {
     if (!reportContainerRef.current || isDownloadingPdf) return;
@@ -282,17 +436,17 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
     const grp = (academicGroups || []).find(
       g => g.name === reportGroup || g.nameBn === reportGroup || g.id === reportGroup
     );
-    return isBn ? grp?.nameBn || reportGroup : grp?.name || reportGroup;
-  }, [reportGroup, academicGroups, isBn]);
+    return rptIsBn ? grp?.nameBn || reportGroup : grp?.name || reportGroup;
+  }, [reportGroup, academicGroups, rptIsBn]);
 
   const reportSectionLabel = reportSection === 'all' ? undefined : reportSection;
-  const examLine = isBn
+  const examLine = rptIsBn
     ? `পরীক্ষা: ${currentExam.nameBn || currentExam.name} — ${toBengaliNumber(selectedSession)}`
     : `Examination: ${currentExam.name} — ${selectedSession}`;
   const classLine = [
-    `${isBn ? 'শ্রেণি:' : 'Class:'} ${reportClass}`,
-    reportGroupLabel ? `${isBn ? 'বিভাগ:' : 'Group:'} ${reportGroupLabel}` : '',
-    reportSectionLabel ? `${isBn ? 'শাখা:' : 'Section:'} ${reportSectionLabel}` : ''
+    `${rptIsBn ? 'শ্রেণি:' : 'Class:'} ${reportClass}`,
+    reportGroupLabel ? `${rptIsBn ? 'বিভাগ:' : 'Group:'} ${reportGroupLabel}` : '',
+    reportSectionLabel ? `${rptIsBn ? 'শাখা:' : 'Section:'} ${reportSectionLabel}` : ''
   ]
     .filter(Boolean)
     .join(' • ');
@@ -334,19 +488,22 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
           </div>
 
           {activeReport === 'overview' && (
-            <button
-              type="button"
-              onClick={handleDownloadActiveReportPdf}
-              disabled={isDownloadingPdf}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0"
-            >
-              {isDownloadingPdf ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <FileDown className="w-3.5 h-3.5" />
-              )}
-              <span>{isBn ? 'পিডিএফ ডাউনলোড' : 'Download PDF'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <ReportLanguageToggle value={reportLang} onChange={setReportLang} />
+              <button
+                type="button"
+                onClick={handleDownloadActiveReportPdf}
+                disabled={isDownloadingPdf}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0"
+              >
+                {isDownloadingPdf ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="w-3.5 h-3.5" />
+                )}
+                <span>{isBn ? 'পিডিএফ ডাউনলোড' : 'Download PDF'}</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -412,19 +569,22 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
             </div>
 
             {!hasOwnPdfControls && (
-              <button
-                type="button"
-                onClick={handleDownloadActiveReportPdf}
-                disabled={isDownloadingPdf}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0"
-              >
-                {isDownloadingPdf ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <FileDown className="w-3.5 h-3.5" />
-                )}
-                <span>{isBn ? 'পিডিএফ ডাউনলোড' : 'Download PDF'}</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <ReportLanguageToggle value={reportLang} onChange={setReportLang} />
+                <button
+                  type="button"
+                  onClick={handleDownloadActiveReportPdf}
+                  disabled={isDownloadingPdf}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0"
+                >
+                  {isDownloadingPdf ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isBn ? 'পিডিএফ ডাউনলোড' : 'Download PDF'}</span>
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -624,125 +784,294 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
           )}
 
           {activeReport === 'promotion' && (
-            <div className="max-w-4xl mx-auto space-y-4">
-              <ExamLetterhead
-                institution={institution}
-                reportTitle={isBn ? 'পাঠোন্নতির বিবরণী' : 'Promotion Summary'}
-                examLine={examLine}
-                classLine={classLine}
-                isBn={isBn}
-                variant="left-logo"
-              />
-
-              <table className="w-full text-xs text-center border-collapse border border-slate-800">
-                <thead>
-                  <tr className="bg-slate-100 font-bold text-slate-900">
-                    <th className="border border-slate-800 p-2 w-16">{isBn ? 'রোল' : 'Roll'}</th>
-                    <th className="border border-slate-800 p-2 text-left pl-3">{isBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}</th>
-                    <th className="border border-slate-800 p-2 w-24">{isBn ? 'বিভাগ' : 'Group'}</th>
-                    <th className="border border-slate-800 p-2 w-18">{isBn ? 'জিপিএ' : 'GPA'}</th>
-                    <th className="border border-slate-800 p-2 w-16">{isBn ? 'গ্রেড' : 'Grade'}</th>
-                    <th className="border border-slate-800 p-2 w-32">{isBn ? 'পাঠোন্নতি' : 'Status'}</th>
-                    <th className="border border-slate-800 p-2 w-20">{isBn ? 'মেধাক্রম' : 'Merit'}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {cohortStudents.map(st => {
-                    const sum = summaryByStudentId.get(st.id);
-                    const hasMarks = sum?.subjectReports.some(r => r.hasMarks);
-                    const isPassed = Boolean(sum?.isPassed);
-                    return (
-                      <tr key={st.id} className="border-b border-slate-300">
-                        <td className="border border-slate-800 p-1.5 font-mono font-bold">
-                          {isBn ? toBengaliNumber(st.roll || '—') : st.roll || '—'}
-                        </td>
-                        <td className="border border-slate-800 p-1.5 text-left pl-3 font-semibold">
-                          {isBn ? st.nameBn || st.name : st.name}
-                        </td>
-                        <td className="border border-slate-800 p-1.5">
-                          {isBn ? getBengaliGroup(st.group || st.groupId) : st.group || 'General'}
-                        </td>
-                        <td className="border border-slate-800 p-1.5 font-mono font-bold">
-                          {hasMarks && sum ? (isBn ? toBengaliNumber(sum.gpa.toFixed(2)) : sum.gpa.toFixed(2)) : '—'}
-                        </td>
-                        <td className="border border-slate-800 p-1.5 font-bold">
-                          {hasMarks && sum ? sum.grade : '—'}
-                        </td>
-                        <td className="border border-slate-800 p-1.5 font-semibold">
-                          {!hasMarks ? (
-                            <span className="text-slate-400">—</span>
-                          ) : isPassed ? (
-                            <span className="text-emerald-700">{isBn ? 'উত্তীর্ণ' : 'Promoted'}</span>
-                          ) : (
-                            <span className="text-rose-700">{isBn ? 'অনুত্তীর্ণ' : 'Not Promoted'}</span>
-                          )}
-                        </td>
-                        <td className="border border-slate-800 p-1.5 font-bold">
-                          {isPassed && sum ? (isBn ? toBengaliRank(sum.rank) : sum.rank) : '—'}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-
-              <ExamCommitteeSignatureFooter
-                signatories={committeeSignatories}
-                showAutoSignature={false}
-                isBn={isBn}
-                compact
-              />
-            </div>
+            <PromotionReportStudio
+              institution={institution}
+              sessionName={selectedSession}
+              className={reportClass}
+              groupName={reportGroupLabel}
+              sectionName={reportSectionLabel}
+              examTerms={examTerms}
+              subjects={availableSubjects}
+              students={cohortStudents}
+              gradingRules={gradingRules}
+              examResults={examResults}
+              masterSubjects={masterSubjects || []}
+              masterReligions={masterReligions || []}
+              academicGroups={academicGroups || []}
+              academicClasses={academicClasses || []}
+              staff={staff}
+              subCommittees={subCommittees}
+              isBn={isBn}
+            />
           )}
 
-          {activeReport === 'statistics' && (
-            <div className="max-w-4xl mx-auto space-y-4">
+          {activeReport === 'statistics' && detailedStatistics && (
+            <div className="max-w-4xl mx-auto space-y-5 text-slate-900">
               <ExamLetterhead
                 institution={institution}
-                reportTitle={isBn ? 'ফলাফল পরিসংখ্যান' : 'Result Statistics'}
+                reportTitle={rptIsBn ? 'পরীক্ষা ফলাফল পরিসংখ্যান প্রতিবেদন' : 'Examination Statistical Report'}
                 examLine={examLine}
                 classLine={classLine}
-                isBn={isBn}
+                isBn={rptIsBn}
                 variant="left-logo"
               />
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
-                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
-                  <div className="text-xs font-semibold text-slate-500">{isBn ? 'মোট শিক্ষার্থী' : 'Total'}</div>
-                  <div className="text-xl font-bold text-slate-900 mt-1">
-                    {isBn ? toBengaliNumber(cohortMetrics.total) : cohortMetrics.total}
+              {/* 1. Key Performance Indicators */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
+                {[
+                  {
+                    label: rptIsBn ? 'মোট শিক্ষার্থী' : 'Enrolled',
+                    val: detailedStatistics.genderBuckets.total.enrolled,
+                    cls: 'bg-slate-50 border-slate-300 text-slate-900'
+                  },
+                  {
+                    label: rptIsBn ? 'অংশগ্রহণকারী' : 'Appeared',
+                    val: detailedStatistics.genderBuckets.total.appeared,
+                    cls: 'bg-indigo-50/50 border-indigo-200 text-indigo-800'
+                  },
+                  {
+                    label: rptIsBn ? 'পাশের হার' : 'Pass Rate',
+                    val: `${detailedStatistics.passRate}%`,
+                    raw: true,
+                    cls: 'bg-emerald-50/60 border-emerald-200 text-emerald-800'
+                  },
+                  {
+                    label: rptIsBn ? 'জিপিএ ৫.০০ (A+)' : 'GPA 5.00 (A+)',
+                    val: detailedStatistics.gradeCounts['A+'],
+                    cls: 'bg-amber-50/60 border-amber-200 text-amber-800'
+                  },
+                  {
+                    label: rptIsBn ? 'সর্বোচ্চ / গড় নম্বর' : 'Highest / Avg',
+                    val: `${detailedStatistics.highestTotal} / ${detailedStatistics.avgMarks}`,
+                    raw: true,
+                    cls: 'bg-sky-50/60 border-sky-200 text-sky-900'
+                  }
+                ].map((kpi) => (
+                  <div key={kpi.label} className={`p-2.5 rounded-lg border ${kpi.cls}`}>
+                    <div className="text-[10.5px] font-bold opacity-80">{kpi.label}</div>
+                    <div className="text-base font-extrabold font-mono mt-0.5">
+                      {kpi.raw
+                        ? rptIsBn
+                          ? toBengaliNumber(String(kpi.val))
+                          : kpi.val
+                        : rptIsBn
+                        ? toBengaliNumber(Number(kpi.val))
+                        : kpi.val}
+                    </div>
                   </div>
+                ))}
+              </div>
+
+              {/* 2. Gender-Wise Participation & Pass Summary Table */}
+              <div>
+                <h4 className="text-xs font-bold text-slate-800 mb-1.5">
+                  {rptIsBn ? '১. ছাত্র-ছাত্রী ভিত্তিক অংশগ্রহণ ও ফলাফল সারসংক্ষেপ' : '1. Gender-wise Participation & Pass Summary'}
+                </h4>
+                <table className="w-full text-xs text-center border-collapse border border-slate-800 tabular-nums">
+                  <thead>
+                    <tr className="bg-slate-100 font-bold text-slate-900">
+                      <th className="border border-slate-800 p-2 text-left pl-3">{rptIsBn ? 'বিবরণ' : 'Category'}</th>
+                      <th className="border border-slate-800 p-2">{rptIsBn ? 'মোট শিক্ষার্থী' : 'Enrolled'}</th>
+                      <th className="border border-slate-800 p-2">{rptIsBn ? 'অংশগ্রহণকারী' : 'Appeared'}</th>
+                      <th className="border border-slate-800 p-2">{rptIsBn ? 'অনুপস্থিত' : 'Absent'}</th>
+                      <th className="border border-slate-800 p-2">{rptIsBn ? 'উত্তীর্ণ' : 'Passed'}</th>
+                      <th className="border border-slate-800 p-2">{rptIsBn ? 'অকৃতকার্য' : 'Failed'}</th>
+                      <th className="border border-slate-800 p-2">{rptIsBn ? 'পাশের হার (%)' : 'Pass Rate'}</th>
+                      <th className="border border-slate-800 p-2">{rptIsBn ? 'জিপিএ ৫.০০' : 'GPA 5.00'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(
+                      [
+                        { key: 'male', label: rptIsBn ? 'ছাত্র (Male)' : 'Male', data: detailedStatistics.genderBuckets.male, bold: false },
+                        { key: 'female', label: rptIsBn ? 'ছাত্রী (Female)' : 'Female', data: detailedStatistics.genderBuckets.female, bold: false },
+                        { key: 'total', label: rptIsBn ? 'সর্বমোট' : 'Total', data: detailedStatistics.genderBuckets.total, bold: true }
+                      ]
+                    ).map((row) => {
+                      const rate = row.data.appeared > 0 ? ((row.data.passed / row.data.appeared) * 100).toFixed(2) : '0.00';
+                      const fmt = (v: number) => (rptIsBn ? toBengaliNumber(v) : v);
+                      return (
+                        <tr key={row.key} className={row.bold ? 'bg-slate-100/80 font-bold' : ''}>
+                          <td className="border border-slate-800 p-1.5 text-left pl-3 font-semibold">{row.label}</td>
+                          <td className="border border-slate-800 p-1.5">{fmt(row.data.enrolled)}</td>
+                          <td className="border border-slate-800 p-1.5">{fmt(row.data.appeared)}</td>
+                          <td className="border border-slate-800 p-1.5 text-slate-600">{fmt(row.data.absent)}</td>
+                          <td className="border border-slate-800 p-1.5 text-emerald-700 font-semibold">{fmt(row.data.passed)}</td>
+                          <td className="border border-slate-800 p-1.5 text-rose-700">{fmt(row.data.failed)}</td>
+                          <td className="border border-slate-800 p-1.5 font-semibold">
+                            {rptIsBn ? `${toBengaliNumber(rate)}%` : `${rate}%`}
+                          </td>
+                          <td className="border border-slate-800 p-1.5 text-amber-800 font-bold">{fmt(row.data.gpa5)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* 3. GPA/Grade Distribution & Failure Depth Side-by-Side */}
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                <div className="md:col-span-7">
+                  <h4 className="text-xs font-bold text-slate-800 mb-1.5">
+                    {rptIsBn ? '২. গ্রেড / জিপিএ ভিত্তিক বিন্যাস' : '2. Grade / GPA Distribution'}
+                  </h4>
+                  <table className="w-full text-xs text-center border-collapse border border-slate-800 tabular-nums">
+                    <thead>
+                      <tr className="bg-slate-100 font-bold">
+                        <th className="border border-slate-800 p-1.5">{rptIsBn ? 'গ্রেড' : 'Grade'}</th>
+                        <th className="border border-slate-800 p-1.5">{rptIsBn ? 'জিপিএ সীমা' : 'GPA Range'}</th>
+                        <th className="border border-slate-800 p-1.5">{rptIsBn ? 'শিক্ষার্থী সংখ্যা' : 'Count'}</th>
+                        <th className="border border-slate-800 p-1.5">{rptIsBn ? 'শতকরা (%)' : 'Share (%)'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(
+                        [
+                          { g: 'A+' as const, range: '5.00' },
+                          { g: 'A' as const, range: '4.00 – 4.99' },
+                          { g: 'A-' as const, range: '3.50 – 3.99' },
+                          { g: 'B' as const, range: '3.00 – 3.49' },
+                          { g: 'C' as const, range: '2.00 – 2.99' },
+                          { g: 'D' as const, range: '1.00 – 1.99' },
+                          { g: 'F' as const, range: '0.00' }
+                        ]
+                      ).map((item) => {
+                        const cnt = detailedStatistics.gradeCounts[item.g];
+                        const share =
+                          detailedStatistics.genderBuckets.total.appeared > 0
+                            ? ((cnt / detailedStatistics.genderBuckets.total.appeared) * 100).toFixed(1)
+                            : '0.0';
+                        return (
+                          <tr key={item.g}>
+                            <td className={`border border-slate-800 p-1 font-bold ${item.g === 'F' ? 'text-rose-700' : 'text-slate-900'}`}>
+                              {item.g}
+                            </td>
+                            <td className="border border-slate-800 p-1 font-mono">{item.range}</td>
+                            <td className="border border-slate-800 p-1 font-bold">
+                              {rptIsBn ? toBengaliNumber(cnt) : cnt}
+                            </td>
+                            <td className="border border-slate-800 p-1">
+                              {rptIsBn ? `${toBengaliNumber(share)}%` : `${share}%`}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
-                <div className="p-3 rounded-lg border border-slate-200 bg-emerald-50/50">
-                  <div className="text-xs font-semibold text-emerald-800">{isBn ? 'উত্তীর্ণ' : 'Passed'}</div>
-                  <div className="text-xl font-bold text-emerald-700 mt-1">
-                    {isBn ? toBengaliNumber(cohortMetrics.passed) : cohortMetrics.passed}
-                  </div>
+
+                <div className="md:col-span-5">
+                  <h4 className="text-xs font-bold text-slate-800 mb-1.5">
+                    {rptIsBn ? '৩. অকৃতকার্য বিষয়ের সংখ্যাভিত্তিক বিশ্লেষণ' : '3. Failure Depth Analysis'}
+                  </h4>
+                  <table className="w-full text-xs text-center border-collapse border border-slate-800 tabular-nums">
+                    <thead>
+                      <tr className="bg-slate-100 font-bold">
+                        <th className="border border-slate-800 p-1.5 text-left pl-2.5">{rptIsBn ? 'অকৃতকার্যতার ধরন' : 'Category'}</th>
+                        <th className="border border-slate-800 p-1.5 w-20">{rptIsBn ? 'সংখ্যা' : 'Count'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td className="border border-slate-800 p-1.5 text-left pl-2.5">
+                          {rptIsBn ? '১ বিষয়ে অকৃতকার্য' : 'Failed in 1 Subject'}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 font-bold text-amber-700">
+                          {rptIsBn ? toBengaliNumber(detailedStatistics.failed1) : detailedStatistics.failed1}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-slate-800 p-1.5 text-left pl-2.5">
+                          {rptIsBn ? '২ বিষয়ে অকৃতকার্য' : 'Failed in 2 Subjects'}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 font-bold text-rose-600">
+                          {rptIsBn ? toBengaliNumber(detailedStatistics.failed2) : detailedStatistics.failed2}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="border border-slate-800 p-1.5 text-left pl-2.5">
+                          {rptIsBn ? '৩ বা ততোধিক বিষয়ে অকৃতকার্য' : 'Failed in 3+ Subjects'}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 font-bold text-rose-800">
+                          {rptIsBn ? toBengaliNumber(detailedStatistics.failed3Plus) : detailedStatistics.failed3Plus}
+                        </td>
+                      </tr>
+                      <tr className="bg-slate-50 font-bold">
+                        <td className="border border-slate-800 p-1.5 text-left pl-2.5">
+                          {rptIsBn ? 'মোট অকৃতকার্য' : 'Total Failed'}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 text-rose-700">
+                          {rptIsBn
+                            ? toBengaliNumber(detailedStatistics.genderBuckets.total.failed)
+                            : detailedStatistics.genderBuckets.total.failed}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
-                <div className="p-3 rounded-lg border border-slate-200 bg-rose-50/50">
-                  <div className="text-xs font-semibold text-rose-800">{isBn ? 'অনুত্তীর্ণ' : 'Failed'}</div>
-                  <div className="text-xl font-bold text-rose-700 mt-1">
-                    {isBn ? toBengaliNumber(cohortMetrics.failed) : cohortMetrics.failed}
-                  </div>
-                </div>
-                <div className="p-3 rounded-lg border border-slate-200 bg-indigo-50/50">
-                  <div className="text-xs font-semibold text-indigo-800">{isBn ? 'পাশের হার' : 'Pass Rate'}</div>
-                  <div className="text-xl font-bold text-indigo-700 mt-1">
-                    {isBn ? `${toBengaliNumber(cohortMetrics.passRate)}%` : `${cohortMetrics.passRate}%`}
-                  </div>
-                </div>
-                <div className="p-3 rounded-lg border border-slate-200 bg-amber-50/50">
-                  <div className="text-xs font-semibold text-amber-800">{isBn ? 'জিপিএ ৫.০০' : 'GPA 5.00'}</div>
-                  <div className="text-xl font-bold text-amber-700 mt-1">
-                    {isBn ? toBengaliNumber(cohortMetrics.gpa5) : cohortMetrics.gpa5}
-                  </div>
-                </div>
+              </div>
+
+              {/* 4. Subject-Wise Statistical Breakdown */}
+              <div>
+                <h4 className="text-xs font-bold text-slate-800 mb-1.5">
+                  {rptIsBn ? '৪. বিষয়ভিত্তিক বিস্তারিত পরিসংখ্যান' : '4. Subject-wise Detailed Statistics'}
+                </h4>
+                <table className="w-full text-xs text-center border-collapse border border-slate-800 tabular-nums">
+                  <thead>
+                    <tr className="bg-slate-100 font-bold text-slate-900">
+                      <th className="border border-slate-800 p-1.5 w-14">{rptIsBn ? 'কোড' : 'Code'}</th>
+                      <th className="border border-slate-800 p-1.5 text-left pl-2.5">{rptIsBn ? 'বিষয়' : 'Subject'}</th>
+                      <th className="border border-slate-800 p-1.5">{rptIsBn ? 'পূর্ণমান' : 'Full'}</th>
+                      <th className="border border-slate-800 p-1.5">{rptIsBn ? 'অংশগ্রহণ' : 'Appeared'}</th>
+                      <th className="border border-slate-800 p-1.5">{rptIsBn ? 'উত্তীর্ণ' : 'Passed'}</th>
+                      <th className="border border-slate-800 p-1.5">{rptIsBn ? 'অকৃতকার্য' : 'Failed'}</th>
+                      <th className="border border-slate-800 p-1.5">{rptIsBn ? 'পাশের হার' : 'Pass %'}</th>
+                      <th className="border border-slate-800 p-1.5">A+</th>
+                      <th className="border border-slate-800 p-1.5">{rptIsBn ? 'গড়' : 'Avg'}</th>
+                      <th className="border border-slate-800 p-1.5">{rptIsBn ? 'সর্বোচ্চ' : 'Highest'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detailedStatistics.subjectRows.map((sub) => (
+                      <tr key={sub.id} className="border-b border-slate-300">
+                        <td className="border border-slate-800 p-1.5 font-mono">{sub.code || '—'}</td>
+                        <td className="border border-slate-800 p-1.5 text-left pl-2.5 font-semibold">
+                          {rptIsBn ? sub.nameBn : sub.nameEn}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 font-mono">
+                          {rptIsBn ? toBengaliNumber(sub.fullMarks) : sub.fullMarks}
+                        </td>
+                        <td className="border border-slate-800 p-1.5">
+                          {rptIsBn ? toBengaliNumber(sub.appeared) : sub.appeared}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 text-emerald-700 font-semibold">
+                          {rptIsBn ? toBengaliNumber(sub.passed) : sub.passed}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 text-rose-700">
+                          {rptIsBn ? toBengaliNumber(sub.failed) : sub.failed}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 font-semibold">
+                          {rptIsBn ? `${toBengaliNumber(sub.passRate)}%` : `${sub.passRate}%`}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 font-bold text-amber-800">
+                          {rptIsBn ? toBengaliNumber(sub.aPlus) : sub.aPlus}
+                        </td>
+                        <td className="border border-slate-800 p-1.5">
+                          {rptIsBn ? toBengaliNumber(sub.average) : sub.average}
+                        </td>
+                        <td className="border border-slate-800 p-1.5 font-bold">
+                          {rptIsBn ? toBengaliNumber(sub.highest) : sub.highest}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
 
               <ExamCommitteeSignatureFooter
                 signatories={committeeSignatories}
                 showAutoSignature={false}
-                isBn={isBn}
+                isBn={rptIsBn}
                 compact
               />
             </div>
@@ -752,23 +1081,23 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
             <div className="max-w-4xl mx-auto space-y-4">
               <ExamLetterhead
                 institution={institution}
-                reportTitle={isBn ? 'ফলাফল বিবরণী বিতরণ রেজিস্টার' : 'Marksheet Distribution Register'}
+                reportTitle={rptIsBn ? 'ফলাফল বিবরণী বিতরণ রেজিস্টার' : 'Marksheet Distribution Register'}
                 examLine={examLine}
                 classLine={classLine}
-                isBn={isBn}
+                isBn={rptIsBn}
                 variant="left-logo"
               />
 
               <table className="w-full text-xs text-center border-collapse border border-slate-800">
                 <thead>
                   <tr className="bg-slate-100 font-bold text-slate-900">
-                    <th className="border border-slate-800 p-2 w-14">{isBn ? 'রোল' : 'Roll'}</th>
-                    <th className="border border-slate-800 p-2 text-left pl-3">{isBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}</th>
-                    <th className="border border-slate-800 p-2 text-left pl-3">{isBn ? 'পিতার নাম' : "Father's Name"}</th>
-                    <th className="border border-slate-800 p-2 w-16">{isBn ? 'জিপিএ' : 'GPA'}</th>
-                    <th className="border border-slate-800 p-2 w-24">{isBn ? 'তারিখ' : 'Date'}</th>
-                    <th className="border border-slate-800 p-2 w-32">{isBn ? 'গ্রহীতা ও সম্পর্ক' : 'Receiver'}</th>
-                    <th className="border border-slate-800 p-2 w-28">{isBn ? 'স্বাক্ষর' : 'Signature'}</th>
+                    <th className="border border-slate-800 p-2 w-14">{rptIsBn ? 'রোল' : 'Roll'}</th>
+                    <th className="border border-slate-800 p-2 text-left pl-3">{rptIsBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}</th>
+                    <th className="border border-slate-800 p-2 text-left pl-3">{rptIsBn ? 'পিতার নাম' : "Father's Name"}</th>
+                    <th className="border border-slate-800 p-2 w-16">{rptIsBn ? 'জিপিএ' : 'GPA'}</th>
+                    <th className="border border-slate-800 p-2 w-24">{rptIsBn ? 'তারিখ' : 'Date'}</th>
+                    <th className="border border-slate-800 p-2 w-32">{rptIsBn ? 'গ্রহীতা ও সম্পর্ক' : 'Receiver'}</th>
+                    <th className="border border-slate-800 p-2 w-28">{rptIsBn ? 'স্বাক্ষর' : 'Signature'}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -778,16 +1107,16 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
                     return (
                       <tr key={st.id} className="h-9 border-b border-slate-300">
                         <td className="border border-slate-800 p-1.5 font-mono font-bold">
-                          {isBn ? toBengaliNumber(st.roll || '—') : st.roll || '—'}
+                          {rptIsBn ? toBengaliNumber(st.roll || '—') : st.roll || '—'}
                         </td>
                         <td className="border border-slate-800 p-1.5 text-left pl-3 font-semibold">
-                          {isBn ? st.nameBn || st.name : st.name}
+                          {rptIsBn ? st.nameBn || st.name : st.name}
                         </td>
                         <td className="border border-slate-800 p-1.5 text-left pl-3 text-slate-700">
-                          {isBn ? st.fatherNameBn || st.fatherName || '—' : st.fatherName || '—'}
+                          {rptIsBn ? st.fatherNameBn || st.fatherName || '—' : st.fatherName || '—'}
                         </td>
                         <td className="border border-slate-800 p-1.5 font-mono font-bold">
-                          {hasMarks && sum ? (isBn ? toBengaliNumber(sum.gpa.toFixed(2)) : sum.gpa.toFixed(2)) : '—'}
+                          {hasMarks && sum ? (rptIsBn ? toBengaliNumber(sum.gpa.toFixed(2)) : sum.gpa.toFixed(2)) : '—'}
                         </td>
                         <td className="border border-slate-800 p-1.5" />
                         <td className="border border-slate-800 p-1.5" />
@@ -801,7 +1130,7 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
               <ExamCommitteeSignatureFooter
                 signatories={committeeSignatories}
                 showAutoSignature={false}
-                isBn={isBn}
+                isBn={rptIsBn}
                 compact
               />
             </div>
