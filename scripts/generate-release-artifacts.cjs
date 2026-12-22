@@ -39,17 +39,21 @@ function computeFileSha256(filePath) {
 const checksums = {};
 const distFiles = fs.readdirSync(distDir);
 const BINARY_EXTS = ['.exe', '.msi', '.appimage', '.deb', '.dmg', '.zip'];
-for (const file of distFiles) {
+const allBinaryFiles = distFiles.filter((file) => {
   const lower = file.toLowerCase();
-  if (!BINARY_EXTS.some((ext) => lower.endsWith(ext))) continue;
+  if (!BINARY_EXTS.some((ext) => lower.endsWith(ext))) return false;
+  return fs.statSync(path.join(distDir, file)).isFile();
+});
+const versionMatchedFiles = allBinaryFiles.filter((file) => file.includes(pkg.version));
+const targetBinaryFiles = versionMatchedFiles.length > 0 ? versionMatchedFiles : allBinaryFiles;
+
+for (const file of targetBinaryFiles.sort()) {
   const fullPath = path.join(distDir, file);
   const stat = fs.statSync(fullPath);
-  if (stat.isFile()) {
-    checksums[file] = {
-      size: stat.size,
-      sha256: computeFileSha256(fullPath)
-    };
-  }
+  checksums[file] = {
+    size: stat.size,
+    sha256: computeFileSha256(fullPath)
+  };
 }
 
 // 2. Generate CHECKSUMS.sha256 file
