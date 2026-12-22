@@ -80,4 +80,4 @@ npm run electron:build:win
 ---
 
 ## 📜 কপিরাইট ও লাইসেন্স
-&copy; 2026 **SoftDows**. Developed by **Ansar Ahammad**. All rights reserved.
+&copy; 2026 **SoftDows** (Developed by **Ansar Ahammad**). Licensed under the **Apache License, Version 2.0** — see [LICENSE](./LICENSE) and [NOTICE](./NOTICE). Third-party libraries and bundled fonts remain under their respective licenses ([THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)).

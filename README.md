@@ -22,7 +22,7 @@ Key engineering properties verified in this codebase:
 - **Print-Ready Institutional Outputs:** ISO/IEC 7810 ID-1 (CR-80: `54mm × 85.6mm`) student and staff ID cards, A4 mark sheets, tabulation sheets, admit cards, seat plans, testimonials, transfer certificates, paginated stipend/withdrawal registers, and committee inspection kits.
 - **Security by Default:** Fresh installations ship with zero default or hardcoded passwords, enforce interactive first-run administrator setup (`>= 10` characters), hash credentials with salted PBKDF2, require user-supplied passphrases (`>= 8` characters) for AES-256-GCM backups, and keep external cloud sync disabled by default.
 
-> **Licensing Status:** No root `LICENSE` file has been finalized yet; `package.json` retains `"private": true`. Final open-source license selection (`Apache-2.0` vs. `AGPL-3.0-or-later`) and third-party Bengali font notice cleanup (`Kalpurush.woff2`, `SolaimanLipi.woff2`) are pending explicit owner approval. See [docs/LICENSE_DECISION_REPORT.md](./docs/LICENSE_DECISION_REPORT.md) and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
+> **License:** First-party Biddalok source code is licensed under the **Apache License, Version 2.0** ([LICENSE](./LICENSE) · [NOTICE](./NOTICE)); `package.json` retains `"private": true` as npm registry publication is not intended. Third-party dependencies and bundled SIL OFL fonts (`Noto Serif Bengali` default, `Noto Sans Bengali`, `Inter`, `SolaimanLipi` v2.002 `OFL-1.1`, `Kalpurush` v0.258 `OFL-1.0`) retain their respective licenses ([THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) · [public/fonts/LICENSES/](./public/fonts/LICENSES/README.md)).
 
 ---
 
@@ -223,7 +223,6 @@ Outputs are written to `release/` (`Setup .exe`, `CHECKSUMS.sha256`, `release-ma
 
 ## Known Limitations
 
-- **Pending License Selection:** Root `LICENSE` file awaits owner decision between `Apache-2.0` and `AGPL-3.0-or-later`, alongside bundled font notice cleanup for `Kalpurush.woff2` and `SolaimanLipi.woff2`.
 - **Unsigned Windows Binaries:** Windows SmartScreen may warn on unsigned community installers; SHA-256 verification is documented in release notes.
 - **Desktop Packaging Scope:** Verified on Windows x64 (`win32`); Linux and macOS desktop installers are planned for `v1.3+`.
 - **Incomplete Sync & SMS:** Multi-device PostgreSQL pull sync and live SMS gateway adapters remain disabled/simulated until `v1.2`.

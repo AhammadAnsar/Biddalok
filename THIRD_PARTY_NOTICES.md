@@ -17,8 +17,10 @@ npm sbom --sbom-format=cyclonedx > sbom.cdx.json
 | `public/fonts/inter-{400,600,700}.woff2` | `OFL-1.1` | Inter font family — Copyright © The Inter Project Authors. Licensed under the SIL Open Font License, Version 1.1. |
 | `public/fonts/noto-sans-bengali-{400,700}.woff2`, `NotoSansBengali-Regular.ttf` | `OFL-1.1` | Noto Sans Bengali — Copyright © Google LLC / The Noto Project Authors. Licensed under the SIL Open Font License, Version 1.1. |
 | `public/fonts/noto-serif-bengali-{400,600,700}.woff2` & `@fontsource/noto-serif-bengali` | `OFL-1.1` | Noto Serif Bengali — Copyright © Google LLC / The Noto Project Authors, packaged by Fontsource. Licensed under the SIL Open Font License, Version 1.1. |
-| `public/fonts/Kalpurush.woff2` | **GPLv2+ with Font Exception *(Notice Pending Owner Decision)*** | Historically distributed by OmicronLab / Siyam Rupali lineage under GNU GPLv2+ with Font Exception. Pending owner approval to either bundle verified upstream license text under `public/fonts/LICENSES/` or replace with an `OFL-1.1` Bengali font. See [docs/LICENSE_DECISION_REPORT.md](./docs/LICENSE_DECISION_REPORT.md). |
-| `public/fonts/SolaimanLipi.woff2` | **GPLv2+ with Font Exception *(Notice Pending Owner Decision)*** | Historically distributed by Ekushey / OmicronLab under GNU GPLv2+ with Font Exception. Same owner-decision remediation status as `Kalpurush.woff2`. See [docs/LICENSE_DECISION_REPORT.md](./docs/LICENSE_DECISION_REPORT.md). |
+| `public/fonts/Kalpurush.woff2` | `OFL-1.0` | Kalpurush Version `0.258` — Developer: Md. Tanbin Islam Siyam (Avro Font Development Project, `http://www.omicronlab.com`); Latin glyphs from Gentium (SIL International). Verified from embedded WOFF2 `name` table (`SIL Open Font License, Version 1.0`). Full text: [public/fonts/LICENSES/OFL-1.0.txt](./public/fonts/LICENSES/OFL-1.0.txt). |
+| `public/fonts/SolaimanLipi.woff2` | `OFL-1.1` | SolaimanLipi Normal Version `2.002` — Copyright © 2022 Ekushey (`https://ekushey.org`), Designed by Solaiman Karim, Developed by Al Mamun Hossen. Verified from embedded WOFF2 `name` table (`SIL Open Font License, Version 1.1`). Full text: [public/fonts/LICENSES/OFL-1.1.txt](./public/fonts/LICENSES/OFL-1.1.txt). |
+
+Full verbatim font license texts and attributions are bundled in [public/fonts/LICENSES/](./public/fonts/LICENSES/README.md).
 
 ---
 

@@ -1,9 +1,9 @@
 # Biddalok (বিদ্যালোক) — Open Source License Compliance & Decision Report
 
 **Repository:** `https://github.com/AhammadAnsar/Biddalok`  
-**Version Audited:** `1.1.0`  
+**Version Audited:** `1.1.1`  
 **Copyright Holder / Founder:** Ansar Ahammad (SoftDows)  
-**Status:** **PENDING EXPLICIT OWNER APPROVAL** — No `LICENSE` file has been added and `package.json` has not been assigned a final `"license"` field. `"private": true` is retained in `package.json`.
+**Status:** **APPROVED & FINALIZED (`Apache-2.0`, 2026-12-22)** — Official root `LICENSE` (`Apache-2.0`) and `NOTICE` added, `package.json` updated with `"license": "Apache-2.0"` while retaining `"private": true`, `README-DESKTOP.md` reconciled, and binary WOFF2 `name`-table inspection verified `Kalpurush.woff2` (`OFL-1.0`) and `SolaimanLipi.woff2` (`OFL-1.1`) with verbatim license texts bundled under `public/fonts/LICENSES/`.
 
 ---
 
