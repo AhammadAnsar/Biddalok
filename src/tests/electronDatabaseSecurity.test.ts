@@ -242,7 +242,7 @@ describe('Electron SQLite & IPC Security Integration (electron/database.cjs)', (
     ].map((t) => checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(t));
     checkDb.close();
 
-    expect(latestVer.v).toBe(8);
+    expect(latestVer.v).toBe(9);
     expect(cols.some((c) => c.name === 'studentId')).toBe(true);
     expect(hspTable).toBeTruthy();
     expect(docsTable).toBeTruthy();
@@ -328,5 +328,78 @@ describe('Electron SQLite & IPC Security Integration (electron/database.cjs)', (
     } catch {
       // ignore Windows SQLite handle cleanup race
     }
+  });
+
+  it('persists examResults and examTerms durably in SQLite v9 (WAL + FULL sync) and includes them in db:backup', () => {
+    const setup = handlers.get('auth:setup')!;
+    const invoke = handlers.get('db:invoke')!;
+    const backup = handlers.get('db:backup')!;
+
+    const { token } = setup(validEvent, 'exam_admin', 'Exam-Durable-Pass-2026!');
+
+    // Save examTerms into system_settings
+    const saveTermsRes = invoke(
+      validEvent,
+      'insertOrReplace',
+      'system_settings',
+      {
+        key: 'examTerms',
+        value: JSON.stringify([{ id: 'term_hy_26', name: 'Half Yearly 2026', nameBn: 'অর্ধ-বার্ষিক ২০২৬', year: '2026' }])
+      },
+      token
+    );
+    expect(saveTermsRes.success).toBe(true);
+
+    // Save examResults via bulkInsertOrReplace
+    const saveMarksRes = invoke(
+      validEvent,
+      'bulkInsertOrReplace',
+      'examResults',
+      {
+        items: [
+          {
+            id: 'res_term_hy_26_st1_sub101',
+            examId: 'term_hy_26',
+            studentId: 'st1',
+            subjectId: 'sub101',
+            subjectCode: '101',
+            classId: 'cls_seven',
+            cqMarksObtained: 58,
+            mcqMarksObtained: 24,
+            total: 82,
+            grade: 'A+',
+            gpa: '5.00',
+            isPassed: true
+          }
+        ]
+      },
+      token
+    );
+    expect(saveMarksRes.success).toBe(true);
+    expect(saveMarksRes.count).toBe(1);
+
+    // Read back from SQLite
+    const readRes = invoke(validEvent, 'getAll', 'examResults', {}, token);
+    expect(readRes.success).toBe(true);
+    expect(readRes.data.length).toBe(1);
+    expect(readRes.data[0].cqMarksObtained).toBe(58);
+    expect(readRes.data[0].mcqMarksObtained).toBe(24);
+
+    // Backup payload must include examResults & examTerms
+    const backupRes = backup(validEvent, token);
+    expect(backupRes.success).toBe(true);
+    expect(backupRes.payload.examResults.length).toBe(1);
+    expect(backupRes.payload.settings.examTerms[0].id).toBe('term_hy_26');
+
+    // Bulk delete removes cleanly
+    const delRes = invoke(
+      validEvent,
+      'bulkDelete',
+      'examResults',
+      { ids: ['res_term_hy_26_st1_sub101'] },
+      token
+    );
+    expect(delRes.success).toBe(true);
+    expect(invoke(validEvent, 'getAll', 'examResults', {}, token).data.length).toBe(0);
   });
 });

@@ -14,6 +14,7 @@ import {
   hydrateAllDexieData, 
   syncStudentsToDexie, 
   syncStaffToDexie,
+  syncExamResultsToDexie,
   syncClassesToDexie, 
   syncGroupsToDexie, 
   syncSectionsToDexie, 
@@ -210,9 +211,34 @@ class Orchestrator {
           patch.staff = loadedStaff;
         }
 
-        // 3. Exam Results
-        if (dexieData.examResults && dexieData.examResults.length > 0) {
-          patch.examResults = dexieData.examResults;
+        // 3. Exam Results: In Desktop mode, crash-safe SQLite is primary source of truth
+        let loadedExamResults: any[] | null = null;
+        if (isDesktop) {
+          try {
+            const sqliteResults = await DatabaseProvider.getAll<any>('examResults');
+            if (Array.isArray(sqliteResults) && sqliteResults.length > 0) {
+              loadedExamResults = sqliteResults;
+              await syncExamResultsToDexie(sqliteResults);
+            }
+          } catch (e) {
+            console.warn('[Startup] Error reading examResults from SQLite (will retry post-login):', e);
+          }
+        }
+
+        if (!loadedExamResults) {
+          if (dexieData.examResults && dexieData.examResults.length > 0) {
+            loadedExamResults = dexieData.examResults;
+            if (isDesktop) {
+              await DatabaseProvider.bulkInsertOrReplace('examResults', dexieData.examResults).catch(() => {});
+            }
+          } else if (currentStore.examResults && currentStore.examResults.length > 0) {
+            loadedExamResults = currentStore.examResults;
+            await syncExamResultsToDexie(currentStore.examResults);
+          }
+        }
+
+        if (loadedExamResults && loadedExamResults.length > 0) {
+          patch.examResults = loadedExamResults;
         }
 
         // 4. Academic Classes
@@ -410,6 +436,12 @@ class Orchestrator {
           const fromDbExamTerms = await DatabaseProvider.getSettings('examTerms');
           if (Array.isArray(fromDbExamTerms) && fromDbExamTerms.length > 0) {
             patch.examTerms = fromDbExamTerms;
+          } else if (Array.isArray(currentStore.examTerms) && currentStore.examTerms.length > 0) {
+            await DatabaseProvider.saveSettings('examTerms', currentStore.examTerms).catch(() => {});
+          }
+          const fromDbRankingPolicy = await DatabaseProvider.getSettings('examRankingPolicy');
+          if (fromDbRankingPolicy && typeof fromDbRankingPolicy === 'object') {
+            patch.examRankingPolicy = fromDbRankingPolicy;
           }
           const fromDbRooms = await DatabaseProvider.getSettings('rooms');
           if (Array.isArray(fromDbRooms) && fromDbRooms.length > 0) {
@@ -523,6 +555,102 @@ class Orchestrator {
       this.setStage('error');
       useAuthStore.setState({ isOnboarded: checkIsOnboarded() });
       useAuthStore.getState().setHasHydrated(true);
+    }
+  }
+
+  /**
+   * Runs immediately after user authentication in Desktop (Electron) mode.
+   * Because pre-login IPC calls to `students`, `staff`, and `examResults` are denied
+   * by default-deny session security, this post-login pass guarantees that crash-safe
+   * SQLite data is always hydrated into Zustand & Dexie — even if IndexedDB was wiped
+   * by a sudden power loss.
+   */
+  public async hydrateAuthenticatedDesktopData(): Promise<void> {
+    if (!isDesktopApp()) return;
+    try {
+      const currentStore = useAppStore.getState();
+      const patch: Record<string, any> = {};
+
+      // 1. Students from SQLite
+      try {
+        const sqliteStudents = await DatabaseProvider.getAll<any>('students');
+        if (Array.isArray(sqliteStudents) && sqliteStudents.length > 0) {
+          patch.students = sqliteStudents;
+          await syncStudentsToDexie(sqliteStudents).catch(() => {});
+        }
+      } catch (e) {
+        console.warn('[PostLoginHydrate] students read skipped:', e);
+      }
+
+      // 2. Staff from SQLite
+      try {
+        const sqliteStaff = await DatabaseProvider.getAll<any>('staff');
+        if (Array.isArray(sqliteStaff) && sqliteStaff.length > 0) {
+          patch.staff = sqliteStaff;
+          await syncStaffToDexie(sqliteStaff).catch(() => {});
+        }
+      } catch (e) {
+        console.warn('[PostLoginHydrate] staff read skipped:', e);
+      }
+
+      // 3. Exam Results from SQLite (non-destructive merge with any local Dexie rows not yet mirrored)
+      try {
+        const sqliteResults = await DatabaseProvider.getAll<any>('examResults');
+        const dexieData = await hydrateAllDexieData();
+        const mergedMap = new Map<string, any>();
+
+        for (const r of dexieData.examResults || []) {
+          if (r?.id) mergedMap.set(r.id, r);
+        }
+        for (const r of currentStore.examResults || []) {
+          if (r?.id) mergedMap.set(r.id, r);
+        }
+        // SQLite is authoritative for any overlapping ID
+        for (const r of Array.isArray(sqliteResults) ? sqliteResults : []) {
+          if (r?.id) mergedMap.set(r.id, r);
+        }
+
+        const merged = Array.from(mergedMap.values());
+        if (merged.length > 0) {
+          patch.examResults = merged;
+          // Backfill any unmirrored rows to SQLite & Dexie so both stores stay 100% in sync
+          if (!Array.isArray(sqliteResults) || merged.length > sqliteResults.length) {
+            await DatabaseProvider.bulkInsertOrReplace('examResults', merged).catch(() => {});
+          }
+          await syncExamResultsToDexie(merged).catch(() => {});
+        }
+      } catch (e) {
+        console.warn('[PostLoginHydrate] examResults read skipped:', e);
+      }
+
+      // 4. Durable Exam Settings from SQLite system_settings
+      const settingsKeys = [
+        'examTerms',
+        'gradingRules',
+        'examRankingPolicy',
+        'admitCardSettings',
+        'marksheetSettings'
+      ] as const;
+      for (const key of settingsKeys) {
+        try {
+          const val = await DatabaseProvider.getSettings(key);
+          if (val !== null && val !== undefined) {
+            if (Array.isArray(val)) {
+              if (val.length > 0) patch[key] = val;
+            } else if (typeof val === 'object') {
+              patch[key] = val;
+            }
+          }
+        } catch {
+          // ignore individual missing key
+        }
+      }
+
+      if (Object.keys(patch).length > 0) {
+        useAppStore.setState(patch);
+      }
+    } catch (err) {
+      console.warn('[PostLoginHydrate] Failed:', err);
     }
   }
 

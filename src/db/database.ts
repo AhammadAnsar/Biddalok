@@ -848,20 +848,31 @@ export async function deleteStudentFromDexie(id: string): Promise<void> {
 }
 
 /**
- * Fast bulk sync of exam results
+ * Fast bulk sync of exam results (Dual-Write: Dexie IndexedDB + Crash-Safe Electron SQLite)
  */
 export async function syncExamResultsToDexie(results: ExamResult[]): Promise<void> {
   if (!results || results.length === 0) return;
+  const normalized = results.map(normalizeExamResultForDexie);
   try {
-    const normalized = results.map(normalizeExamResultForDexie);
     await db.examResults.bulkPut(normalized);
   } catch (err) {
     console.warn('[DexieSync] Failed to bulk put exam results:', err);
   }
+
+  // Crash-safe durable mirror to Electron SQLite (journal_mode=WAL, synchronous=FULL)
+  try {
+    const { isDesktopApp } = await import('../store/sqliteBridge');
+    if (isDesktopApp()) {
+      const { DatabaseProvider } = await import('./DatabaseProvider');
+      await DatabaseProvider.bulkInsertOrReplace('examResults', normalized);
+    }
+  } catch (err) {
+    console.warn('[SQLiteSync] Failed to mirror exam results to SQLite:', err);
+  }
 }
 
 /**
- * Fast bulk delete of exam results
+ * Fast bulk delete of exam results (Dual-Write: Dexie IndexedDB + Electron SQLite)
  */
 export async function deleteExamResultsFromDexie(ids: string[]): Promise<void> {
   if (!ids || ids.length === 0) return;
@@ -869,6 +880,16 @@ export async function deleteExamResultsFromDexie(ids: string[]): Promise<void> {
     await db.examResults.bulkDelete(ids);
   } catch (err) {
     console.warn('[DexieSync] Failed to bulk delete exam results:', err);
+  }
+
+  try {
+    const { isDesktopApp } = await import('../store/sqliteBridge');
+    if (isDesktopApp()) {
+      const { DatabaseProvider } = await import('./DatabaseProvider');
+      await DatabaseProvider.bulkDelete('examResults', ids);
+    }
+  } catch (err) {
+    console.warn('[SQLiteSync] Failed to mirror exam result deletion to SQLite:', err);
   }
 }
 

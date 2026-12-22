@@ -4677,6 +4677,7 @@ export const useAppStore = create<AppState>()(
    ...patch,
    requireAllCompulsoryPassFirst: true
  };
+ safePersist('general', 'saveSettings', DatabaseProvider.saveSettings('examRankingPolicy', next));
  const auth = useAuthStore.getState();
  recordAuditEvent({
    eventType: 'PRIVILEGED_ACTION_SETTINGS',

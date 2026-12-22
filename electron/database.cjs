@@ -109,6 +109,7 @@ const MAX_BACKUP_MEDIA_FILE_BYTES = 15 * 1024 * 1024; // 15MB per file safety ce
 const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'students', tableName: 'students' },
   { payloadKey: 'staff', tableName: 'staff' },
+  { payloadKey: 'examResults', tableName: 'examResults' },
   { payloadKey: 'documents', tableName: 'documents' },
   { payloadKey: 'enrollments', tableName: 'enrollments' },
   { payloadKey: 'guardians', tableName: 'guardians' },
@@ -989,6 +990,38 @@ function runMigrations(dbInstance) {
       );
 
       INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (8, datetime('now'));
+      COMMIT;
+    `);
+  }
+
+  if (currentVersion < 9) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+
+      CREATE TABLE IF NOT EXISTS examResults (
+        id TEXT PRIMARY KEY,
+        examId TEXT,
+        studentId TEXT,
+        subjectId TEXT,
+        subjectCode TEXT,
+        classId TEXT,
+        className TEXT,
+        sessionId TEXT,
+        groupId TEXT,
+        total REAL,
+        grade TEXT,
+        gpa TEXT,
+        isPassed INTEGER,
+        isAbsent INTEGER,
+        isWithheld INTEGER,
+        updatedAt TEXT,
+        rawJson TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_examResults_exam_student ON examResults(examId, studentId);
+      CREATE INDEX IF NOT EXISTS idx_examResults_exam_subject ON examResults(examId, subjectId);
+
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (9, datetime('now'));
       COMMIT;
     `);
   }
@@ -2150,7 +2183,7 @@ function initDatabase(mainWindow) {
       }
 
       if (action === 'getAll') {
-        const validDomains = ['students', 'staff', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
+        const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
         
         const stmt = db.prepare(`SELECT * FROM ${domain}`);
@@ -2200,14 +2233,18 @@ function initDatabase(mainWindow) {
           throw new Error('Forbidden: Only admins can modify staff');
         }
         
-        const validDomains = ['students', 'staff', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
+        const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
 
         if (domain === 'system_settings') {
           const valStr = typeof payload.value === 'string' ? payload.value : JSON.stringify(payload.value);
           db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(payload.key, valStr);
+          try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
         } else {
           upsertSqliteTableRecords(db, domain, [payload], 'merge_overwrite', new Map());
+          if (domain === 'examResults') {
+            try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+          }
         }
         
         // Outbox logging
@@ -2236,18 +2273,21 @@ function initDatabase(mainWindow) {
       }
 
       if (action === 'bulkInsertOrReplace') {
-        const validDomains = ['students', 'staff', 'system_settings'];
+        const validDomains = ['students', 'staff', 'examResults', 'system_settings'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
 
         const items = Array.isArray(payload) ? payload : (payload.items || []);
         if (items.length === 0) return { success: true, count: 0 };
 
-        if (domain === 'students' || domain === 'staff') {
+        if (domain === 'students' || domain === 'staff' || domain === 'examResults') {
           const tableInfoCache = new Map();
           const insertMany = db.transaction((list) => {
             upsertSqliteTableRecords(db, domain, list, 'merge_overwrite', tableInfoCache);
           });
           insertMany(items);
+          if (domain === 'examResults') {
+            try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+          }
         } else if (domain === 'system_settings') {
           const stmt = db.prepare(
             'INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
@@ -2260,6 +2300,7 @@ function initDatabase(mainWindow) {
             }
           });
           insertMany(items);
+          try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
         }
 
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
@@ -2268,12 +2309,15 @@ function initDatabase(mainWindow) {
       }
 
       if (action === 'delete') {
-        const validDomains = ['students', 'staff', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
+        const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
 
         const targetId = typeof payload === 'string' ? payload : (payload.id || '');
         if (targetId) {
           db.prepare(`DELETE FROM ${domain} WHERE id = ?`).run(targetId);
+          if (domain === 'examResults') {
+            try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+          }
         }
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
           .run('SUCCESS', action, domain, userId, 'PENDING');
@@ -2281,13 +2325,16 @@ function initDatabase(mainWindow) {
       }
 
       if (action === 'bulkDelete') {
-        const validDomains = ['students', 'staff', 'system_settings'];
+        const validDomains = ['students', 'staff', 'examResults', 'system_settings'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
 
         const ids = Array.isArray(payload) ? payload : (payload.ids || []);
         if (ids.length > 0) {
           const placeholders = ids.map(() => '?').join(',');
           db.prepare(`DELETE FROM ${domain} WHERE id IN (${placeholders})`).run(...ids);
+          if (domain === 'examResults') {
+            try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+          }
         }
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
           .run('SUCCESS', action, domain, userId, 'PENDING');

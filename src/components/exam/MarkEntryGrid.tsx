@@ -144,6 +144,7 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
 
   const inputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveStateRef = useRef<Record<string, SubjectScoreBreakdown> | null>(null);
   const studentIdsSignature = useMemo(() => students.map(s => s.id).join(','), [students]);
 
   const getMaxMark = useCallback(
@@ -452,14 +453,35 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
       };
 
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      pendingSaveStateRef.current = next;
       setSaveStatus('saving');
       debounceTimerRef.current = setTimeout(() => {
+        pendingSaveStateRef.current = null;
         triggerAutoSave(next);
-      }, 450);
+      }, 300);
 
       return next;
     });
   };
+
+  useEffect(() => {
+    const flushPending = () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (pendingSaveStateRef.current) {
+        const snapshot = pendingSaveStateRef.current;
+        pendingSaveStateRef.current = null;
+        triggerAutoSave(snapshot);
+      }
+    };
+    window.addEventListener('beforeunload', flushPending);
+    return () => {
+      window.removeEventListener('beforeunload', flushPending);
+      flushPending();
+    };
+  }, [triggerAutoSave]);
 
   const handleKeyDown = (
     e: React.KeyboardEvent<HTMLInputElement>,

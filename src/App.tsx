@@ -153,9 +153,17 @@ export default function App() {
 
   React.useEffect(() => {
     // Run migration sequence if needed once on boot
-    const rawState = useAppStore.getState();
     import('./db/startupOrchestrator').then(m => m.startupOrchestrator.runStartupSequence());
   }, []);
+
+  React.useEffect(() => {
+    if (!isAuthenticated) return;
+    // Post-login durable SQLite hydration: restores students, staff, examResults, and exam settings
+    // from crash-safe SQLite (WAL + FULL sync) even if Chromium IndexedDB was damaged by a power cut.
+    import('./db/startupOrchestrator').then(m =>
+      m.startupOrchestrator.hydrateAuthenticatedDesktopData()
+    );
+  }, [isAuthenticated]);
 
   React.useEffect(() => {
     const appName = whiteLabel?.enabled && whiteLabel.appName ? whiteLabel.appName : (institution?.name || 'Biddalok ERP');
