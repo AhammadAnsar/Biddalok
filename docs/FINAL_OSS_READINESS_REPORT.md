@@ -131,3 +131,39 @@ No unauthorized actions were taken. The repository owner must explicitly review 
 3. **Personal Contact & Support Links Review:** Decide whether to keep or replace personal phone numbers (`01813011052`, advisor phone `01822801957`), personal Gmail (`ahammadansar75@gmail.com`), and live WhatsApp group invite link in `src/pages/SystemAdmin.tsx`, `src/pages/Support.tsx`, `src/components/SupportModal.tsx`, `src/components/FloatingSupportWidget.tsx`, and `src/version.ts` with dedicated community support channels (e.g., GitHub Discussions).
 4. **Dependabot Security Merges:** Merge `#11` (`multer`) and `#15` (`react-router-dom`) immediately, evaluate `#10`/`#12`/`#14`/`#6`/`#13`, and handle `#9` (`vite 6→8`) and `#8` (`electron 43→45`) in dedicated tested branches.
 5. **Pushing Remediation Commit & Tagging `v1.1.0`:** Push the new remediation commit prepared in `Biddalok - GitHub Ready` to `origin/main` (no history rewrite of `d4864bd` was performed), confirm all 3 GitHub Actions workflows (`CI`, `CodeQL`, `Secret Detection`) turn green, and only tag `v1.1.0` after items 1–2 are approved.
+
+---
+
+## 8. v1.1.1 Verification Update & Claude for Open Source Readiness
+
+**Updated:** `2026-12-22` | **Version:** `1.1.1` | **Program References:** `https://claude.com/contact-sales/claude-for-oss` · `https://www.anthropic.com/claude-for-oss-terms`
+
+### 8.1 v1.1.1 Release & Security Fixes Verified
+- **P0 Production Startup Crash (`Minified React error #130`):** Fixed undefined component crash in `src/components/ui/biddalok-onboarding-shell.tsx` where `STEP_ICONS` mapped only steps `1–3` while `OnboardingWizard.tsx` passed 4 steps. Added step `4` icon mapping (`1: GraduationCap`, `2: Building2`, `3: MapPin`, `4: KeyRound`), fallback safety (`?? Building2`), and responsive 4-step mobile grid.
+- **CI Production Browser Smoke Test:** Added zero-dependency headless Chromium CDP test (`scripts/smoke-test-production.cjs`, `npm run smoke:prod`) wired into `.github/workflows/ci.yml` and `.github/workflows/build-release.yml` verifying clean-profile production startup, institution profile switching, full 4-step onboarding, login/dashboard transition, refresh/upgrade persistence, and offline operation.
+- **P0 Gitleaks Remediation:** Verified `EXAM_RESULT_TOMBSTONE_LS_KEY = 'biddalok_exam_result_tombstones_v1'` (`src/db/database.ts:851`, commit `38df5df39c067c4af106edb5fc9c49bb39aea2d4`) is a non-secret LocalStorage identifier. Added commit-scoped fingerprint exception in `.gitleaksignore`, hardened `.gitleaks.toml` with explicit `condition = "AND"` on both allowlists (preventing whole-file or cross-file exclusion), and preserved key compatibility.
+- **CI & Dependency Posture:** Upgraded deprecated `github/codeql-action` `v3 → v4` in `.github/workflows/codeql.yml`; verified `npm audit --omit=dev` (`0` vulnerabilities), `npm audit --audit-level=moderate` (`0` vulnerabilities), `npm run typecheck` (`0` errors), `npm run lint` (`0` errors, `0` warnings), `npm test` (`51` files, `356` tests passed), `npm run build`, and `npm run smoke:prod`.
+- **Third-Party Notices & Doc Alignment:** Added [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) and aligned `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `PRIVACY.md` with actual v1.1.1 code (`SQLite v9`, `Dexie v19`, 4-step onboarding, `Node >=22 <25`, mandatory backup passphrases).
+
+### 8.2 Claude for Open Source Eligibility Assessment (Truthful)
+
+| Requirement (Anthropic Official Terms) | Current Status | Evidence / Gap |
+| :--- | :---: | :--- |
+| **OSI-approved open-source license (Sec. 2.3)** | **BLOCKER (Owner Action)** | No root `LICENSE` file yet (`package.json` has `"private": true`, no `"license"`). Owner must approve `Apache-2.0` (matches 14 existing SPDX headers) or `AGPL-3.0-or-later`. |
+| **GitHub account >= 2 years old & natural person >= 18 in supported region (Sec. 2.3)** | **OWNER VERIFY** | Verified automatically via GitHub OAuth on submission (`@AhammadAnsar`). |
+| **Public OSS activity in last 90 days (Sec. 2.3)** | **MET** | Active public commits/releases on `AhammadAnsar/Biddalok` in `2026-12`. |
+| **Maintainer Track quantitative thresholds (Sec. 2.1)** | **NOT MET** | End-user desktop/PWA ERP (`"private": true`); does not meet `>= 500` dependent repos, `>= 100` dependent packages, `>= 200,000` monthly registry downloads, `>= 100` external merged PRs, `>= 20` external contributors, or OpenSSF criticality `>= 0.4`. |
+| **Ecosystem Impact Track (Sec. 2.2, Discretionary)** | **ELIGIBLE TO APPLY AFTER LICENSE** | Discretionary review; note that Biddalok is an end-user educational ERP rather than a transitive infrastructure library, and institutional adoption/external contributors are not yet independently documented. |
+
+### 8.3 Draft Application Justification (192 words — within 500-word official limit)
+
+> I am the creator and lead maintainer of Biddalok (বিদ্যালোক, https://github.com/AhammadAnsar/Biddalok), an offline-first open-source school and educational institution management ERP built with React, TypeScript, Electron, SQLite, and IndexedDB for primary schools, secondary schools, madrasahs, and colleges in Bangladesh.
+>
+> Many rural and budget-constrained schools in Bangladesh rely on manual paper registers or unaffordable cloud ERPs that fail during frequent internet outages. Biddalok provides local-first institutional infrastructure with zero mandatory cloud dependency, keeping sensitive student and guardian records under direct school custody. The codebase implements bilingual Bengali/English workflows aligned with national standards: Bangladesh secondary GPA/component-pass exam processing, NCTB curriculum mappings, PMEAT Harmonized Stipend Program (HSP) 30-question validation and registers, DSHE 36-activity co-curricular management, managing committee governance, double-entry finance, CR-80 ID cards, QR-verifiable transfer certificates and testimonials, AES-256-GCM encrypted backups, and privacy-gated static institutional websites.
+>
+> Biddalok is actively maintained with automated TypeScript, ESLint, 356 unit/integration tests, headless Chromium production smoke testing, CodeQL, Gitleaks, and CycloneDX SBOM pipelines. I am applying under the discretionary Ecosystem Impact Track as an early-stage public-interest open-source project without claiming unverified adoption metrics; an OSI-approved license must be finalized before submitting this application.
+
+### 8.4 Concise Subscription Usage Statement
+
+> I will use Claude Ultra solely as an individual maintainer to accelerate security hardening, automated browser/SQLite regression testing, cross-platform Linux/macOS packaging, Bengali/English localization audits, and contributor documentation for Biddalok while keeping all development strictly on synthetic data with zero real student or institutional PII.
+

@@ -96,6 +96,8 @@ if (fetchRes.status !== 0) {
 // 2. Sync clean allowlisted top-level entries from srcRoot into dstRoot
 const existingTop = new Set(fs.readdirSync(dstRoot).filter((n) => n !== '.git'));
 existingTop.add('vercel.json');
+existingTop.add('.gitleaksignore');
+existingTop.add('THIRD_PARTY_NOTICES.md');
 let copied = 0;
 
 function syncDir(relDir) {

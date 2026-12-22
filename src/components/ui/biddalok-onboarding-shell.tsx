@@ -43,11 +43,12 @@ export interface BiddalokOnboardingShellProps {
   children: React.ReactNode;
 }
 
-const STEP_ICONS = {
-  1: Building2,
-  2: MapPin,
-  3: KeyRound,
-} as const;
+const STEP_ICONS: Record<number, React.ComponentType<{ className?: string }>> = {
+  1: GraduationCap,
+  2: Building2,
+  3: MapPin,
+  4: KeyRound,
+};
 
 export const BiddalokOnboardingShell: React.FC<BiddalokOnboardingShellProps> = ({
   step,
@@ -160,7 +161,7 @@ export const BiddalokOnboardingShell: React.FC<BiddalokOnboardingShellProps> = (
                 {steps.map((item) => {
                   const isCompleted = step > item.step;
                   const isActive = step === item.step;
-                  const StepIcon = STEP_ICONS[item.step];
+                  const StepIcon = STEP_ICONS[item.step] ?? Building2;
                   const stepDigit = isBn
                     ? toBengaliNumber(item.step)
                     : String(item.step);
@@ -318,7 +319,12 @@ export const BiddalokOnboardingShell: React.FC<BiddalokOnboardingShellProps> = (
               </div>
 
               {/* Compact Mobile Stepper (< lg) */}
-              <div className="grid grid-cols-3 gap-2 mb-5 lg:hidden">
+              <div
+                className={cn(
+                  'grid gap-2 mb-5 lg:hidden',
+                  steps.length >= 4 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+                )}
+              >
                 {steps.map((item) => {
                   const isCompleted = step > item.step;
                   const isActive = step === item.step;

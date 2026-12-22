@@ -44,6 +44,9 @@ jobs:
       - name: Build Web & Server Production Assets
         run: npm run build
 
+      - name: Run Production-Build Browser Smoke Test
+        run: npm run smoke:prod
+
       - name: Package Electron Executable & NSIS Installer
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}

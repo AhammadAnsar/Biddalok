@@ -1,0 +1,3 @@
+# Verified false positive: LocalStorage identifier for exam result deletion tombstones (non-secret)
+# File: src/db/database.ts:851 (const EXAM_RESULT_TOMBSTONE_LS_KEY = 'biddalok_exam_result_tombstones_v1')
+38df5df39c067c4af106edb5fc9c49bb39aea2d4:src/db/database.ts:generic-api-key:851

@@ -64,6 +64,9 @@ jobs:
           test -f dist/index.html
           test -f dist/server.cjs
 
+      - name: Run production-build browser smoke test
+        run: npm run smoke:prod
+
       - name: Generate CycloneDX SBOM
         run: npm sbom --sbom-format=cyclonedx > sbom.cdx.json
 

@@ -23,7 +23,7 @@ When deployed by a school, Biddalok stores sensitive institutional records local
 ## 3. Data Protection Practices for Institutions & Operators
 
 Institutions deploying Biddalok should enforce the following operational safeguards:
-1. **Always Password-Protect Backups:** When exporting backups, always supply a strong institution-specific passphrase (at least 12+ characters). Leaving the backup password blank falls back to a known default key and does **not** provide confidentiality against unauthorized access.
+1. **Use Strong Backup Passphrases:** Biddalok enforces user-supplied passphrases (`>= 8` characters; static/blank default keys are rejected for all new backups). Institutions should use strong passphrases of at least 12 characters and store recovery credentials securely offline.
 2. **Restrict Physical & OS Access:** Use password-protected Windows/OS accounts and full-disk encryption (e.g., BitLocker or LUKS) on school office computers.
 3. **Keep Loopback-Only Unless LAN Is Secured:** By default, the local Express server binds to `127.0.0.1`. Only enable `BIDDALOK_ENABLE_LAN=true` on a private, firewalled school network, and never expose an unhardened local server directly to the public internet.
 4. **Secure Backup Storage:** Store encrypted backup files on access-controlled offline media (e.g., locked USB/external drive) or encrypted institutional storage, and test restores periodically.

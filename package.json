@@ -17,6 +17,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "smoke:prod": "node scripts/smoke-test-production.cjs",
     "electron:dev": "concurrently \"vite --port=3000\" \"wait-on http-get://localhost:3000 && electron .\"",
     "build-all": "node scripts/build-all.cjs",
     "build:electron": "npm run build && electron-builder --win",

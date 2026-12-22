@@ -20,7 +20,7 @@ Please read our [Code of Conduct](./CODE_OF_CONDUCT.md) and [Privacy Policy](./P
 ## Development Setup
 
 ### Prerequisites
-- Node.js `>= 20.0.0`
+- Node.js `>= 22.0.0 < 25` (matches `package.json` `engines.node`)
 - npm (use `package-lock.json` — do not commit Yarn/Bun/pnpm lockfile changes)
 - Git
 
@@ -74,6 +74,7 @@ npm run electron:dev
    npm run lint
    npm test
    npm run build
+   npm run smoke:prod
    ```
 6. **Open a Pull Request:** Fill out `.github/PULL_REQUEST_TEMPLATE.md` completely, referencing the related issue number and summarizing how you verified the change.
 
