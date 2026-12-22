@@ -21,7 +21,7 @@ import {
   SpecializedHscGroupId,
 } from '../data/curriculumCatalogMaster';
 import { defaultCurriculumMappings, deduplicateCurriculumMappings } from '../data/defaultCurriculumData';
-import { linkSubjectIds } from '../utils/academicRelations';
+import { findClass, linkSubjectIds } from '../utils/academicRelations';
 import { resolveEffectiveLevels } from './masterActivationService';
 
 function projectMappingsToSubjects(
@@ -481,21 +481,46 @@ export function buildAutomaticCurriculumActivation(params: {
     generated.push(...generateAlimMappings());
   }
 
-  // 4. Non-destructive merge: existing mappings ALWAYS win (preserves assessment policy & marks distribution!)
+  // 4. Bind canonical classId + className from academicClasses & non-destructively merge
+  //    (existing mappings ALWAYS win so customized assessment policy & marks distribution are preserved!)
+  const bindCanonicalClass = (m: CurriculumSubjectMapping): CurriculumSubjectMapping => {
+    if (!academicClasses || academicClasses.length === 0) return m;
+    const matched =
+      (m.classId ? findClass(m.classId, academicClasses) : undefined) ||
+      (m.className ? findClass(m.className, academicClasses) : undefined);
+    if (!matched) return m;
+    if (m.classId === matched.id && m.className === matched.name) return m;
+    return {
+      ...m,
+      classId: matched.id,
+      className: matched.name,
+    };
+  };
+
+  const normGroup = (g?: string) => {
+    const t = (g || '').trim().toLowerCase();
+    return !t || t === 'common' || t === 'general' ? 'common' : t;
+  };
+
   const keyOf = (m: CurriculumSubjectMapping) =>
-    `${m.curriculumId}::${(m.className || '').trim().toLowerCase()}::${(m.groupName || 'common').trim().toLowerCase()}::${(m.subjectCode || m.code || '').trim().toLowerCase()}`;
+    `${m.curriculumId}::${(m.classId || m.className || '').trim().toLowerCase()}::${normGroup(m.groupName)}::${(m.subjectCode || m.code || '').trim().toLowerCase()}`;
 
   const existingKeys = new Set<string>();
   const mergedMappings: CurriculumSubjectMapping[] = [];
-  for (const m of existingMappings || []) {
-    existingKeys.add(keyOf(m));
-    mergedMappings.push(m);
-  }
-  for (const gen of generated) {
-    const k = keyOf(gen);
+  for (const raw of existingMappings || []) {
+    const bound = bindCanonicalClass(raw);
+    const k = keyOf(bound);
     if (!existingKeys.has(k)) {
       existingKeys.add(k);
-      mergedMappings.push(gen);
+      mergedMappings.push(bound);
+    }
+  }
+  for (const rawGen of generated) {
+    const bound = bindCanonicalClass(rawGen);
+    const k = keyOf(bound);
+    if (!existingKeys.has(k)) {
+      existingKeys.add(k);
+      mergedMappings.push(bound);
     }
   }
 

@@ -219,7 +219,7 @@ import {
  ALL_CURRICULUM_DEFINITIONS,
  COMPLETE_MASTER_SUBJECT_DIRECTORY
 } from '../data/curriculumCatalogMaster';
-import { buildAutomaticCurriculumActivation } from '../services/curriculumActivationService';
+import { buildAutomaticCurriculumActivation, resolveActiveCurriculumIdsForProfile } from '../services/curriculumActivationService';
 
 import { 
  linkStudentIds, 
@@ -1484,7 +1484,7 @@ export const useAppStore = create<AppState>()(
     if (options.seedClassesIfEmpty) {
       const hasExistingStudents = (state.students || []).length > 0;
       if (!hasExistingStudents) {
-        const profileClasses = buildClassesForInstitutionProfile(profile);
+        const profileClasses = buildClassesForInstitutionProfile(profile, activeWings);
         patch.academicClasses = profileClasses;
         syncClassesToDexie(profileClasses).catch(() => {});
         DatabaseProvider.saveSettings('academicClasses', profileClasses).catch(() => {});
@@ -4663,9 +4663,18 @@ export const useAppStore = create<AppState>()(
  }),
  syncCurriculumToExamSubjects: (curriculumId) =>
  set((state) => {
- const activeCurr = curriculumId || (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
+ let activeIds: string[];
+ if (curriculumId) {
+   activeIds = [curriculumId];
+ } else if (state.institution?.institutionType && state.institution?.institutionSubtype) {
+   const prof = getInstitutionProfile(state.institution.institutionType, state.institution.institutionSubtype);
+   activeIds = resolveActiveCurriculumIdsForProfile(prof, state.institution.academicWings);
+ } else {
+   const defaultId = (state.curriculums || ALL_CURRICULUM_DEFINITIONS).find(c => c.isDefault)?.id || defaultCurriculumId;
+   activeIds = [defaultId];
+ }
  const { deduplicated } = deduplicateCurriculumMappings(
-   (state.curriculumMappings || []).filter(m => m.curriculumId === activeCurr)
+   (state.curriculumMappings || []).filter(m => activeIds.includes(m.curriculumId))
  );
 
  const linked = mapCurriculumMappingsToSubjects(deduplicated, state.academicClasses, state.academicGroups);

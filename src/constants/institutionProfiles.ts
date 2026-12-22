@@ -760,15 +760,34 @@ export function validateInstitutionIdentifiers(
  * Builds canonical AcademicClass records for a given Institution Profile.
  */
 export function buildClassesForInstitutionProfile(
-  profile: InstitutionProfileDefinition
+  profile: InstitutionProfileDefinition,
+  wings?: AcademicWingId[]
 ): AcademicClass[] {
-  return profile.defaultClasses.map((c) => ({
-    id: c.id,
-    name: c.name,
-    nameBn: c.nameBn,
-    order: c.order,
-    isDefault: true
-  }));
+  const map = new Map<string, InstitutionProfileDefinition['defaultClasses'][number]>();
+  for (const c of profile.defaultClasses) {
+    map.set(c.id, c);
+  }
+  const effectiveWings = wings && wings.length > 0 ? wings : (profile.defaultWings || []);
+  const addList = (list: InstitutionProfileDefinition['defaultClasses']) => {
+    for (const c of list) {
+      if (!map.has(c.id)) map.set(c.id, c);
+    }
+  };
+  if (effectiveWings.includes('primary_wing')) addList(PRIMARY_CLASSES.filter(c => c.level === 'primary'));
+  if (effectiveWings.includes('secondary_wing')) addList(SECONDARY_CLASSES);
+  if (effectiveWings.includes('higher_secondary_wing')) addList(COLLEGE_CLASSES);
+  if (effectiveWings.includes('ebtedayee_wing')) addList(EBTEDAYEE_CLASSES);
+  if (effectiveWings.includes('dakhil_wing')) addList(DAKHIL_CLASSES);
+  if (effectiveWings.includes('alim_wing')) addList(ALIM_CLASSES);
+
+  return Array.from(map.values())
+    .sort((a, b) => a.order - b.order)
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      nameBn: c.nameBn,
+      isDefault: true
+    }));
 }
 
 export interface LegacyProfileInference {

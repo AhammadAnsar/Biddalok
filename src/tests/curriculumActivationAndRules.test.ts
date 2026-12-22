@@ -83,12 +83,12 @@ describe('Institution-specific Curriculum & Subject Management', () => {
     expect(SECONDARY_FOURTH_SUBJECT_CODES).toContain('158');
     expect(
       res.curriculumMappings.some(
-        (m) => m.curriculumId === 'curr_nctb_2012' && m.className === 'Nine' && m.subjectCode === '158'
+        (m) => m.curriculumId === 'curr_nctb_2012' && m.classId === 'cls_9' && m.subjectCode === '158'
       )
     ).toBe(true);
     const religionCodes = new Set(
       res.curriculumMappings
-        .filter((m) => m.curriculumId === 'curr_nctb_2012' && m.className === 'Nine')
+        .filter((m) => m.curriculumId === 'curr_nctb_2012' && m.classId === 'cls_9')
         .map((m) => m.subjectCode)
     );
     expect(['111', '112', '113', '114'].every((code) => religionCodes.has(code))).toBe(true);
@@ -109,10 +109,10 @@ describe('Institution-specific Curriculum & Subject Management', () => {
     expect(withoutSpecialized.activeCurriculumIds).toEqual(['curr_nctb_hsc']);
     // Both Paper 1 (174) and Paper 2 (175) of Physics present in Class 11 AND Class 12
     const c11Physics = withoutSpecialized.curriculumMappings.filter(
-      (m) => m.curriculumId === 'curr_nctb_hsc' && m.className === 'Class 11 (HSC 1st Year)' && (m.subjectCode === '174' || m.subjectCode === '175')
+      (m) => m.curriculumId === 'curr_nctb_hsc' && m.classId === 'cls_11' && (m.subjectCode === '174' || m.subjectCode === '175')
     );
     const c12Physics = withoutSpecialized.curriculumMappings.filter(
-      (m) => m.curriculumId === 'curr_nctb_hsc' && m.className === 'Class 12 (HSC 2nd Year)' && (m.subjectCode === '174' || m.subjectCode === '175')
+      (m) => m.curriculumId === 'curr_nctb_hsc' && m.classId === 'cls_12' && (m.subjectCode === '174' || m.subjectCode === '175')
     );
     expect(c11Physics).toHaveLength(2);
     expect(c12Physics).toHaveLength(2);
@@ -167,9 +167,9 @@ describe('Institution-specific Curriculum & Subject Management', () => {
     });
 
     expect(res.activeCurriculumIds).toEqual(['curr_bmeb_ebtedayee']);
-    const e1 = res.curriculumMappings.filter((m) => m.curriculumId === 'curr_bmeb_ebtedayee' && m.className === 'Ebtedayee 1');
-    const e3 = res.curriculumMappings.filter((m) => m.curriculumId === 'curr_bmeb_ebtedayee' && m.className === 'Ebtedayee 3');
-    const e5 = res.curriculumMappings.filter((m) => m.curriculumId === 'curr_bmeb_ebtedayee' && m.className === 'Ebtedayee 5');
+    const e1 = res.curriculumMappings.filter((m) => m.curriculumId === 'curr_bmeb_ebtedayee' && m.classId === 'cls_1');
+    const e3 = res.curriculumMappings.filter((m) => m.curriculumId === 'curr_bmeb_ebtedayee' && m.classId === 'cls_3');
+    const e5 = res.curriculumMappings.filter((m) => m.curriculumId === 'curr_bmeb_ebtedayee' && m.classId === 'cls_5');
 
     expect(e1).toHaveLength(6);
     expect(e3).toHaveLength(8);
@@ -313,7 +313,7 @@ describe('Institution-specific Curriculum & Subject Management', () => {
 
     // Customized assessment policy untouched in mappings AND synced subjects[]
     const preserved = second.curriculumMappings.find(
-      (m) => m.curriculumId === 'curr_nctb_2012' && m.className === 'Nine' && m.subjectCode === '109'
+      (m) => m.curriculumId === 'curr_nctb_2012' && m.classId === 'cls_9' && m.subjectCode === '109'
     );
     expect(preserved?.fullMarks).toBe(80);
     expect(preserved?.passMarks).toBe(32);
@@ -321,7 +321,7 @@ describe('Institution-specific Curriculum & Subject Management', () => {
     expect(preserved?.mcqMarks).toBe(20);
     expect(preserved?.passLogic).toBe('component_33');
 
-    const syncedSubject = second.subjects.find((s) => s.className === 'Nine' && s.code === '109');
+    const syncedSubject = second.subjects.find((s) => s.classId === 'cls_9' && s.code === '109');
     expect(syncedSubject?.fullMarks).toBe(80);
     expect(syncedSubject?.passMarks).toBe(32);
 
@@ -331,9 +331,62 @@ describe('Institution-specific Curriculum & Subject Management', () => {
     const storePreserved = useAppStore
       .getState()
       .curriculumMappings.find(
-        (m) => m.curriculumId === 'curr_nctb_2012' && m.className === 'Nine' && m.subjectCode === '109'
+        (m) => m.curriculumId === 'curr_nctb_2012' && (m.classId === 'cls_9' || m.className === 'Class 9' || m.className === 'Nine') && m.subjectCode === '109'
       );
     expect(storePreserved?.fullMarks).toBe(80);
     expect(storePreserved?.passMarks).toBe(32);
+  });
+
+  it('P0 REGRESSION: fresh onboarding for ALL 14 institution profiles populates non-empty class-wise mappings & exam subjects for every non-pre-primary class', async () => {
+    const { ALL_INSTITUTION_PROFILES } = await import('../constants/institutionProfiles');
+    const { isClassMatch } = await import('../utils/academicRelations');
+
+    for (const prof of ALL_INSTITUTION_PROFILES) {
+      // Simulate clean fresh browser state (empty classes, empty mappings, no students)
+      useAppStore.setState({
+        students: [],
+        academicClasses: [],
+        curriculumMappings: [],
+        subjects: [],
+      });
+
+      useAppStore.getState().applyInstitutionProfile(prof.type, prof.subtype, {
+        seedClassesIfEmpty: true,
+        markConfirmed: true,
+        wings: prof.defaultWings,
+        activateMasterData: true,
+      });
+
+      const state = useAppStore.getState();
+      expect(state.academicClasses.length, `${prof.id}: should seed academicClasses`).toBeGreaterThan(0);
+
+      for (const cls of state.academicClasses) {
+        // Pre-Primary / Play / Nursery / KG are intentionally institution-defined
+        if (/Pre-Primary|Play|Nursery|KG/i.test(cls.name)) continue;
+
+        const matchedMappings = state.curriculumMappings.filter(
+          (m) => m.classId === cls.id || isClassMatch({ classId: m.classId, className: m.className }, cls.id, state.academicClasses)
+        );
+        expect(
+          matchedMappings.length,
+          `${prof.id} -> ${cls.id} (${cls.name}) must have non-empty class-wise curriculum mappings`
+        ).toBeGreaterThan(0);
+
+        // Verify canonical classId is persisted directly on the mapping (no broken cls_six vs cls_6 mismatch)
+        expect(
+          matchedMappings.some((m) => m.classId === cls.id),
+          `${prof.id} -> ${cls.id} (${cls.name}) must have mappings bound to canonical classId`
+        ).toBe(true);
+
+        // Verify Single Source of Truth projection into relational exam/report subjects[]
+        const matchedExamSubjects = state.subjects.filter(
+          (s) => s.classId === cls.id || isClassMatch({ classId: s.classId, className: s.className }, cls.id, state.academicClasses)
+        );
+        expect(
+          matchedExamSubjects.length,
+          `${prof.id} -> ${cls.id} (${cls.name}) must project assigned subjects into exam/report subjects[]`
+        ).toBeGreaterThan(0);
+      }
+    }
   });
 });

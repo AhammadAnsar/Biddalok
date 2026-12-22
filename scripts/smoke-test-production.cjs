@@ -457,6 +457,80 @@ async function run() {
       console.log('[smoke] PASS: 4. Authenticated Dashboard mounted cleanly.');
     }
 
+    // 4b. P0 Curriculum Initialization E2E Check: navigate to Academic > Curriculum & Subjects
+    //     and verify class-wise subject lists are populated immediately after fresh onboarding!
+    await cdp.evaluate(`(() => {
+      window.location.hash = '#/academic/curriculum';
+      return true;
+    })()`);
+    await waitForCondition(
+      cdp,
+      'document.body.innerText.includes("Class-wise") || document.body.innerText.includes("শ্রেণিভিত্তিক") || document.body.innerText.includes("101")',
+      'Curriculum & Subjects module to mount',
+      15000
+    );
+    await cdp.evaluate(`(() => {
+      const tabBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        /Class-wise|Class Subjects|শ্রেণিভিত্তিক/i.test((b.textContent || '').trim())
+      );
+      if (tabBtn) tabBtn.click();
+      return true;
+    })()`);
+    await waitForCondition(
+      cdp,
+      'document.querySelectorAll("tbody tr").length >= 5 && (document.body.innerText.includes("101") || document.body.innerText.includes("Bangla") || document.body.innerText.includes("বাংলা"))',
+      'Non-empty class-wise subject rows to render for initial class',
+      10000
+    );
+    const currCheck = await cdp.evaluate(`(async () => {
+      const initialRowCount = document.querySelectorAll('tbody tr').length;
+      const class9Btn = Array.from(document.querySelectorAll('button')).find((b) =>
+        /Class 9|নবম/i.test((b.textContent || '').trim())
+      );
+      if (class9Btn) {
+        class9Btn.click();
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      const class9RowCount = document.querySelectorAll('tbody tr').length;
+      // Verify IndexedDB actually persisted curriculumMappings & academicClasses
+      const idbCounts = await new Promise((resolve) => {
+        const req = indexedDB.open('BiddalokDB');
+        req.onerror = () => resolve({ error: true });
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            const tx = db.transaction(['classes', 'curriculumMappings'], 'readonly');
+            const cReq = tx.objectStore('classes').count();
+            const mReq = tx.objectStore('curriculumMappings').count();
+            tx.oncomplete = () => {
+              db.close();
+              resolve({ classes: cReq.result, mappings: mReq.result });
+            };
+          } catch (e) {
+            db.close();
+            resolve({ error: String(e) });
+          }
+        };
+      });
+      return { initialRowCount, class9RowCount, idbCounts };
+    })()`);
+    if (
+      !currCheck ||
+      currCheck.initialRowCount < 5 ||
+      currCheck.class9RowCount < 5 ||
+      !currCheck.idbCounts ||
+      typeof currCheck.idbCounts.classes !== 'number' ||
+      currCheck.idbCounts.classes < 5 ||
+      typeof currCheck.idbCounts.mappings !== 'number' ||
+      currCheck.idbCounts.mappings < 20
+    ) {
+      throw new Error(`P0 Curriculum initialization check failed in production browser: ${JSON.stringify(currCheck)}`);
+    }
+    assertNoErrors('curriculum class-wise subjects check');
+    console.log(
+      `[smoke] PASS: 4b. Academic > Curriculum class-wise subjects verified (initial class rows=${currCheck.initialRowCount}, Class 9 rows=${currCheck.class9RowCount}, IndexedDB classes=${currCheck.idbCounts.classes}, mappings=${currCheck.idbCounts.mappings}).`
+    );
+
     // 5. Simulate deployment upgrade (previous version marker) + browser refresh -> verify institutional data preserved
     await cdp.evaluate(`(() => {
       localStorage.setItem('biddalok_last_seen_version', '1.1.0');

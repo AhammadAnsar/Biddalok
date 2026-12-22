@@ -78,8 +78,74 @@ export function getBilingualLookupText(
   return isBn ? (item.nameBn || item.name) : item.name;
 }
 
+const WORD_GRADE_MAP: Record<string, number> = {
+  one: 1, first: 1, '1st': 1, '১': 1, '১ম': 1, 'প্রথম': 1,
+  two: 2, second: 2, '2nd': 2, '২': 2, '২য়': 2, '২য়': 2, 'দ্বিতীয়': 2, 'দ্বিতীয়': 2,
+  three: 3, third: 3, '3rd': 3, '৩': 3, '৩য়': 3, '৩য়': 3, 'তৃতীয়': 3, 'তৃতীয়': 3,
+  four: 4, fourth: 4, '4th': 4, '৪': 4, '৪র্থ': 4, 'চতুর্থ': 4,
+  five: 5, fifth: 5, '5th': 5, '৫': 5, '৫ম': 5, 'পঞ্চম': 5,
+  six: 6, sixth: 6, '6th': 6, '৬': 6, '৬ষ্ঠ': 6, 'ষষ্ঠ': 6,
+  seven: 7, seventh: 7, '7th': 7, '৭': 7, '৭ম': 7, 'সপ্তম': 7,
+  eight: 8, eighth: 8, '8th': 8, '৮': 8, '৮ম': 8, 'অষ্টম': 8,
+  nine: 9, ninth: 9, '9th': 9, '৯': 9, '৯ম': 9, 'নবম': 9,
+  ten: 10, tenth: 10, '10th': 10, '১০': 10, '১০ম': 10, 'দশম': 10,
+  eleven: 11, eleventh: 11, '11th': 11, '১১': 11, 'একাদশ': 11,
+  twelve: 12, twelfth: 12, '12th': 12, '১২': 12, 'দ্বাদশ': 12,
+};
+
 /**
- * Finds matching AcademicClass by ID or name / nameBn
+ * Extracts canonical stream + numeric grade from class IDs or names
+ * (e.g., 'cls_six', 'Six', 'Class 6', 'cls_6', 'ষষ্ঠ শ্রেণি' -> { stream: 'generic', grade: 6 };
+ *  'Dakhil 6', 'cls_dak_6' -> { stream: 'dakhil', grade: 6 };
+ *  'Alim 1st Year', 'cls_alim_1' -> { stream: 'alim', grade: 11 }).
+ */
+export function extractCanonicalClassGrade(
+  identifier?: string | null
+): { stream: 'generic' | 'ebtedayee' | 'dakhil' | 'alim' | 'hsc'; grade: number } | null {
+  if (!identifier) return null;
+  const raw = String(identifier).trim().toLowerCase();
+  if (!raw) return null;
+
+  const stream: 'generic' | 'ebtedayee' | 'dakhil' | 'alim' | 'hsc' =
+    raw.includes('ebteday') || raw.includes('cls_ebt') || raw.includes('এবতেদ') || raw.includes('ইবতেদ')
+      ? 'ebtedayee'
+      : raw.includes('dakhil') || raw.includes('cls_dak') || raw.includes('দাখিল')
+      ? 'dakhil'
+      : raw.includes('alim') || raw.includes('cls_alim') || raw.includes('আলিম')
+      ? 'alim'
+      : raw.includes('hsc')
+      ? 'hsc'
+      : 'generic';
+
+  // Alim 1st/2nd year -> grade 11 / 12
+  if (stream === 'alim') {
+    if (/(^|[^0-9])(1|1st|first|১ম)([^0-9]|$)/.test(raw) || raw.endsWith('_1')) return { stream, grade: 11 };
+    if (/(^|[^0-9])(2|2nd|second|২য়|২য়)([^0-9]|$)/.test(raw) || raw.endsWith('_2')) return { stream, grade: 12 };
+  }
+
+  // Exact numeric token (check 10-12 before 1-9)
+  const numMatch = raw.match(/(?:^|[^0-9])(12|11|10|[1-9])(?:st|nd|rd|th)?(?:[^0-9]|$)/);
+  if (numMatch) {
+    const num = Number(numMatch[1]);
+    if (stream === 'hsc' && (num === 1 || num === 2)) {
+      return { stream, grade: num === 1 ? 11 : 12 };
+    }
+    return { stream, grade: num };
+  }
+
+  // Word / Bangla ordinal token match
+  const tokens = raw.split(/[\s_\-()/]+/).filter(Boolean);
+  for (const tok of tokens) {
+    if (WORD_GRADE_MAP[tok] !== undefined) {
+      return { stream, grade: WORD_GRADE_MAP[tok] };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Finds matching AcademicClass by ID, exact name/nameBn, or canonical grade alias.
  */
 export function findClass(
   identifier: string | undefined | null,
@@ -89,12 +155,46 @@ export function findClass(
   const idStr = String(identifier).trim();
   const lower = idStr.toLowerCase();
 
-  return (
+  // 1. Exact ID / English name / Bengali name match
+  const exact =
     classes.find(c => c.id === idStr) ||
     classes.find(c => c.name.toLowerCase() === lower) ||
-    classes.find(c => c.nameBn && c.nameBn.trim().toLowerCase() === lower) ||
-    classes.find(c => c.name.toLowerCase().includes(lower) || (c.nameBn && c.nameBn.includes(idStr)))
-  );
+    classes.find(c => c.nameBn && c.nameBn.trim().toLowerCase() === lower);
+  if (exact) return exact;
+
+  // 2. Canonical grade + stream alias match (e.g. 'Six'/'cls_six' <-> 'Class 6'/'cls_6' or 'Dakhil 6'/'cls_dak_6')
+  const targetMeta = extractCanonicalClassGrade(idStr);
+  if (targetMeta) {
+    const withMeta = classes.map(c => ({
+      cls: c,
+      meta: extractCanonicalClassGrade(c.id) || extractCanonicalClassGrade(c.name) || extractCanonicalClassGrade(c.nameBn),
+    }));
+    // Prefer exact stream + grade match
+    const sameStream = withMeta.find(
+      x => x.meta && x.meta.grade === targetMeta.grade && x.meta.stream === targetMeta.stream
+    );
+    if (sameStream) return sameStream.cls;
+
+    // Allow generic <-> stream fallback (e.g., legacy 'Six' -> 'Class 6' or 'Dakhil 6' when stream is generic)
+    if (targetMeta.stream === 'generic') {
+      const genericOrStream = withMeta.find(
+        x => x.meta && x.meta.grade === targetMeta.grade && (x.meta.stream === 'generic' || x.meta.stream === 'hsc' || x.meta.stream === 'dakhil')
+      );
+      if (genericOrStream) return genericOrStream.cls;
+    } else {
+      const fallbackGeneric = withMeta.find(
+        x => x.meta && x.meta.grade === targetMeta.grade && x.meta.stream === 'generic'
+      );
+      if (fallbackGeneric) return fallbackGeneric.cls;
+    }
+  }
+
+  // 3. Conservative substring fallback (only for non-numeric descriptive names like Pre-Primary/Play/Nursery)
+  if (!targetMeta) {
+    return classes.find(c => c.name.toLowerCase().includes(lower) || (c.nameBn && c.nameBn.includes(idStr)));
+  }
+
+  return undefined;
 }
 
 /**
@@ -169,10 +269,14 @@ export function isClassMatch(
   const itemClassName = item.class || item.className || '';
 
   if (item.classId && item.classId === targetId) return true;
-  if (itemClassName === targetName) return true;
+  if (itemClassName && itemClassName.toLowerCase() === targetName.toLowerCase()) return true;
   if (targetNameBn && itemClassName === targetNameBn) return true;
 
-  // If item only has class name, see if resolving item's class matches targetClassObj's id
+  // Resolve item's classId or className against canonical classes list
+  if (item.classId) {
+    const byId = findClass(item.classId, classes);
+    if (byId && byId.id === targetId) return true;
+  }
   if (itemClassName) {
     const itemClassObj = findClass(itemClassName, classes);
     if (itemClassObj && itemClassObj.id === targetId) return true;

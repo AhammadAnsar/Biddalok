@@ -22,6 +22,7 @@ import {
   syncSectionsToDexie, 
   syncSessionsToDexie, 
   syncAdmissionYearsToDexie,
+  syncCurriculumsToDexie,
   syncCurriculumMappingsToDexie,
   syncMasterSubjectsToDexie,
   migrateZustandToDexie 
@@ -30,6 +31,9 @@ import { migratePhase09Finance } from './migrations/phase09FinanceMigration';
 import { runCcaPhase1MigrationAndSeed } from './migrations/ccaSchemaMigration';
 import { runHspStipendMigration } from './migrations/hspStipendMigration';
 import { ensureNctb2025CurriculumSeed } from '../data/defaultCurriculumData';
+import { getInstitutionProfile } from '../constants/institutionProfiles';
+import { ALL_CURRICULUM_DEFINITIONS } from '../data/curriculumCatalogMaster';
+import { buildAutomaticCurriculumActivation } from '../services/curriculumActivationService';
 import { 
   defaultDivisions, 
   defaultDistricts, 
@@ -367,11 +371,43 @@ class Orchestrator {
             ? dexieData.masterSubjects
             : currentStore.masterSubjects;
           const currCheck = ensureNctb2025CurriculumSeed(rawMappings, rawMasterSubs);
-          patch.curriculumMappings = currCheck.curriculumMappings;
-          patch.masterSubjects = currCheck.masterSubjects;
-          if (currCheck.didUpgrade) {
-            await syncMasterSubjectsToDexie(currCheck.masterSubjects).catch(() => {});
-            await syncCurriculumMappingsToDexie(currCheck.curriculumMappings).catch(() => {});
+
+          const effectiveInst = patch.institution || currentStore.institution;
+          if (effectiveInst?.institutionType && effectiveInst?.institutionSubtype) {
+            const prof = getInstitutionProfile(effectiveInst.institutionType, effectiveInst.institutionSubtype);
+            const repaired = buildAutomaticCurriculumActivation({
+              profile: prof,
+              wings: effectiveInst.academicWings,
+              approvedSpecializedGroups: effectiveInst.approvedSpecializedGroups,
+              academicClasses: patch.academicClasses || currentStore.academicClasses || [],
+              academicGroups: patch.academicGroups || currentStore.academicGroups || [],
+              existingCurriculums: patch.curriculums || currentStore.curriculums || ALL_CURRICULUM_DEFINITIONS,
+              existingMasterSubjects: currCheck.masterSubjects,
+              existingMappings: currCheck.curriculumMappings,
+            });
+            patch.curriculums = repaired.curriculums;
+            patch.masterSubjects = repaired.masterSubjects;
+            patch.curriculumMappings = repaired.curriculumMappings;
+            patch.subjects = repaired.subjects;
+
+            const needsPersist =
+              currCheck.didUpgrade ||
+              !(dexieData.curriculums && dexieData.curriculums.length > 0) ||
+              repaired.curriculumMappings.length !== (dexieData.curriculumMappings?.length || 0);
+            if (needsPersist) {
+              await Promise.all([
+                syncCurriculumsToDexie(repaired.curriculums).catch(() => {}),
+                syncMasterSubjectsToDexie(repaired.masterSubjects).catch(() => {}),
+                syncCurriculumMappingsToDexie(repaired.curriculumMappings).catch(() => {}),
+              ]);
+            }
+          } else {
+            patch.curriculumMappings = currCheck.curriculumMappings;
+            patch.masterSubjects = currCheck.masterSubjects;
+            if (currCheck.didUpgrade) {
+              await syncMasterSubjectsToDexie(currCheck.masterSubjects).catch(() => {});
+              await syncCurriculumMappingsToDexie(currCheck.curriculumMappings).catch(() => {});
+            }
           }
         }
         if (dexieData.examRoutines && dexieData.examRoutines.length > 0) patch.examRoutines = dexieData.examRoutines;

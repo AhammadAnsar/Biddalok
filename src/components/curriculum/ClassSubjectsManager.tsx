@@ -49,11 +49,20 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  React.useEffect(() => {
    if (selectedCurriculumId) {
      setActiveCurriculumId(selectedCurriculumId);
+   } else if (defaultCurrId) {
+     setActiveCurriculumId((prev) => {
+       const exists = (curriculums || []).some((c) => c.id === prev);
+       return exists ? prev : defaultCurrId;
+     });
    }
- }, [selectedCurriculumId]);
+ }, [selectedCurriculumId, defaultCurrId, curriculums]);
 
  // Selected class
- const academicClasses = useAppStore(state => state.academicClasses) || []; const classList = academicClasses.map(c => ({ id: c.id, labelBn: c.nameBn || c.name, labelEn: c.nameEn || c.name }));
+ const academicClasses = useAppStore(state => state.academicClasses) || [];
+ const classList = useMemo(
+   () => academicClasses.map(c => ({ id: c.id, labelBn: c.nameBn || c.name, labelEn: c.nameEn || c.name })),
+   [academicClasses]
+ );
 
  const [selectedClass, setSelectedClass] = useState<string>(() => {
    if (typeof window !== 'undefined') {
@@ -63,8 +72,33 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
        return urlClassId;
      }
    }
-   return classList[0]?.id || 'cls_six';
+   return classList[0]?.id || 'cls_6';
  });
+
+ React.useEffect(() => {
+   if (classList.length > 0 && !classList.some((c) => c.id === selectedClass)) {
+     setSelectedClass(classList[0].id);
+   }
+ }, [classList, selectedClass]);
+
+ // Multi-wing auto-resolution: if the selected class belongs to another active wing's curriculum
+ // (e.g. Class 11 in School & College or Ebtedayee 1 in Dakhil/Alim Madrasah), switch to its curriculum cleanly.
+ const effectiveCurriculumIdForClass = useMemo(() => {
+   const matchesInCurrent = (curriculumMappings || []).some(
+     (m) =>
+       m.curriculumId === activeCurriculumId &&
+       (m.classId === selectedClass || isClassMatch({ classId: m.classId, className: m.className }, selectedClass, academicClasses))
+   );
+   if (matchesInCurrent) return activeCurriculumId;
+   const activeCurrSet = new Set((curriculums || []).filter((c) => c.isActive !== false).map((c) => c.id));
+   const fallbackMapping = (curriculumMappings || []).find(
+     (m) =>
+       activeCurrSet.has(m.curriculumId) &&
+       (m.classId === selectedClass || isClassMatch({ classId: m.classId, className: m.className }, selectedClass, academicClasses))
+   );
+   return fallbackMapping?.curriculumId || activeCurriculumId;
+ }, [curriculumMappings, activeCurriculumId, selectedClass, academicClasses, curriculums]);
+
  const [selectedGroup, setSelectedGroup] = useState<string>('all');
  const [searchQuery, setSearchQuery] = useState<string>(() => {
    if (typeof window !== 'undefined') {
@@ -121,7 +155,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  const allMappingsInSelectedClass = useMemo(() => {
  const seen = new Set<string>();
  return (curriculumMappings || []).filter(m => {
- if (m.curriculumId !== activeCurriculumId) return false;
+ if (m.curriculumId !== effectiveCurriculumIdForClass) return false;
  if (m.classId !== selectedClass && !isClassMatch({ classId: m.classId, className: m.className }, selectedClass, academicClasses)) return false;
  const grpKey = (!m.groupName || m.groupName === 'General' || m.groupName === 'Common') ? 'General' : m.groupName;
  const uniq = `${grpKey}::${m.subjectCode}`;
@@ -129,7 +163,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  seen.add(uniq);
  return true;
  });
- }, [curriculumMappings, activeCurriculumId, selectedClass, academicClasses]);
+ }, [curriculumMappings, effectiveCurriculumIdForClass, selectedClass, academicClasses]);
 
  // Filtered mappings
  const classMappings = useMemo(() => {

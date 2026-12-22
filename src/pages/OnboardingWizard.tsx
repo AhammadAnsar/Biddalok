@@ -17,6 +17,12 @@ import { EstablishmentDatePicker } from '../components/common/EstablishmentDateP
 import { SearchableSelect } from '../components/common/SearchableSelect';
 import { toEnglishNumber, toBengaliNumber } from '../utils/bengaliUtils';
 import { DatabaseProvider } from '../db/DatabaseProvider';
+import {
+  syncClassesToDexie,
+  syncCurriculumsToDexie,
+  syncMasterSubjectsToDexie,
+  syncCurriculumMappingsToDexie
+} from '../db/database';
 import { APP_VERSION } from '../constants/version';
 import { BiddalokOnboardingShell } from '../components/ui/biddalok-onboarding-shell';
 import { Button, Input, cn } from '../components/ui/biddalok-signin-card';
@@ -797,10 +803,29 @@ export default function OnboardingWizard() {
 
       applyInstitutionProfile(instType, instSubtype, {
         seedClassesIfEmpty: true,
-        markConfirmed: true
+        markConfirmed: true,
+        wings: selectedWings,
+        activateMasterData: true,
       });
       updateInstitution(instData);
-      await DatabaseProvider.saveSettings('institution', instData);
+
+      // Verify & durably persist classes, curriculums, master subjects, and class-subject mappings
+      // BEFORE reporting onboarding completion so fresh browsers never land on empty subject lists.
+      const activatedState = useAppStore.getState();
+      if (!activatedState.academicClasses?.length || !activatedState.curriculumMappings?.length) {
+        throw new Error('Curriculum and class-subject initialization did not complete.');
+      }
+      await Promise.all([
+        syncClassesToDexie(activatedState.academicClasses),
+        syncCurriculumsToDexie(activatedState.curriculums),
+        syncMasterSubjectsToDexie(activatedState.masterSubjects),
+        syncCurriculumMappingsToDexie(activatedState.curriculumMappings),
+        DatabaseProvider.saveSettings('academicClasses', activatedState.academicClasses),
+        DatabaseProvider.saveSettings('institution', {
+          ...activatedState.institution,
+          ...instData,
+        }),
+      ]);
       await setOnboarded(cleanUser, cleanPass);
     } catch (err: unknown) {
       console.error('Onboarding submission failed:', err);
