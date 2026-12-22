@@ -15,6 +15,8 @@ import {
   syncStudentsToDexie, 
   syncStaffToDexie,
   syncExamResultsToDexie,
+  deleteExamResultsFromDexie,
+  getExamResultTombstones,
   syncClassesToDexie, 
   syncGroupsToDexie, 
   syncSectionsToDexie, 
@@ -211,14 +213,15 @@ class Orchestrator {
           patch.staff = loadedStaff;
         }
 
-        // 3. Exam Results: In Desktop mode, crash-safe SQLite is primary source of truth
+        // 3. Exam Results: In Desktop mode, crash-safe SQLite is primary source of truth (tombstone-aware)
+        const startupTombstones = await getExamResultTombstones();
         let loadedExamResults: any[] | null = null;
         if (isDesktop) {
           try {
             const sqliteResults = await DatabaseProvider.getAll<any>('examResults');
             if (Array.isArray(sqliteResults) && sqliteResults.length > 0) {
-              loadedExamResults = sqliteResults;
-              await syncExamResultsToDexie(sqliteResults);
+              loadedExamResults = sqliteResults.filter(r => r?.id && !startupTombstones.has(r.id));
+              await syncExamResultsToDexie(loadedExamResults);
             }
           } catch (e) {
             console.warn('[Startup] Error reading examResults from SQLite (will retry post-login):', e);
@@ -227,17 +230,19 @@ class Orchestrator {
 
         if (!loadedExamResults) {
           if (dexieData.examResults && dexieData.examResults.length > 0) {
-            loadedExamResults = dexieData.examResults;
-            if (isDesktop) {
-              await DatabaseProvider.bulkInsertOrReplace('examResults', dexieData.examResults).catch(() => {});
+            loadedExamResults = dexieData.examResults.filter(r => r?.id && !startupTombstones.has(r.id));
+            if (isDesktop && loadedExamResults.length > 0) {
+              await DatabaseProvider.bulkInsertOrReplace('examResults', loadedExamResults).catch(() => {});
             }
           } else if (currentStore.examResults && currentStore.examResults.length > 0) {
-            loadedExamResults = currentStore.examResults;
-            await syncExamResultsToDexie(currentStore.examResults);
+            loadedExamResults = currentStore.examResults.filter(r => r?.id && !startupTombstones.has(r.id));
+            if (loadedExamResults.length > 0) {
+              await syncExamResultsToDexie(loadedExamResults);
+            }
           }
         }
 
-        if (loadedExamResults && loadedExamResults.length > 0) {
+        if (loadedExamResults) {
           patch.examResults = loadedExamResults;
         }
 
@@ -593,28 +598,40 @@ class Orchestrator {
         console.warn('[PostLoginHydrate] staff read skipped:', e);
       }
 
-      // 3. Exam Results from SQLite (non-destructive merge with any local Dexie rows not yet mirrored)
+      // 3. Exam Results from SQLite (tombstone-aware merge so deleted marks NEVER resurrect)
       try {
+        const tombstones = await getExamResultTombstones();
         const sqliteResults = await DatabaseProvider.getAll<any>('examResults');
         const dexieData = await hydrateAllDexieData();
         const mergedMap = new Map<string, any>();
+        const staleTombstonedIds: string[] = [];
 
-        for (const r of dexieData.examResults || []) {
-          if (r?.id) mergedMap.set(r.id, r);
-        }
-        for (const r of currentStore.examResults || []) {
-          if (r?.id) mergedMap.set(r.id, r);
-        }
-        // SQLite is authoritative for any overlapping ID
-        for (const r of Array.isArray(sqliteResults) ? sqliteResults : []) {
-          if (r?.id) mergedMap.set(r.id, r);
+        const registerIfAlive = (r: any) => {
+          if (!r?.id) return;
+          if (tombstones.has(r.id)) {
+            staleTombstonedIds.push(r.id);
+            return;
+          }
+          mergedMap.set(r.id, r);
+        };
+
+        for (const r of dexieData.examResults || []) registerIfAlive(r);
+        for (const r of currentStore.examResults || []) registerIfAlive(r);
+        // SQLite is authoritative for any overlapping non-tombstoned ID
+        for (const r of Array.isArray(sqliteResults) ? sqliteResults : []) registerIfAlive(r);
+
+        if (staleTombstonedIds.length > 0) {
+          await deleteExamResultsFromDexie(staleTombstonedIds).catch(() => {});
         }
 
         const merged = Array.from(mergedMap.values());
+        patch.examResults = merged;
         if (merged.length > 0) {
-          patch.examResults = merged;
-          // Backfill any unmirrored rows to SQLite & Dexie so both stores stay 100% in sync
-          if (!Array.isArray(sqliteResults) || merged.length > sqliteResults.length) {
+          // Backfill any unmirrored live rows to SQLite & Dexie so both stores stay 100% in sync
+          const liveSqliteCount = (Array.isArray(sqliteResults) ? sqliteResults : []).filter(
+            r => r?.id && !tombstones.has(r.id)
+          ).length;
+          if (merged.length > liveSqliteCount) {
             await DatabaseProvider.bulkInsertOrReplace('examResults', merged).catch(() => {});
           }
           await syncExamResultsToDexie(merged).catch(() => {});

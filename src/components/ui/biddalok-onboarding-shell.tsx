@@ -13,7 +13,7 @@ import { EducationNetworkDotMap, cn } from './biddalok-signin-card';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
 
 export interface OnboardingStepMeta {
-  step: 1 | 2 | 3;
+  step: number;
   title: string;
   description: string;
 }

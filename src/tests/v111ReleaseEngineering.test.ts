@@ -301,11 +301,13 @@ describe('Biddalok v1.1.1 — Exam Module & Release Engineering', () => {
     expect(draftSum.subjectReports[1].cellStates?.cq).toBe('not_entered');
     expect(draftSum.notEnteredSubjectCount).toBe(1);
     expect(draftSum.hasIncompleteMarks).toBe(true);
-    expect(draftSum.absentSubjectCount).toBe(0);
+    expect(draftSum.absentSubjectCount).toBe(1);
+    expect(draftSum.failedWrittenSubjectCount).toBe(1);
 
     // In 'final' mode, not_entered compulsory subject is evaluated under absence policy without mutating stored marks
     const finalSum = calculateStudentExamSummary('st_z', subs, results, 'ex1', defaultFallbackGradingRules, null, undefined, undefined, { evaluationMode: 'final' });
     expect(finalSum.absentSubjectCount).toBe(1);
+    expect(finalSum.failedWrittenSubjectCount).toBe(1);
     expect(finalSum.subjectReports[1].scores.cq).toBeNull();
   });
 

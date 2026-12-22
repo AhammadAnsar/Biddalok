@@ -11,7 +11,7 @@ import {
 import { LocationSelect } from '../components/LocationSelect';
 import { slugifyLocationId } from '../utils/locationUtils';
 import { defaultStaffDesignations } from '../data/defaultStaffMaster';
-import { StaffDesignationItem, StaffMember } from '../types';
+import { StaffDesignationItem, StaffMember, InstitutionType, InstitutionSubtype } from '../types';
 import { compressImageBase64 } from '../utils/imageUtils';
 import { validatePassword, MIN_PASSWORD_LENGTH } from '../security/passwordPolicy';
 import { EstablishmentDatePicker } from '../components/common/EstablishmentDatePicker';
@@ -21,6 +21,13 @@ import { APP_VERSION } from '../constants/version';
 import { BiddalokOnboardingShell } from '../components/ui/biddalok-onboarding-shell';
 import { Button, Input, cn } from '../components/ui/biddalok-signin-card';
 import { OnboardingBackupRestoreModal } from '../components/system/OnboardingBackupRestoreModal';
+import {
+  INSTITUTION_TYPE_CATALOG,
+  EDUCATION_LEVEL_LABELS,
+  getInstitutionProfile,
+  getSubtypesForInstitutionType,
+  validateInstitutionIdentifiers
+} from '../constants/institutionProfiles';
 
 // Helper to guarantee pure language text (no mixed English/Bangla in parenthetical formats)
 const cleanPureTitle = (title: string, isBangla: boolean): string => {
@@ -89,6 +96,7 @@ export default function OnboardingWizard() {
   const [isBackupRestoreOpen, setIsBackupRestoreOpen] = useState(false);
   const { 
     updateInstitution, 
+    applyInstitutionProfile,
     institution, 
     whiteLabel,
     language,
@@ -110,12 +118,28 @@ export default function OnboardingWizard() {
     }
   };
 
+  // Step 1: Universal Institution Type & Subtype Selection
+  const [instType, setInstType] = useState<InstitutionType>(
+    institution?.institutionType || 'secondary'
+  );
+  const [instSubtype, setInstSubtype] = useState<InstitutionSubtype>(
+    institution?.institutionSubtype || 'mpo'
+  );
+  const activeProfile = useMemo(
+    () => getInstitutionProfile(instType, instSubtype),
+    [instType, instSubtype]
+  );
+
   // Institution Basic & Identity Data
   const [instName, setInstName] = useState(institution?.name || '');
   const [instNameBn, setInstNameBn] = useState(institution?.nameBn || '');
   const [instEiin, setInstEiin] = useState(institution?.eiin || '');
   const [instMpoCode, setInstMpoCode] = useState(institution?.mpoCode || '');
   const [instSchoolCode, setInstSchoolCode] = useState(institution?.schoolCode || '');
+  const [instEmisCode, setInstEmisCode] = useState(institution?.emisCode || '');
+  const [instCollegeCode, setInstCollegeCode] = useState(institution?.collegeCode || '');
+  const [instMadrasahCode, setInstMadrasahCode] = useState(institution?.madrasahCode || '');
+  const [instBoard, setInstBoard] = useState(institution?.board || activeProfile.defaultBoard);
   const [instEstablished, setInstEstablished] = useState(institution?.established || '');
   const [instLogo, setInstLogo] = useState(institution?.logoUrl || '');
 
@@ -127,22 +151,45 @@ export default function OnboardingWizard() {
     return defaultStaffDesignations;
   }, [staffDesignations]);
 
-  // Headmaster / Principal Data
+  // Headmaster / Principal Data (auto-adapts to Institution Profile)
   const [headmasterName, setHeadmasterName] = useState(institution?.headmasterName || '');
   const [headmasterNameBn, setHeadmasterNameBn] = useState(institution?.headmasterNameBn || '');
   const [headmasterPdsId, setHeadmasterPdsId] = useState(institution?.headmasterPdsId || '');
   const [headmasterDesignationId, setHeadmasterDesignationId] = useState(
-    institution?.headmasterDesignationId || 'des_head_teacher'
+    institution?.headmasterDesignationId || activeProfile.headDesignation.id
   );
   const [headmasterTitle, setHeadmasterTitle] = useState(() => 
-    cleanPureTitle(institution?.headmasterTitle || 'Head Teacher / Principal', false)
+    cleanPureTitle(institution?.headmasterTitle || activeProfile.headDesignation.nameEn, false)
   );
   const [headmasterTitleBn, setHeadmasterTitleBn] = useState(() => 
-    cleanPureTitle(institution?.headmasterTitleBn || 'প্রধান শিক্ষক / অধ্যক্ষ', true)
+    cleanPureTitle(institution?.headmasterTitleBn || activeProfile.headDesignation.nameBn, true)
   );
   const [headmasterSignature, setHeadmasterSignature] = useState(
     institution?.headmasterSignature || ''
   );
+
+  const handleSelectInstitutionType = (nextType: InstitutionType) => {
+    setInstType(nextType);
+    const validSubtypes = getSubtypesForInstitutionType(nextType);
+    const nextSubtype = validSubtypes.some(s => s.subtype === instSubtype)
+      ? instSubtype
+      : validSubtypes[0]?.subtype || 'government';
+    setInstSubtype(nextSubtype);
+    const nextProf = getInstitutionProfile(nextType, nextSubtype);
+    setInstBoard(nextProf.defaultBoard);
+    setHeadmasterDesignationId(nextProf.headDesignation.id);
+    setHeadmasterTitle(nextProf.headDesignation.nameEn);
+    setHeadmasterTitleBn(nextProf.headDesignation.nameBn);
+  };
+
+  const handleSelectInstitutionSubtype = (nextSubtype: InstitutionSubtype) => {
+    setInstSubtype(nextSubtype);
+    const nextProf = getInstitutionProfile(instType, nextSubtype);
+    setInstBoard(nextProf.defaultBoard);
+    setHeadmasterDesignationId(nextProf.headDesignation.id);
+    setHeadmasterTitle(nextProf.headDesignation.nameEn);
+    setHeadmasterTitleBn(nextProf.headDesignation.nameBn);
+  };
 
   // Synchronize Designation selection (Bangla & English two-way auto fill from directory with zero language mixing)
   const handleDesignationBnChange = (titleBn: string) => {
@@ -534,6 +581,17 @@ export default function OnboardingWizard() {
     }
   };
 
+  const handleNextProfileStep = (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage('');
+    applyInstitutionProfile(instType, instSubtype, {
+      seedClassesIfEmpty: true,
+      markConfirmed: true
+    });
+    setStep(2);
+    scrollToTop();
+  };
+
   const handleNextStep1 = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
@@ -541,12 +599,36 @@ export default function OnboardingWizard() {
       setErrorMessage(isBn ? BN_DICT['institution_name_is_required'] : EN_DICT['institution_name_is_required']);
       return;
     }
+    const idCheck = validateInstitutionIdentifiers(
+      {
+        eiin: instEiin.trim(),
+        mpoCode: instMpoCode.trim(),
+        schoolCode: instSchoolCode.trim(),
+        emisCode: instEmisCode.trim(),
+        collegeCode: instCollegeCode.trim(),
+        madrasahCode: instMadrasahCode.trim()
+      },
+      activeProfile,
+      isBn
+    );
+    if (!idCheck.valid) {
+      setErrorMessage(idCheck.errors[0]);
+      return;
+    }
     updateInstitution({
+      institutionType: activeProfile.type,
+      institutionSubtype: activeProfile.subtype,
+      educationLevels: [...activeProfile.educationLevels],
+      regulatoryAuthority: activeProfile.regulatoryAuthorityEn,
+      board: instBoard || activeProfile.defaultBoard,
       name: instName.trim() || instNameBn.trim(),
       nameBn: instNameBn.trim() || instName.trim(),
-      eiin: instEiin.trim(),
-      mpoCode: instMpoCode.trim(),
-      schoolCode: instSchoolCode.trim(),
+      eiin: activeProfile.identifiers.eiin.applicable ? instEiin.trim() : '',
+      mpoCode: activeProfile.identifiers.mpoCode.applicable ? instMpoCode.trim() : '',
+      schoolCode: activeProfile.identifiers.schoolCode.applicable ? instSchoolCode.trim() : '',
+      emisCode: activeProfile.identifiers.emisCode.applicable ? instEmisCode.trim() : '',
+      collegeCode: activeProfile.identifiers.collegeCode.applicable ? instCollegeCode.trim() : '',
+      madrasahCode: activeProfile.identifiers.madrasahCode.applicable ? instMadrasahCode.trim() : '',
       established: instEstablished.trim(),
       establishedYear: instEstablished.trim().slice(0, 4),
       logoUrl: instLogo,
@@ -554,7 +636,7 @@ export default function OnboardingWizard() {
     if (!isUsernameCustomized) {
       setUsername(instEiin.trim() ? instEiin.trim() : 'admin');
     }
-    setStep(2);
+    setStep(3);
     scrollToTop();
   };
 
@@ -570,11 +652,11 @@ export default function OnboardingWizard() {
     updateInstitution({
       headmasterName: headmasterName.trim() || headmasterNameBn.trim(),
       headmasterNameBn: headmasterNameBn.trim() || headmasterName.trim(),
-      headmasterTitle: headmasterTitle.trim() || 'Head Teacher / Principal',
-      headmasterTitleBn: headmasterTitleBn.trim() || 'প্রধান শিক্ষক / অধ্যক্ষ',
+      headmasterTitle: headmasterTitle.trim() || activeProfile.headDesignation.nameEn,
+      headmasterTitleBn: headmasterTitleBn.trim() || activeProfile.headDesignation.nameBn,
       headmasterPdsId: headmasterPdsId.trim(),
       headmasterStaffId: staffId || institution?.headmasterStaffId || '',
-      headmasterDesignationId: headmasterDesignationId || 'des_head_teacher',
+      headmasterDesignationId: headmasterDesignationId || activeProfile.headDesignation.id,
       headmasterSignature: headmasterSignature || institution?.headmasterSignature || '',
       district: instDistrict.trim(),
       upazila: instUpazila.trim(),
@@ -597,7 +679,7 @@ export default function OnboardingWizard() {
     if (!isUsernameCustomized) {
       setUsername(instEiin.trim() ? instEiin.trim() : 'admin');
     }
-    setStep(3);
+    setStep(4);
     scrollToTop();
   };
 
@@ -640,21 +722,31 @@ export default function OnboardingWizard() {
       const finalAddressEn = computedAddressEn || '';
 
       const instData = {
+        institutionType: activeProfile.type,
+        institutionSubtype: activeProfile.subtype,
+        educationLevels: [...activeProfile.educationLevels],
+        regulatoryAuthority: activeProfile.regulatoryAuthorityEn,
+        board: instBoard || activeProfile.defaultBoard,
+        institutionProfileConfirmed: true,
+        institutionProfileConfirmedAt: new Date().toISOString(),
         name: instName.trim() || instNameBn.trim(),
         nameBn: instNameBn.trim() || instName.trim(),
-        eiin: instEiin.trim(),
-        mpoCode: instMpoCode.trim(),
-        schoolCode: instSchoolCode.trim(),
+        eiin: activeProfile.identifiers.eiin.applicable ? instEiin.trim() : '',
+        mpoCode: activeProfile.identifiers.mpoCode.applicable ? instMpoCode.trim() : '',
+        schoolCode: activeProfile.identifiers.schoolCode.applicable ? instSchoolCode.trim() : '',
+        emisCode: activeProfile.identifiers.emisCode.applicable ? instEmisCode.trim() : '',
+        collegeCode: activeProfile.identifiers.collegeCode.applicable ? instCollegeCode.trim() : '',
+        madrasahCode: activeProfile.identifiers.madrasahCode.applicable ? instMadrasahCode.trim() : '',
         established: instEstablished.trim(),
         establishedYear: instEstablished.trim().slice(0, 4),
         logoUrl: instLogo,
         headmasterName: headmasterName.trim() || headmasterNameBn.trim(),
         headmasterNameBn: headmasterNameBn.trim() || headmasterName.trim(),
-        headmasterTitle: headmasterTitle.trim() || 'Head Teacher / Principal',
-        headmasterTitleBn: headmasterTitleBn.trim() || 'প্রধান শিক্ষক / অধ্যক্ষ',
+        headmasterTitle: headmasterTitle.trim() || activeProfile.headDesignation.nameEn,
+        headmasterTitleBn: headmasterTitleBn.trim() || activeProfile.headDesignation.nameBn,
         headmasterPdsId: headmasterPdsId.trim(),
         headmasterStaffId: staffId || institution?.headmasterStaffId || '',
-        headmasterDesignationId: headmasterDesignationId || 'des_head_teacher',
+        headmasterDesignationId: headmasterDesignationId || activeProfile.headDesignation.id,
         headmasterSignature: headmasterSignature || institution?.headmasterSignature || '',
         district: instDistrict.trim(),
         upazila: instUpazila.trim(),
@@ -675,6 +767,10 @@ export default function OnboardingWizard() {
         examCenterBn: examCenterBn.trim(),
       };
 
+      applyInstitutionProfile(instType, instSubtype, {
+        seedClassesIfEmpty: true,
+        markConfirmed: true
+      });
       updateInstitution(instData);
       await DatabaseProvider.saveSettings('institution', instData);
       await setOnboarded(cleanUser, cleanPass);
@@ -715,21 +811,28 @@ export default function OnboardingWizard() {
 
   const stepsMeta = [
     {
-      step: 1 as const,
-      title: isBn ? BN_DICT['institution'] : EN_DICT['institution'],
+      step: 1,
+      title: isBn ? 'প্রতিষ্ঠানের ধরন' : 'Institution Type',
       description: isBn
-        ? 'প্রতিষ্ঠানের নাম, EIIN, কোড ও লোগো'
-        : 'Name, EIIN, codes & logo',
+        ? 'প্রাথমিক, মাধ্যমিক, কলেজ বা মাদ্রাসা নির্বাচন'
+        : 'Primary, Secondary, College or Madrasah',
     },
     {
-      step: 2 as const,
+      step: 2,
+      title: isBn ? BN_DICT['institution'] : EN_DICT['institution'],
+      description: isBn
+        ? 'প্রতিষ্ঠানের নাম, কোড, বোর্ড ও লোগো'
+        : 'Name, codes, board & logo',
+    },
+    {
+      step: 3,
       title: isBn ? BN_DICT['address_head'] : EN_DICT['address_head'],
       description: isBn
         ? 'প্রতিষ্ঠান প্রধান, ঠিকানা ও যোগাযোগ'
-        : 'Principal, location & contacts',
+        : 'Head, location & contacts',
     },
     {
-      step: 3 as const,
+      step: 4,
       title: isBn ? BN_DICT['admin_login'] : EN_DICT['admin_login'],
       description: isBn
         ? 'অ্যাডমিন ইউজারনেম ও সুরক্ষিত পাসওয়ার্ড'
@@ -740,9 +843,13 @@ export default function OnboardingWizard() {
   const stepSubtitle =
     step === 1
       ? isBn
-        ? BN_DICT['step_1_institution_identity_co']
-        : EN_DICT['step_1_institution_identity_co']
+        ? 'ধাপ ১: আপনার শিক্ষাপ্রতিষ্ঠানের ধরন ও উপধরন নির্বাচন করুন — পরবর্তী সকল ধাপ ও একাডেমিক কাঠামো স্বয়ংক্রিয়ভাবে অভিযোজিত হবে।'
+        : 'Step 1: Select your institution type & subtype — subsequent steps and academic configuration will adapt automatically.'
       : step === 2
+      ? isBn
+        ? `ধাপ ২: ${activeProfile.typeLabelBn} (${activeProfile.subtypeLabelBn}) — প্রতিষ্ঠানের পরিচিতি ও প্রযোজ্য কোড`
+        : `Step 2: ${activeProfile.typeLabelEn} (${activeProfile.subtypeLabelEn}) — Institution Identity & Identifiers`
+      : step === 3
       ? isBn
         ? BN_DICT['step_2_principal_address_conta']
         : EN_DICT['step_2_principal_address_conta']
@@ -771,9 +878,9 @@ export default function OnboardingWizard() {
       onLanguageChange={setLanguage}
       errorMessage={errorMessage}
     >
-      {/* STEP 1: Institution Basic Info */}
+      {/* STEP 1: Universal Institution Type & Subtype Selection */}
       {step === 1 && (
-        <form onSubmit={handleNextStep1} className="space-y-4">
+        <form onSubmit={handleNextProfileStep} className="space-y-4">
           {/* Quick Disaster Recovery Callout for Existing Institutions on a New PC */}
           <div className="p-3 rounded-xl bg-indigo-50/70 border border-indigo-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="text-xs text-slate-700">
@@ -793,6 +900,131 @@ export default function OnboardingWizard() {
             >
               <Upload className="w-3.5 h-3.5" />
               <span>{isBn ? 'ব্যাকআপ থেকে রিস্টোর' : 'Restore Backup'}</span>
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            <label className="block text-xs font-bold text-slate-800">
+              {isBn ? '১. প্রতিষ্ঠানের ধরন নির্বাচন করুন' : '1. Select Institution Type'}{' '}
+              <span className="text-indigo-600">*</span>
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {INSTITUTION_TYPE_CATALOG.map((entry) => {
+                const isSelected = instType === entry.type;
+                return (
+                  <button
+                    key={entry.type}
+                    type="button"
+                    onClick={() => handleSelectInstitutionType(entry.type)}
+                    className={cn(
+                      'text-left p-3 rounded-xl border transition-all cursor-pointer',
+                      isSelected
+                        ? 'border-indigo-600 bg-indigo-50/70 ring-2 ring-indigo-500/20'
+                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-xs font-bold text-slate-900">
+                        {isBn ? entry.labelBn : entry.labelEn}
+                      </span>
+                      {isSelected && <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />}
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+                      {isBn ? entry.shortDescBn : entry.shortDescEn}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-slate-800">
+              {isBn ? '২. প্রতিষ্ঠানের উপধরন নির্বাচন করুন' : '2. Select Institution Subtype'}{' '}
+              <span className="text-indigo-600">*</span>
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {getSubtypesForInstitutionType(instType).map((st) => {
+                const isSelected = instSubtype === st.subtype;
+                return (
+                  <button
+                    key={st.subtype}
+                    type="button"
+                    onClick={() => handleSelectInstitutionSubtype(st.subtype)}
+                    className={cn(
+                      'px-3.5 py-2 rounded-lg text-xs font-bold border transition-all cursor-pointer',
+                      isSelected
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'
+                    )}
+                  >
+                    {isBn ? st.labelBn : st.labelEn}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Live Adapted Profile Summary */}
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/90 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-800">
+                {isBn ? activeProfile.descriptionBn : activeProfile.descriptionEn}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                {isBn ? activeProfile.headDesignation.nameBn : activeProfile.headDesignation.nameEn}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {activeProfile.educationLevels.map((lvl) => (
+                <span
+                  key={lvl}
+                  className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-medium text-slate-700"
+                >
+                  {isBn ? EDUCATION_LEVEL_LABELS[lvl].bn : EDUCATION_LEVEL_LABELS[lvl].en}
+                </span>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-500">
+              {isBn ? 'নিয়ন্ত্রণকারী কর্তৃপক্ষ:' : 'Regulatory Authority:'}{' '}
+              <strong className="text-slate-700">
+                {isBn ? activeProfile.regulatoryAuthorityBn : activeProfile.regulatoryAuthorityEn}
+              </strong>
+            </p>
+          </div>
+
+          <div className="pt-1">
+            <Button type="submit" className="w-full h-11">
+              <span className="flex items-center justify-center gap-2">
+                {isBn ? 'পরবর্তী: প্রতিষ্ঠানের তথ্য ও কোড' : 'Next: Institution Identity & Codes'}
+                <ArrowRight className="w-4 h-4" />
+              </span>
+            </Button>
+          </div>
+        </form>
+      )}
+
+      {/* STEP 2: Institution Basic Info & Profile-Adapted Identifiers */}
+      {step === 2 && (
+        <form onSubmit={handleNextStep1} className="space-y-4">
+          <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+            <span className="font-semibold text-slate-700">
+              {isBn ? 'নির্বাচিত প্রোফাইল:' : 'Selected Profile:'}{' '}
+              <strong className="text-indigo-700">
+                {isBn
+                  ? `${activeProfile.typeLabelBn} — ${activeProfile.subtypeLabelBn}`
+                  : `${activeProfile.typeLabelEn} — ${activeProfile.subtypeLabelEn}`}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setStep(1);
+                scrollToTop();
+              }}
+              className="text-[11px] font-bold text-indigo-600 hover:underline cursor-pointer"
+            >
+              {isBn ? 'পরিবর্তন করুন' : 'Change'}
             </button>
           </div>
 
@@ -853,37 +1085,58 @@ export default function OnboardingWizard() {
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-semibold text-slate-700">
-                  EIIN{' '}
-                  {isBn ? BN_DICT['number_optional'] : EN_DICT['number_optional']}
-                </label>
-                <span className="text-[11px] text-slate-400">
-                  {isBn ? 'শুধুমাত্র সংখ্যা' : 'Numbers only'}
-                </span>
-              </div>
-              <div className="relative">
-                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                  <GraduationCap className="h-4 w-4" />
-                </div>
-                <Input
-                  type="text"
-                  placeholder={
-                    isBn ? BN_DICT['e_g_123456'] : EN_DICT['e_g_123456']
-                  }
-                  value={instEiin}
-                  onChange={(e) => {
-                    const clean = sanitizeNumericOnly(e.target.value, 8);
-                    setInstEiin(clean);
-                    if (!isUsernameCustomized) {
-                      setUsername(clean || 'admin');
-                    }
-                  }}
-                  className="pl-10 h-10.5 font-mono"
-                />
-              </div>
+            {/* Education Board / Regulatory Authority (Profile-Adapted) */}
+            <div className="space-y-1.5 sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                {isBn ? 'শিক্ষা বোর্ড / নিয়ন্ত্রণকারী কর্তৃপক্ষ' : 'Education Board / Regulatory Authority'}
+              </label>
+              <select
+                value={instBoard}
+                onChange={(e) => setInstBoard(e.target.value)}
+                className="w-full h-10.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-800 focus:outline-none focus:border-indigo-500"
+              >
+                {activeProfile.applicableBoards.map((b) => (
+                  <option key={b.id} value={b.nameEn}>
+                    {isBn ? b.nameBn : b.nameEn}
+                  </option>
+                ))}
+              </select>
             </div>
+
+            {activeProfile.identifiers.eiin.applicable && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    {isBn ? activeProfile.identifiers.eiin.labelBn : activeProfile.identifiers.eiin.labelEn}
+                    {activeProfile.identifiers.eiin.required && (
+                      <span className="text-indigo-600"> *</span>
+                    )}
+                  </label>
+                  <span className="text-[11px] text-slate-400">
+                    {isBn ? 'শুধুমাত্র সংখ্যা' : 'Numbers only'}
+                  </span>
+                </div>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                    <GraduationCap className="h-4 w-4" />
+                  </div>
+                  <Input
+                    type="text"
+                    required={activeProfile.identifiers.eiin.required}
+                    placeholder={activeProfile.identifiers.eiin.placeholder || '123456'}
+                    value={instEiin}
+                    onChange={(e) => {
+                      const clean = sanitizeNumericOnly(e.target.value, 8);
+                      setInstEiin(clean);
+                      if (!isUsernameCustomized) {
+                        setUsername(clean || 'admin');
+                      }
+                    }}
+                    className="pl-10 h-10.5 font-mono"
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <label className="block text-xs font-semibold text-slate-700">
@@ -898,51 +1151,94 @@ export default function OnboardingWizard() {
               />
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-semibold text-slate-700">
-                  {isBn
-                    ? BN_DICT['mpo_code_optional']
-                    : EN_DICT['mpo_code_optional']}
-                </label>
-                <span className="text-[11px] text-slate-400">
-                  {isBn ? 'সংখ্যা' : 'Digits'}
-                </span>
+            {activeProfile.identifiers.mpoCode.applicable && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    {isBn ? activeProfile.identifiers.mpoCode.labelBn : activeProfile.identifiers.mpoCode.labelEn}
+                  </label>
+                  <span className="text-[11px] text-slate-400">
+                    {isBn ? 'সংখ্যা' : 'Digits'}
+                  </span>
+                </div>
+                <Input
+                  type="text"
+                  placeholder={activeProfile.identifiers.mpoCode.placeholder || '1012345678'}
+                  value={instMpoCode}
+                  onChange={(e) =>
+                    setInstMpoCode(sanitizeNumericOnly(e.target.value, 15))
+                  }
+                  className="h-10.5 font-mono"
+                />
               </div>
-              <Input
-                type="text"
-                placeholder={
-                  isBn ? BN_DICT['e_g_1012345678'] : EN_DICT['e_g_1012345678']
-                }
-                value={instMpoCode}
-                onChange={(e) =>
-                  setInstMpoCode(sanitizeNumericOnly(e.target.value, 15))
-                }
-                className="h-10.5 font-mono"
-              />
-            </div>
+            )}
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-semibold text-slate-700">
-                  {isBn
-                    ? BN_DICT['school_code_optional']
-                    : EN_DICT['school_code_optional']}
-                </label>
-                <span className="text-[11px] text-slate-400">
-                  {isBn ? 'সংখ্যা' : 'Digits'}
-                </span>
+            {activeProfile.identifiers.schoolCode.applicable && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    {isBn ? activeProfile.identifiers.schoolCode.labelBn : activeProfile.identifiers.schoolCode.labelEn}
+                  </label>
+                  <span className="text-[11px] text-slate-400">
+                    {isBn ? 'সংখ্যা' : 'Digits'}
+                  </span>
+                </div>
+                <Input
+                  type="text"
+                  placeholder={activeProfile.identifiers.schoolCode.placeholder || '1234'}
+                  value={instSchoolCode}
+                  onChange={(e) =>
+                    setInstSchoolCode(sanitizeNumericOnly(e.target.value, 10))
+                  }
+                  className="h-10.5 font-mono"
+                />
               </div>
-              <Input
-                type="text"
-                placeholder={isBn ? BN_DICT['e_g_1234'] : EN_DICT['e_g_1234']}
-                value={instSchoolCode}
-                onChange={(e) =>
-                  setInstSchoolCode(sanitizeNumericOnly(e.target.value, 10))
-                }
-                className="h-10.5 font-mono"
-              />
-            </div>
+            )}
+
+            {activeProfile.identifiers.emisCode.applicable && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isBn ? activeProfile.identifiers.emisCode.labelBn : activeProfile.identifiers.emisCode.labelEn}
+                </label>
+                <Input
+                  type="text"
+                  placeholder={activeProfile.identifiers.emisCode.placeholder || '912040101'}
+                  value={instEmisCode}
+                  onChange={(e) => setInstEmisCode(sanitizeNumericOnly(e.target.value, 15))}
+                  className="h-10.5 font-mono"
+                />
+              </div>
+            )}
+
+            {activeProfile.identifiers.collegeCode.applicable && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isBn ? activeProfile.identifiers.collegeCode.labelBn : activeProfile.identifiers.collegeCode.labelEn}
+                </label>
+                <Input
+                  type="text"
+                  placeholder={activeProfile.identifiers.collegeCode.placeholder || '1045'}
+                  value={instCollegeCode}
+                  onChange={(e) => setInstCollegeCode(sanitizeNumericOnly(e.target.value, 10))}
+                  className="h-10.5 font-mono"
+                />
+              </div>
+            )}
+
+            {activeProfile.identifiers.madrasahCode.applicable && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {isBn ? activeProfile.identifiers.madrasahCode.labelBn : activeProfile.identifiers.madrasahCode.labelEn}
+                </label>
+                <Input
+                  type="text"
+                  placeholder={activeProfile.identifiers.madrasahCode.placeholder || '18501'}
+                  value={instMadrasahCode}
+                  onChange={(e) => setInstMadrasahCode(sanitizeNumericOnly(e.target.value, 10))}
+                  className="h-10.5 font-mono"
+                />
+              </div>
+            )}
 
             <div className="space-y-1.5 sm:col-span-2 pt-1">
               <label className="block text-xs font-semibold text-slate-700">
@@ -1029,8 +1325,8 @@ export default function OnboardingWizard() {
         </form>
       )}
 
-      {/* STEP 2: Principal, Address & Contact Info */}
-      {step === 2 && (
+      {/* STEP 3: Principal, Address & Contact Info */}
+      {step === 3 && (
         <form onSubmit={handleNextStep2} className="space-y-6">
           {/* Section 1: Principal Information */}
           <div className="space-y-4">
@@ -1585,13 +1881,13 @@ export default function OnboardingWizard() {
             </div>
           </div>
 
-          {/* Action Buttons for Step 2 */}
+          {/* Action Buttons for Step 3 */}
           <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row gap-3">
             <Button
               type="button"
               variant="outline"
               onClick={() => {
-                setStep(1);
+                setStep(2);
                 scrollToTop();
               }}
               className="sm:w-1/3 h-11"
@@ -1607,8 +1903,8 @@ export default function OnboardingWizard() {
         </form>
       )}
 
-      {/* STEP 3: Admin Credentials & Complete */}
-      {step === 3 && (
+      {/* STEP 4: Admin Credentials & Complete */}
+      {step === 4 && (
         <form onSubmit={handleFinishOnboarding} className="space-y-5">
           <div className="bg-teal-50/70 border border-teal-200/70 rounded-xl px-4 py-3 text-xs sm:text-sm text-teal-900 flex items-start gap-2.5">
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-teal-600" />
@@ -1742,7 +2038,7 @@ export default function OnboardingWizard() {
               type="button"
               variant="outline"
               onClick={() => {
-                setStep(2);
+                setStep(3);
                 scrollToTop();
               }}
               className="sm:w-1/3 h-11"

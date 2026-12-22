@@ -21,6 +21,11 @@ const GOOGLE_FONT_MAP: Record<string, GoogleFontConfig> = {
  * Local 100% offline-available woff2 font assets bundled in `/fonts/`
  */
 const LOCAL_OFFLINE_FONT_FILES: Record<string, { url: string; weight: string }[]> = {
+  'Noto Serif Bengali': [
+    { url: '/fonts/noto-serif-bengali-400.woff2', weight: '400' },
+    { url: '/fonts/noto-serif-bengali-600.woff2', weight: '600' },
+    { url: '/fonts/noto-serif-bengali-700.woff2', weight: '700' }
+  ],
   Kalpurush: [{ url: '/fonts/Kalpurush.woff2', weight: '400 700' }],
   SolaimanLipi: [{ url: '/fonts/SolaimanLipi.woff2', weight: '400 700' }],
   'Noto Sans Bengali': [
@@ -34,7 +39,7 @@ const LOCAL_OFFLINE_FONT_FILES: Record<string, { url: string; weight: string }[]
   ]
 };
 
-let activeBengaliFontCache: BengaliFontFamily = 'Kalpurush';
+let activeBengaliFontCache: BengaliFontFamily = 'Noto Serif Bengali';
 let activeEnglishFontCache: EnglishFontFamily = 'Inter';
 const pdfFontCssCache = new Map<string, string>();
 
@@ -45,7 +50,7 @@ export function getActiveSystemFontFamilies(): {
   englishFont: EnglishFontFamily;
   cssFontStack: string;
 } {
-  const bnStack = `"${activeBengaliFontCache}", 'Kalpurush', 'SolaimanLipi', 'Noto Sans Bengali', sans-serif`;
+  const bnStack = `"${activeBengaliFontCache}", 'Noto Serif Bengali', 'Kalpurush', 'SolaimanLipi', 'Noto Sans Bengali', sans-serif`;
   const enStack = `"${activeEnglishFontCache}", 'Inter', sans-serif`;
   const fallbackStack =
     activeLanguageCache === 'en' ? `${enStack}, ${bnStack}` : `${bnStack}, ${enStack}`;
@@ -82,7 +87,7 @@ export function applySystemFonts(
 
   const root = document.documentElement;
 
-  const bnStack = `"${bengaliFont}", 'Kalpurush', 'SolaimanLipi', 'Noto Sans Bengali', sans-serif`;
+  const bnStack = `"${bengaliFont}", 'Noto Serif Bengali', 'Kalpurush', 'SolaimanLipi', 'Noto Sans Bengali', sans-serif`;
   const enStack = `"${englishFont}", 'Inter', sans-serif`;
   const activeStack =
     activeLanguage === 'en'
@@ -168,6 +173,7 @@ export async function buildEmbeddedFontCssForPdf(): Promise<string> {
     new Set<string>([
       activeBengaliFontCache,
       activeEnglishFontCache,
+      'Noto Serif Bengali',
       'Kalpurush',
       'Inter'
     ])

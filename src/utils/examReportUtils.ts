@@ -186,27 +186,35 @@ export function formatStudentResultStatus(
   if (excludeAbsent) {
     if (writtenFailCount > 0) {
       return isBn
-        ? `অকৃতকার্য: ${num(writtenFailCount)}`
+        ? `${compact ? 'অকৃত' : 'অকৃতকার্য'}: ${num(writtenFailCount)}`
         : `${compact ? 'Fail' : 'Failed'}: ${writtenFailCount}`;
     }
     if (absentCount > 0) {
       return isBn
-        ? `অনুপস্থিত: ${num(absentCount)}`
+        ? `${compact ? 'অনু' : 'অনুপস্থিত'}: ${num(absentCount)}`
         : `${compact ? 'Abs' : 'Absent'}: ${absentCount}`;
     }
-    return isBn ? 'অকৃতকার্য' : compact ? 'Fail' : 'Failed';
+    return isBn ? (compact ? 'অকৃত' : 'অকৃতকার্য') : compact ? 'Fail' : 'Failed';
   }
 
   const parts: string[] = [];
   if (writtenFailCount > 0) {
-    parts.push(isBn ? `অকৃতকার্য: ${num(writtenFailCount)}` : `Failed: ${writtenFailCount}`);
+    parts.push(
+      isBn
+        ? `${compact ? 'অকৃত' : 'অকৃতকার্য'}: ${num(writtenFailCount)}`
+        : `${compact ? 'Fail' : 'Failed'}: ${writtenFailCount}`
+    );
   }
   if (absentCount > 0) {
-    parts.push(isBn ? `অনুপস্থিত: ${num(absentCount)}` : `Absent: ${absentCount}`);
+    parts.push(
+      isBn
+        ? `${compact ? 'অনু' : 'অনুপস্থিত'}: ${num(absentCount)}`
+        : `${compact ? 'Abs' : 'Absent'}: ${absentCount}`
+    );
   }
 
   if (parts.length > 0) return parts.join(', ');
-  return isBn ? 'অকৃতকার্য' : 'Failed';
+  return isBn ? (compact ? 'অকৃত' : 'অকৃতকার্য') : compact ? 'Fail' : 'Failed';
 }
 
 /**

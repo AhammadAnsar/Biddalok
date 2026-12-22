@@ -38,7 +38,7 @@ interface MarkEntryGridProps {
   students: Student[];
   gradingRules: GradingRule[];
   existingResults: ExamResultEntry[];
-  onAutoSave: (entries: ExamResultEntry[]) => void;
+  onAutoSave: (entries: ExamResultEntry[], clearedIds?: string[]) => void;
   isBn: boolean;
 }
 
@@ -228,19 +228,38 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
     setLastSavedTime(new Date().toLocaleTimeString('en-US', { hour12: true }));
   }, [examId, subject.id, subCode, studentIdsSignature, isStudentAbsentInExam, isContinuousSub]);
 
-  // Execute Auto Save
+  // Execute Auto Save (handles both upserts and explicit deletions when a student's marks are cleared)
   const triggerAutoSave = useCallback(
     (updatedState: Record<string, SubjectScoreBreakdown>) => {
       setSaveStatus('saving');
 
       const entries: ExamResultEntry[] = [];
+      const clearedIds: string[] = [];
+      const normCode = String(subCode || '').trim();
+
       students.forEach(st => {
         const isSystemAbsent = isStudentAbsentInExam(examId, st.id, subject.id || subCode);
         const scores = updatedState[st.id] || emptyScores();
         const hasAnyValue =
           isSystemAbsent ||
           activeFields.some(f => scores[f] !== null && scores[f] !== '' && scores[f] !== undefined);
-        if (!hasAnyValue) return;
+        if (!hasAnyValue) {
+          // Collect any previously persisted record IDs for this student + exam + subject so they are deleted atomically
+          const matchingExisting = existingResults.filter(
+            r =>
+              r.examId === examId &&
+              r.studentId === st.id &&
+              (r.subjectId === subject.id ||
+                (normCode !== '' &&
+                  (r.subjectId === normCode ||
+                    r.subjectCode === normCode ||
+                    String(r.subjectId || '').endsWith(`_${normCode}`))))
+          );
+          matchingExisting.forEach(r => {
+            if (r.id) clearedIds.push(r.id);
+          });
+          return;
+        }
 
         const isAbsent = isSystemAbsent || activeFields.some(f => scores[f] === 'A');
         const isWithheld = !isSystemAbsent && activeFields.some(f => scores[f] === 'W');
@@ -302,7 +321,7 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
         });
       });
 
-      onAutoSave(entries);
+      onAutoSave(entries, clearedIds);
       setSaveStatus('saved');
       setLastSavedTime(new Date().toLocaleTimeString('en-US', { hour12: true }));
     },
@@ -320,7 +339,8 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
       subCode,
       isStudentAbsentInExam,
       isContinuousSub,
-      activeSchema.signature
+      activeSchema.signature,
+      existingResults
     ]
   );
 

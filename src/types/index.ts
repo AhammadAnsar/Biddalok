@@ -66,13 +66,49 @@ export interface AppModuleDefinition {
  path: string;
 }
 
+export type InstitutionType =
+ | 'primary'
+ | 'secondary'
+ | 'school_and_college'
+ | 'college'
+ | 'madrasah';
+
+export type InstitutionSubtype =
+ | 'government'
+ | 'kindergarten'
+ | 'mpo'
+ | 'private'
+ | 'ebtedayee'
+ | 'dakhil'
+ | 'alim';
+
+export type EducationLevel =
+ | 'pre_primary'
+ | 'primary'
+ | 'junior_secondary'
+ | 'secondary'
+ | 'higher_secondary'
+ | 'ebtedayee'
+ | 'dakhil'
+ | 'alim';
+
 export interface Institution {
  id?: string;
  name: string; // Used as primary/English name
  nameBn?: string;
+ institutionType?: InstitutionType;
+ institutionSubtype?: InstitutionSubtype;
+ educationLevels?: EducationLevel[];
+ institutionProfileVersion?: number;
+ institutionProfileConfirmed?: boolean;
+ institutionProfileConfirmedAt?: string;
+ regulatoryAuthority?: string;
  eiin: string;
  mpoCode?: string;
  schoolCode?: string;
+ emisCode?: string;
+ collegeCode?: string;
+ madrasahCode?: string;
  address: string; // Used as primary/English address
  addressBn?: string;
  established: string;

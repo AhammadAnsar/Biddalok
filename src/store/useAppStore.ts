@@ -145,6 +145,7 @@ import { STANDARD_COMMITTEE_PRESETS } from '../data/defaultCommitteeData';
 import { defaultMasterBanks } from '../data/defaultBankMasterData';
 import { defaultExamTerms, defaultSubjects, defaultGradingRules, defaultAdmitCardSettings, defaultMarksheetSettings } from '../data/defaultExamData';
 import { defaultMasterSubjects, defaultCurriculums, defaultCurriculumMappings, defaultCurriculumId, ensureNctb2025CurriculumSeed, computeCanonicalCurriculumMappingKey, deduplicateCurriculumMappings } from '../data/defaultCurriculumData';
+import { getInstitutionProfile, INSTITUTION_PROFILE_SCHEMA_VERSION, buildClassesForInstitutionProfile } from '../constants/institutionProfiles';
 import { asyncNonBlockingStorage, storageQueueManager, StorageStatus, createSafeJsonStorage } from './asyncStorage';
 import { 
  syncStudentToDexie, 
@@ -285,6 +286,11 @@ export interface AppState {
  
  institution: Institution;
  updateInstitution: (data: Partial<Institution>) => void;
+ applyInstitutionProfile: (
+   type: import('../types').InstitutionType,
+   subtype: import('../types').InstitutionSubtype,
+   options?: { seedClassesIfEmpty?: boolean; markConfirmed?: boolean }
+ ) => void;
 
  learnedLocations: LocationItem[];
  learnLocation: (loc: LocationItem | Omit<LocationItem, 'id'>) => void;
@@ -624,7 +630,7 @@ export interface AppState {
  deleteExamResult: (id: string) => void;
  bulkAddExamResults: (results: ExamResult[]) => void;
  bulkUpdateExamResults: (results: ExamResult[]) => void;
- saveExamResults: (results: ExamResult[]) => void;
+ saveExamResults: (results: ExamResult[], deletedIds?: string[]) => void;
  bulkDeleteExamResults: (ids: string[]) => void;
  clearAllExamResults: () => void;
 
@@ -971,7 +977,7 @@ export const defaultStaffIdCardSettings: StaffIdCardSettings = {
  mutedTextColor: "#53635e",
  dangerColor: "#cf2437",
  borderColor: "#d9e2de",
- fontFamily: "'Hind Siliguri', 'Noto Sans Bengali', 'Nirmala UI', sans-serif",
+ fontFamily: "var(--font-bengali, 'Noto Serif Bengali'), 'Noto Sans Bengali', sans-serif",
  baseFontSize: "2mm",
  lineHeight: "1.22",
  schoolNameSize: "2em",
@@ -1118,7 +1124,7 @@ export const defaultStudentIdCardSettings: StudentIdCardSettings = {
 };
 
 export const defaultSystemFontSettings: SystemFontSettings = {
- defaultBengaliFont: 'Hind Siliguri',
+ defaultBengaliFont: 'Noto Serif Bengali',
  defaultEnglishFont: 'Inter',
  enableFontSmooth: true,
 };
@@ -1420,6 +1426,38 @@ export const useAppStore = create<AppState>()(
     const next = { ...(state.institution || defaultInstitution), ...data };
     DatabaseProvider.saveSettings('institution', next).catch(e => console.warn('Desktop institution sync error:', e));
     return { institution: next };
+  }),
+ applyInstitutionProfile: (type, subtype, options = {}) =>
+  set((state) => {
+    const profile = getInstitutionProfile(type, subtype);
+    const curInst = state.institution || defaultInstitution;
+    const nextInst: Institution = {
+      ...curInst,
+      institutionType: profile.type,
+      institutionSubtype: profile.subtype,
+      educationLevels: [...profile.educationLevels],
+      regulatoryAuthority: profile.regulatoryAuthorityEn,
+      board: curInst.board || profile.defaultBoard,
+      headmasterTitle: curInst.headmasterTitle || profile.headDesignation.nameEn,
+      headmasterTitleBn: curInst.headmasterTitleBn || profile.headDesignation.nameBn,
+      headmasterDesignationId: curInst.headmasterDesignationId || profile.headDesignation.id,
+      institutionProfileVersion: INSTITUTION_PROFILE_SCHEMA_VERSION,
+      institutionProfileConfirmed: options.markConfirmed ?? true,
+      institutionProfileConfirmedAt: new Date().toISOString()
+    };
+    DatabaseProvider.saveSettings('institution', nextInst).catch(e => console.warn('Desktop institution profile sync error:', e));
+
+    const patch: Partial<AppState> = { institution: nextInst };
+    if (options.seedClassesIfEmpty) {
+      const hasExistingStudents = (state.students || []).length > 0;
+      if (!hasExistingStudents) {
+        const profileClasses = buildClassesForInstitutionProfile(profile);
+        patch.academicClasses = profileClasses;
+        syncClassesToDexie(profileClasses).catch(() => {});
+        DatabaseProvider.saveSettings('academicClasses', profileClasses).catch(() => {});
+      }
+    }
+    return patch;
   }),
  learnedLocations: [...defaultDivisions, ...defaultDistricts, ...defaultUpazilas, ...defaultUnions],
  learnLocation: (loc) => set((state) => {
@@ -4636,20 +4674,27 @@ export const useAppStore = create<AppState>()(
  return { examResults: updatedResults };
  });
  },
- saveExamResults: (results) => {
- set((state) => {
- const linked = results.map(r => linkExamResultIds(r, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions }));
- const current = [...(state.examResults || [])];
- linked.forEach(res => {
- const idx = current.findIndex(r => r.id === res.id || (r.examId === res.examId && r.subjectId === res.subjectId && r.studentId === res.studentId));
- if (idx >= 0) {
- current[idx] = { ...current[idx], ...res };
- } else {
- current.unshift(res);
+ saveExamResults: (results, deletedIds = []) => {
+ const uniqueDeletedIds = Array.from(new Set((deletedIds || []).filter(Boolean)));
+ if (uniqueDeletedIds.length > 0) {
+   safePersist('examResults', 'delete', deleteExamResultsFromDexie(uniqueDeletedIds));
  }
- });
- safePersist('examResults', 'sync', syncExamResultsToDexie(current));
- return { examResults: current };
+ set((state) => {
+   const deleteSet = new Set(uniqueDeletedIds);
+   const linked = results.map(r => linkExamResultIds(r, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions }));
+   const current = (state.examResults || []).filter(r => !deleteSet.has(r.id));
+   linked.forEach(res => {
+     const idx = current.findIndex(r => r.id === res.id || (r.examId === res.examId && r.subjectId === res.subjectId && r.studentId === res.studentId));
+     if (idx >= 0) {
+       current[idx] = { ...current[idx], ...res };
+     } else {
+       current.unshift(res);
+     }
+   });
+   if (linked.length > 0) {
+     safePersist('examResults', 'sync', syncExamResultsToDexie(linked));
+   }
+   return { examResults: current };
  });
  },
  bulkDeleteExamResults: (ids) => {

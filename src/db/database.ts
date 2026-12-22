@@ -847,12 +847,113 @@ export async function deleteStudentFromDexie(id: string): Promise<void> {
   }
 }
 
+const EXAM_RESULT_TOMBSTONE_KEY = 'examResultTombstones';
+const EXAM_RESULT_TOMBSTONE_LS_KEY = 'biddalok_exam_result_tombstones_v1';
+
+function readLocalTombstones(): Record<string, string> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(EXAM_RESULT_TOMBSTONE_LS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalTombstones(map: Record<string, string>): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(EXAM_RESULT_TOMBSTONE_LS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+/**
+ * Returns the set of tombstoned examResult IDs so hydration/sync never resurrects deleted marks.
+ */
+export async function getExamResultTombstones(): Promise<Set<string>> {
+  const combined: Record<string, string> = { ...readLocalTombstones() };
+  try {
+    const { DatabaseProvider } = await import('./DatabaseProvider');
+    const persisted = await DatabaseProvider.getSettings(EXAM_RESULT_TOMBSTONE_KEY);
+    if (persisted && typeof persisted === 'object' && !Array.isArray(persisted)) {
+      Object.assign(combined, persisted);
+    }
+  } catch {
+    // fallback to localStorage tombstones
+  }
+  return new Set(Object.keys(combined));
+}
+
+export async function recordExamResultTombstones(ids: string[]): Promise<void> {
+  if (!ids || ids.length === 0) return;
+  const now = new Date().toISOString();
+  const map = readLocalTombstones();
+  for (const id of ids) {
+    if (id) map[id] = now;
+  }
+  writeLocalTombstones(map);
+  try {
+    const { DatabaseProvider } = await import('./DatabaseProvider');
+    const existing = await DatabaseProvider.getSettings(EXAM_RESULT_TOMBSTONE_KEY);
+    const merged: Record<string, string> = {
+      ...(existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {}),
+      ...map
+    };
+    await DatabaseProvider.saveSettings(EXAM_RESULT_TOMBSTONE_KEY, merged);
+  } catch {
+    // localStorage tombstone remains intact
+  }
+}
+
+export async function clearExamResultTombstones(ids: string[]): Promise<void> {
+  if (!ids || ids.length === 0) return;
+  const map = readLocalTombstones();
+  let changed = false;
+  for (const id of ids) {
+    if (id && id in map) {
+      delete map[id];
+      changed = true;
+    }
+  }
+  if (changed) writeLocalTombstones(map);
+  try {
+    const { DatabaseProvider } = await import('./DatabaseProvider');
+    const existing = await DatabaseProvider.getSettings(EXAM_RESULT_TOMBSTONE_KEY);
+    if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+      let dbChanged = false;
+      const next = { ...existing };
+      for (const id of ids) {
+        if (id && id in next) {
+          delete next[id];
+          dbChanged = true;
+        }
+      }
+      if (dbChanged) {
+        await DatabaseProvider.saveSettings(EXAM_RESULT_TOMBSTONE_KEY, next);
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
 /**
  * Fast bulk sync of exam results (Dual-Write: Dexie IndexedDB + Crash-Safe Electron SQLite)
  */
 export async function syncExamResultsToDexie(results: ExamResult[]): Promise<void> {
   if (!results || results.length === 0) return;
   const normalized = results.map(normalizeExamResultForDexie);
+
+  // If a previously deleted mark is explicitly re-entered, clear its tombstone
+  const reenteredIds = normalized.map(r => r.id).filter(Boolean);
+  if (reenteredIds.length > 0) {
+    await clearExamResultTombstones(reenteredIds).catch(() => {});
+  }
+
   try {
     await db.examResults.bulkPut(normalized);
   } catch (err) {
@@ -872,12 +973,18 @@ export async function syncExamResultsToDexie(results: ExamResult[]): Promise<voi
 }
 
 /**
- * Fast bulk delete of exam results (Dual-Write: Dexie IndexedDB + Electron SQLite)
+ * Fast bulk delete of exam results (Dual-Write: Tombstone + Dexie IndexedDB + Electron SQLite)
  */
 export async function deleteExamResultsFromDexie(ids: string[]): Promise<void> {
   if (!ids || ids.length === 0) return;
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+
+  // Record deletion tombstones first so interrupted sync/hydration never resurrects cleared marks
+  await recordExamResultTombstones(uniqueIds).catch(() => {});
+
   try {
-    await db.examResults.bulkDelete(ids);
+    await db.examResults.bulkDelete(uniqueIds);
   } catch (err) {
     console.warn('[DexieSync] Failed to bulk delete exam results:', err);
   }
@@ -886,7 +993,7 @@ export async function deleteExamResultsFromDexie(ids: string[]): Promise<void> {
     const { isDesktopApp } = await import('../store/sqliteBridge');
     if (isDesktopApp()) {
       const { DatabaseProvider } = await import('./DatabaseProvider');
-      await DatabaseProvider.bulkDelete('examResults', ids);
+      await DatabaseProvider.bulkDelete('examResults', uniqueIds);
     }
   } catch (err) {
     console.warn('[SQLiteSync] Failed to mirror exam result deletion to SQLite:', err);

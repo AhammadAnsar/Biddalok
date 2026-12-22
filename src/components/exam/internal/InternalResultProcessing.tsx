@@ -347,8 +347,8 @@ export const InternalResultProcessing: React.FC<InternalResultProcessingProps> =
     academicGroups
   ]);
 
-  const handleAutoSave = (newEntries: ExamResultEntry[]) => {
-    saveExamResults(newEntries);
+  const handleAutoSave = (newEntries: ExamResultEntry[], clearedIds?: string[]) => {
+    saveExamResults(newEntries, clearedIds);
   };
 
   const selectedGroupLabel = useMemo(() => {

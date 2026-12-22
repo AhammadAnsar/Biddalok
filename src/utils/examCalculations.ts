@@ -703,21 +703,19 @@ export function calculateStudentExamSummary(
   ).length;
   const hasIncompleteMarks = notEnteredSubjectCount > 0;
 
-  // In 'final' mode, unentered compulsory marks are evaluated under absence policy
-  // without mutating or converting stored DB records to numeric zero.
+  // During result processing, any applicable compulsory subject without entered marks
+  // is evaluated under absence policy without mutating stored DB records to numeric zero.
+  // Absent & unentered subjects are counted exclusively in absentSubjectCount — NEVER double-counted
+  // inside failedWrittenSubjectCount.
   const effectiveAbsentUnits = logicalRegularUnits.filter(
-    u => u.isAbsent || (evaluationMode === 'final' && !u.isWithheld && u.isMissing)
+    u => u.isAbsent || (!u.isWithheld && u.isMissing)
   );
   const hasAbsentRegular = effectiveAbsentUnits.length > 0;
   const hasWithheldRegular = logicalRegularUnits.some(u => u.isWithheld);
 
   const absentSubjectCount = effectiveAbsentUnits.length;
   const failedWrittenSubjectCount = logicalRegularUnits.filter(
-    u =>
-      !u.isAbsent &&
-      !u.isWithheld &&
-      !u.isPassed &&
-      !(evaluationMode === 'final' && u.isMissing)
+    u => !u.isAbsent && !u.isWithheld && !u.isMissing && !u.isPassed
   ).length;
   const withheldSubjectCount = logicalRegularUnits.filter(u => u.isWithheld).length;
   const failedSubjectCount = failedWrittenSubjectCount + absentSubjectCount + withheldSubjectCount;
@@ -798,12 +796,13 @@ export function calculateStudentExamSummary(
  * Centralized Merit Ranking Engine (Single Source of Truth across all reports & dashboards).
  *
  * Mandatory 3-Tier Pass-First Hierarchy (applies to BOTH 'total_marks' and 'gpa' policies):
- *  - Tier 0: Passed ALL compulsory subjects (`isPassed === true`)
- *  - Tier 1: Failed 1+ compulsory subjects (participated in exam)
+ *  - Tier 0: Passed ALL compulsory subjects (`isPassed === true`, `failedSubjectCount === 0`)
+ *  - Tier 1: Failed/absent in 1+ compulsory subjects (participated in exam)
  *  - Tier 2: Ineligible / completely absent / unentered / withheld (`rank: 0`)
  *
- * Within Tier 0 & Tier 1, ranks descending by the configured `basis` ('total_marks' or 'gpa'),
- * then resolves ties deterministically via `tieBreakerOrder`.
+ * Ranking Policy within eligible tiers:
+ *  - `'total_marks'`: Primary = `failedSubjectCount` ASC (0 -> 1 -> 2 -> 3...), Secondary = `totalObtained` DESC, then deterministic `tieBreakerOrder`.
+ *  - `'gpa'`: Primary = `gpa` DESC, then deterministic `tieBreakerOrder`.
  */
 export function calculateClassMeritList(
   summaries: StudentExamSummary[],
@@ -847,12 +846,20 @@ export function calculateClassMeritList(
     if (tierA !== tierB) return tierA - tierB;
 
     if (tierA !== 2) {
-      // Primary ranking metric within eligible tier
-      const primaryDiff =
-        policy.basis === 'gpa'
-          ? b.gpa - a.gpa
-          : b.totalObtained - a.totalObtained;
-      if (primaryDiff !== 0) return primaryDiff;
+      if (policy.basis === 'total_marks') {
+        // Mandatory Total Marks Priority:
+        // 1. Failed subject count ASC (0 -> 1 -> 2 -> 3 ...)
+        // 2. Total obtained marks DESC
+        const failDiff = a.failedSubjectCount - b.failedSubjectCount;
+        if (failDiff !== 0) return failDiff;
+
+        const marksDiff = b.totalObtained - a.totalObtained;
+        if (marksDiff !== 0) return marksDiff;
+      } else {
+        // Existing GPA-based ranking logic preserved intact
+        const gpaDiff = b.gpa - a.gpa;
+        if (gpaDiff !== 0) return gpaDiff;
+      }
 
       // Deterministic configurable tie-breakers
       for (const tb of policy.tieBreakerOrder) {
