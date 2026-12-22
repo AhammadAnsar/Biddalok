@@ -3,9 +3,11 @@ import {
   CurriculumSubjectMapping,
   ExamResult,
   ExamTerm,
+  MasterSubject,
   SubjectItem
 } from '../types';
 import { isClassMatch } from './academicRelations';
+import { resolveLocalizedSubjectName } from './localizationResolver';
 
 export type AssessmentComponentKey = 'cq' | 'mcq' | 'practical' | 'continuous' | 'cw' | 'ct';
 
@@ -277,6 +279,13 @@ export function detectAssessmentReconciliationConflicts(params: {
   };
 }
 
+export interface ComponentOverflowDetail {
+  component: AssessmentComponentKey;
+  maxAllowed: number;
+  maxFound: number;
+  affectedCount: number;
+}
+
 export interface UnreconciledExamSubjectConflict {
   subjectId: string;
   subjectCode: string;
@@ -285,7 +294,47 @@ export interface UnreconciledExamSubjectConflict {
   affectedStudentCount: number;
   obsoleteComponents: AssessmentComponentKey[];
   overflowCount: number;
+  overflowDetails: ComponentOverflowDetail[];
   affectedResultIds: string[];
+  subject: SubjectItem | CurriculumSubjectMapping;
+  activeSchema: ActiveAssessmentSchema;
+}
+
+const COMPONENT_SHORT_LABEL: Record<AssessmentComponentKey, { bn: string; en: string }> = {
+  cq: { bn: 'CQ', en: 'CQ' },
+  mcq: { bn: 'MCQ', en: 'MCQ' },
+  practical: { bn: 'ব্যবহারিক (Prac)', en: 'Prac' },
+  continuous: { bn: 'ধারাবাহিক (CA)', en: 'Continuous' },
+  cw: { bn: 'শ্রেণির কাজ (CW)', en: 'CW' },
+  ct: { bn: 'শ্রেণি অভীক্ষা (CT)', en: 'CT' }
+};
+
+/**
+ * Produces a concise, human-readable diagnosis of the exact conflict(s) for a subject.
+ */
+export function formatConflictSummary(
+  conflict: UnreconciledExamSubjectConflict,
+  isBn: boolean
+): string {
+  const parts: string[] = [];
+  if (conflict.obsoleteComponents.length > 0) {
+    const labels = conflict.obsoleteComponents
+      .map((k) => (isBn ? COMPONENT_SHORT_LABEL[k].bn : COMPONENT_SHORT_LABEL[k].en))
+      .join(', ');
+    parts.push(isBn ? `অকার্যকর কম্পোনেন্ট: ${labels}` : `Obsolete components: ${labels}`);
+  }
+  if (conflict.overflowDetails.length > 0) {
+    const details = conflict.overflowDetails
+      .map((d) => {
+        const lbl = isBn ? COMPONENT_SHORT_LABEL[d.component].bn : COMPONENT_SHORT_LABEL[d.component].en;
+        return isBn
+          ? `${lbl} পূর্ণমান ${d.maxAllowed} অতিক্রম (পাওয়া গেছে ${d.maxFound})`
+          : `${lbl} exceeds max ${d.maxAllowed} (found ${d.maxFound})`;
+      })
+      .join('; ');
+    parts.push(details);
+  }
+  return parts.join(' • ');
 }
 
 /**
@@ -297,8 +346,9 @@ export function detectExamUnreconciledConflicts(params: {
   examId: string;
   subjects: (SubjectItem | CurriculumSubjectMapping)[];
   examResults: ExamResult[];
+  masterSubjects?: MasterSubject[];
 }): UnreconciledExamSubjectConflict[] {
-  const { examId, subjects = [], examResults = [] } = params;
+  const { examId, subjects = [], examResults = [], masterSubjects = [] } = params;
   const termResults = examResults.filter((r) => r.examId === examId);
   const allKeys: AssessmentComponentKey[] = ['cq', 'mcq', 'practical', 'continuous', 'cw', 'ct'];
   const conflicts: UnreconciledExamSubjectConflict[] = [];
@@ -318,6 +368,7 @@ export function detectExamUnreconciledConflicts(params: {
     );
 
     const obsoleteSet = new Set<AssessmentComponentKey>();
+    const overflowMap = new Map<AssessmentComponentKey, ComponentOverflowDetail>();
     const affectedIds: string[] = [];
     const affectedStudents = new Set<string>();
     let overflowCount = 0;
@@ -330,8 +381,8 @@ export function detectExamUnreconciledConflicts(params: {
         if (val !== undefined && val !== null && Number(val) > 0) {
           const maxAllowed = schema.components[k] ?? 0;
           if (maxAllowed === 0) {
-            // Legacy continuous total is allowed ONLY if no cw/ct split exists and subject is continuous
-            if (k === 'continuous' && schema.isContinuous && r.cwMarksObtained === undefined && r.ctMarksObtained === undefined) {
+            // On Continuous Assessment subjects, `continuous` is the derived total of CW+Prac+CT — never an obsolete conflict!
+            if (k === 'continuous' && schema.isContinuous) {
               return;
             }
             obsoleteSet.add(k);
@@ -339,6 +390,18 @@ export function detectExamUnreconciledConflicts(params: {
           } else if (Number(val) > maxAllowed) {
             overflowCount += 1;
             rowConflict = true;
+            const prev = overflowMap.get(k);
+            if (prev) {
+              prev.affectedCount += 1;
+              if (Number(val) > prev.maxFound) prev.maxFound = Number(val);
+            } else {
+              overflowMap.set(k, {
+                component: k,
+                maxAllowed,
+                maxFound: Number(val),
+                affectedCount: 1
+              });
+            }
           }
         }
       });
@@ -353,12 +416,15 @@ export function detectExamUnreconciledConflicts(params: {
       conflicts.push({
         subjectId: sub.id,
         subjectCode: code,
-        subjectName: sub.name,
-        subjectNameBn: sub.nameBn || sub.name,
+        subjectName: resolveLocalizedSubjectName(sub, masterSubjects, false),
+        subjectNameBn: resolveLocalizedSubjectName(sub, masterSubjects, true),
         affectedStudentCount: affectedStudents.size,
         obsoleteComponents: Array.from(obsoleteSet),
         overflowCount,
-        affectedResultIds: affectedIds
+        overflowDetails: Array.from(overflowMap.values()),
+        affectedResultIds: affectedIds,
+        subject: sub,
+        activeSchema: schema
       });
     }
   });

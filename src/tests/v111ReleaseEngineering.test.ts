@@ -359,4 +359,121 @@ describe('Biddalok v1.1.1 — Exam Module & Release Engineering', () => {
     expect(typeof CURRENT_SCHEMA_VERSION).toBe('number');
     expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(6);
   });
+
+  // ---------------------------------------------------------------------------
+  // 8. Specific Conflict Diagnostics, Zero CA False Positives & 1-Click Auto-Fix
+  // ---------------------------------------------------------------------------
+  it('does not flag derived continuous total on CA subjects, reports specific overflow details, and resolves via autoFixExamAssessmentConflicts', () => {
+    setSecurityBypassForTesting(true);
+    const bangla2: CurriculumSubjectMapping = {
+      id: 'csm_7_102',
+      curriculumId: 'curr_1',
+      className: 'Class 7',
+      classId: 'cls_seven',
+      subjectCode: '102',
+      name: '102', // broken code-like name should resolve from masterSubjects
+      nameBn: 'বাংলা ২য় পত্র',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 35,
+      mcqMarks: 15,
+      subjectType: 'compulsory'
+    };
+    const agriCa: CurriculumSubjectMapping = {
+      id: 'csm_7_134',
+      curriculumId: 'curr_1',
+      className: 'Class 7',
+      classId: 'cls_seven',
+      subjectCode: '134',
+      name: 'Agriculture Studies',
+      nameBn: 'কৃষি শিক্ষা',
+      fullMarks: 50,
+      passMarks: 17,
+      mcqMarks: 0,
+      classWorkMarks: 20,
+      practicalMarks: 10,
+      classTestMarks: 20,
+      passLogic: 'continuous_non_gpa',
+      subjectType: 'continuous_assessment'
+    };
+
+    const masterWith102: MasterSubject[] = [
+      ...mockMasterSubjects,
+      { id: 'ms_102', code: '102', name: 'Bangla 2nd Paper', nameBn: 'বাংলা ২য় পত্র', category: 'compulsory' }
+    ];
+
+    const seededResults: ExamResult[] = [
+      // Overflow on 102 (CQ=42 > max 35)
+      { id: 'af_1', examId: 'ex_af', studentId: 'st_1', subjectId: 'csm_7_102', subjectCode: '102', cqMarksObtained: 42, mcqMarksObtained: 12 },
+      // Valid CA record with derived continuous=38 (MUST NOT trigger false-positive CONTINUOUS conflict!)
+      { id: 'af_2', examId: 'ex_af', studentId: 'st_1', subjectId: 'csm_7_134', subjectCode: '134', cwMarksObtained: 16, practicalMarksObtained: 8, ctMarksObtained: 14, continuousMarksObtained: 38 },
+      // Real obsolete MCQ=18 on CA record
+      { id: 'af_3', examId: 'ex_af', studentId: 'st_2', subjectId: 'csm_7_134', subjectCode: '134', mcqMarksObtained: 18, cwMarksObtained: 15, practicalMarksObtained: 8, ctMarksObtained: 12, continuousMarksObtained: 35 }
+    ];
+
+    const conflicts = detectExamUnreconciledConflicts({
+      examId: 'ex_af',
+      subjects: [bangla2, agriCa],
+      examResults: seededResults,
+      masterSubjects: masterWith102
+    });
+    expect(conflicts.length).toBe(2);
+
+    const c102 = conflicts.find((c) => c.subjectCode === '102')!;
+    expect(c102.subjectName).toBe('Bangla 2nd Paper');
+    expect(c102.overflowDetails.length).toBe(1);
+    expect(c102.overflowDetails[0]).toMatchObject({ component: 'cq', maxAllowed: 35, maxFound: 42 });
+
+    const c134 = conflicts.find((c) => c.subjectCode === '134')!;
+    expect(c134.obsoleteComponents).toEqual(['mcq']); // NO false-positive 'continuous'!
+    expect(c134.affectedStudentCount).toBe(1); // Only st_2, NOT st_1!
+
+    // Run 1-click transactional Auto-Fix via store
+    useAppStore.setState({
+      examResults: seededResults,
+      masterSubjects: masterWith102,
+      examTerms: [{ id: 'ex_af', name: 'Half Yearly', nameBn: 'অর্ধ-বার্ষিক', year: '2026', termCode: 't1', status: 'ongoing' }]
+    });
+
+    const fixRes = useAppStore.getState().autoFixExamAssessmentConflicts({
+      examId: 'ex_af',
+      subjects: [bangla2, agriCa]
+    });
+    expect(fixRes.success).toBe(true);
+    expect(fixRes.fixedSubjectCount).toBe(2);
+    expect(fixRes.clampedCount).toBe(1);
+    expect(fixRes.snapshotId).toBeTruthy();
+
+    // After Auto-Fix, ZERO conflicts must remain!
+    const remaining = detectExamUnreconciledConflicts({
+      examId: 'ex_af',
+      subjects: [bangla2, agriCa],
+      examResults: useAppStore.getState().examResults,
+      masterSubjects: masterWith102
+    });
+    expect(remaining.length).toBe(0);
+  });
+
+  // ---------------------------------------------------------------------------
+  // 9. Version Upgrade Welcome Modal Detection
+  // ---------------------------------------------------------------------------
+  it('shows upgrade welcome message when transitioning from an older version and suppresses on fresh install or same version', async () => {
+    const { evaluateVersionUpgradeState } = await import('../components/ui/VersionUpgradeWelcomeModal');
+
+    expect(
+      evaluateVersionUpgradeState({ storedVersion: '1.1.0', currentVersion: '1.1.1', hasExistingWorkspaceData: true })
+    ).toEqual({ shouldShow: true, previousVersion: '1.1.0' });
+
+    expect(
+      evaluateVersionUpgradeState({ storedVersion: '1.1.1', currentVersion: '1.1.1', hasExistingWorkspaceData: true })
+    ).toEqual({ shouldShow: false, previousVersion: null });
+
+    expect(
+      evaluateVersionUpgradeState({ storedVersion: null, currentVersion: '1.1.1', hasExistingWorkspaceData: false })
+    ).toEqual({ shouldShow: false, previousVersion: null });
+
+    expect(
+      evaluateVersionUpgradeState({ storedVersion: null, currentVersion: '1.1.1', hasExistingWorkspaceData: true })
+    ).toEqual({ shouldShow: true, previousVersion: '1.1.0' });
+  });
 });

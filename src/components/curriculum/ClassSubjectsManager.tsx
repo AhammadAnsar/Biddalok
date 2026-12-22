@@ -55,9 +55,24 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  // Selected class
  const academicClasses = useAppStore(state => state.academicClasses) || []; const classList = academicClasses.map(c => ({ id: c.id, labelBn: c.nameBn || c.name, labelEn: c.nameEn || c.name }));
 
- const [selectedClass, setSelectedClass] = useState<string>(() => classList[0]?.id || 'cls_six');
+ const [selectedClass, setSelectedClass] = useState<string>(() => {
+   if (typeof window !== 'undefined') {
+     const rawQuery = window.location.search || (window.location.hash.includes('?') ? window.location.hash.slice(window.location.hash.indexOf('?')) : '');
+     const urlClassId = new URLSearchParams(rawQuery).get('classId');
+     if (urlClassId && classList.some((c) => c.id === urlClassId)) {
+       return urlClassId;
+     }
+   }
+   return classList[0]?.id || 'cls_six';
+ });
  const [selectedGroup, setSelectedGroup] = useState<string>('all');
- const [searchQuery, setSearchQuery] = useState<string>('');
+ const [searchQuery, setSearchQuery] = useState<string>(() => {
+   if (typeof window !== 'undefined') {
+     const rawQuery = window.location.search || (window.location.hash.includes('?') ? window.location.hash.slice(window.location.hash.indexOf('?')) : '');
+     return new URLSearchParams(rawQuery).get('subjectCode') || '';
+   }
+   return '';
+ });
 
  // Modals state
  const [isEditModalOpen, setIsEditModalOpen] = useState(false);

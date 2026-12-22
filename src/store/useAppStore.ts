@@ -98,6 +98,7 @@ import {
   applyAssessmentReconciliationPlan,
   AssessmentReconciliationReport,
   ComponentMigrationMap,
+  detectExamUnreconciledConflicts,
   ReconciliationStrategy
 } from '../utils/assessmentReconciliation';
 import { DEFAULT_AUTHORITY_LOGO_SLOTS, mergeAuthorityLogoSlots } from '../constants/authorityLogos';
@@ -600,6 +601,19 @@ export interface AppState {
   deletedCount: number;
   clampedCount: number;
   skippedPublishedCount: number;
+  snapshotId?: string;
+  error?: string;
+ };
+ autoFixExamAssessmentConflicts: (params: {
+  examId: string;
+  subjects: (SubjectItem | CurriculumSubjectMapping)[];
+  targetSubjectIds?: string[];
+  reason?: string;
+ }) => {
+  success: boolean;
+  fixedSubjectCount: number;
+  updatedRecordCount: number;
+  clampedCount: number;
   snapshotId?: string;
   error?: string;
  };
@@ -4951,6 +4965,135 @@ export const useAppStore = create<AppState>()(
    deletedCount,
    clampedCount: outcome.clampedCount,
    skippedPublishedCount,
+   snapshotId
+ };
+ },
+
+ autoFixExamAssessmentConflicts: (params) => {
+ try {
+   assertPermission('examination:marks_entry', 'Auto-Fix Exam Assessment Conflicts', {
+     examId: params.examId,
+     targetSubjectIds: params.targetSubjectIds
+   });
+ } catch (err: any) {
+   return {
+     success: false,
+     fixedSubjectCount: 0,
+     updatedRecordCount: 0,
+     clampedCount: 0,
+     error: err?.message || 'Permission denied.'
+   };
+ }
+
+ const state = get();
+ const auth = useAuthStore.getState();
+ const targetExam = (state.examTerms || []).find((e) => e.id === params.examId);
+ const isPublished = targetExam?.status === 'published' || targetExam?.isPolicyApproved === true;
+ if (isPublished && auth.activeRole !== 'super_admin' && !isSecurityBypassEnabled()) {
+   return {
+     success: false,
+     fixedSubjectCount: 0,
+     updatedRecordCount: 0,
+     clampedCount: 0,
+     error: 'Published/approved exams can only be auto-fixed by a Super Admin.'
+   };
+ }
+
+ const allConflicts = detectExamUnreconciledConflicts({
+   examId: params.examId,
+   subjects: params.subjects,
+   examResults: state.examResults || [],
+   masterSubjects: state.masterSubjects || []
+ });
+ const targetSet = params.targetSubjectIds ? new Set(params.targetSubjectIds) : null;
+ const selectedConflicts = targetSet
+   ? allConflicts.filter((c) => targetSet.has(c.subjectId))
+   : allConflicts;
+
+ if (selectedConflicts.length === 0) {
+   return {
+     success: true,
+     fixedSubjectCount: 0,
+     updatedRecordCount: 0,
+     clampedCount: 0
+   };
+ }
+
+ const allAffectedIds = new Set(selectedConflicts.flatMap((c) => c.affectedResultIds));
+ const previousEntries = (state.examResults || [])
+   .filter((r) => allAffectedIds.has(r.id))
+   .map((r) => ({ ...r }));
+ const affectedStudents = new Set(previousEntries.map((r) => r.studentId));
+ const actor = auth.currentUser?.username || auth.activeRole || 'system';
+ const snapshotId = generateId('emds_');
+
+ let workingResults = state.examResults || [];
+ let totalReconciled = 0;
+ let totalClamped = 0;
+
+ selectedConflicts.forEach((conflict) => {
+   const outcome = applyAssessmentReconciliationPlan({
+     examResults: workingResults,
+     newMapping: conflict.subject as CurriculumSubjectMapping,
+     targetResultIds: conflict.affectedResultIds,
+     strategy: 'clear_obsolete',
+     reconciledBy: actor
+   });
+   workingResults = outcome.updatedResults;
+   totalReconciled += outcome.reconciledCount;
+   totalClamped += outcome.clampedCount;
+ });
+
+ const snap: ExamMarksDeletionSnapshot = {
+   id: snapshotId,
+   createdAt: new Date().toISOString(),
+   deletedBy: actor,
+   reason: params.reason || `Auto-Fix Assessment Conflicts (${selectedConflicts.length} subjects)`,
+   scope: {
+     sessionId: targetExam?.year || '',
+     examId: params.examId,
+     examName: targetExam?.name || params.examId,
+     className: (selectedConflicts[0]?.subject as CurriculumSubjectMapping)?.className || '',
+     sectionName: 'All',
+     subjectId: selectedConflicts.map((c) => c.subjectId).join(','),
+     subjectName: selectedConflicts.map((c) => c.subjectName).join(', ')
+   },
+   affectedStudentCount: affectedStudents.size,
+   deletedEntries: previousEntries
+ };
+
+ safePersist('examResults', 'sync', syncExamResultsToDexie(workingResults));
+ set((s) => ({
+   examResults: workingResults,
+   examMarksDeletionSnapshots: [snap, ...(s.examMarksDeletionSnapshots || [])].slice(0, 20)
+ }));
+
+ recordAuditEvent({
+   eventType: 'EXAM_ASSESSMENT_RECONCILED',
+   userId: auth.currentUser?.id,
+   username: auth.currentUser?.username,
+   role: auth.activeRole || 'system',
+   action: 'AUTO_FIX_EXAM_ASSESSMENT_CONFLICTS',
+   status: 'SUCCESS',
+   details: {
+     examId: params.examId,
+     fixedSubjectCount: selectedConflicts.length,
+     subjects: selectedConflicts.map((c) => ({
+       subjectCode: c.subjectCode,
+       obsolete: c.obsoleteComponents,
+       overflows: c.overflowCount
+     })),
+     updatedRecordCount: totalReconciled,
+     clampedCount: totalClamped,
+     snapshotId
+   }
+ });
+
+ return {
+   success: true,
+   fixedSubjectCount: selectedConflicts.length,
+   updatedRecordCount: totalReconciled,
+   clampedCount: totalClamped,
    snapshotId
  };
  },

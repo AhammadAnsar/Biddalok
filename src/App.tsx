@@ -19,6 +19,7 @@ import { migrateZustandToDexie } from './db/database';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { useSystemFontSync } from './hooks/useSystemFontSync';
 import { useUiPreferencesSync } from './hooks/useUiPreferencesSync';
+import { VersionUpgradeWelcomeModal } from './components/ui/VersionUpgradeWelcomeModal';
 import { MotionConfig } from 'motion/react';
 
 // Route-Level Lazy Loading for Secondary Pages (F-27)
@@ -299,6 +300,7 @@ export default function App() {
           },
         }}
       />
+      <VersionUpgradeWelcomeModal />
       <Router>
         <Layout>
           <Suspense fallback={<RouteLoadingFallback />}>

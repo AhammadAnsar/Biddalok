@@ -54,6 +54,7 @@ import {
 import { ExamLetterhead } from './reports/ExamLetterhead';
 import { ExamCommitteeSignatureFooter } from './reports/ExamCommitteeSignatureFooter';
 import { ReportLanguageToggle, useReportLanguage } from './reports/ReportLanguageToggle';
+import { AssessmentConflictActionBar } from './AssessmentConflictActionBar';
 import { PieDonutChart } from '../ui/DataCharts';
 
 interface TabulationSheetViewProps {
@@ -147,9 +148,10 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     return detectExamUnreconciledConflicts({
       examId: exam.id,
       subjects: orderedSubjects,
-      examResults: examResults || []
+      examResults: examResults || [],
+      masterSubjects: masterSubjects || []
     });
-  }, [exam.id, orderedSubjects, examResults]);
+  }, [exam.id, orderedSubjects, examResults, masterSubjects]);
 
   const summaries = useMemo(() => {
     return students.map((st) =>
@@ -612,6 +614,15 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
             <span>{isBn ? 'নীতিমালা চূড়ান্ত অনুমোদন করুন' : 'Approve Exam Policy'}</span>
           </button>
         </div>
+      )}
+
+      {hasUnreconciledConflicts && (
+        <AssessmentConflictActionBar
+          examId={exam.id}
+          subjects={orderedSubjects}
+          conflicts={unreconciledConflicts}
+          isBn={isBn}
+        />
       )}
 
       {/* Control Bar: Paper Size (Legal default / A3 / A4), Ranking Basis, Language, Auto Signature, Excel & PDF */}
