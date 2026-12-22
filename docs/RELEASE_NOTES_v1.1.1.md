@@ -3,61 +3,59 @@
 **Release Date:** December 22, 2026  
 **Version:** `v1.1.1` (Stable)  
 **Platform:** Windows Desktop (`x64` — NSIS Installer & Portable) · Web / Offline PWA  
-**Database Schema:** SQLite `v9` (Desktop) · Dexie IndexedDB `v18+` (Web/PWA) — *100% backward-compatible*  
+**Database Schema:** SQLite `v10` (Desktop) · Dexie IndexedDB `v20` (Web/PWA) — *100% backward-compatible*  
+**License:** Apache-2.0 (First-Party Code) · Verified SIL OFL 1.0/1.1 Font Notices Bundled  
 **Full Changelog:** [`v1.1.0...v1.1.1`](https://github.com/AhammadAnsar/Biddalok/compare/v1.1.0...v1.1.1)
 
 ---
 
 ## Welcome to Biddalok ERP v1.1.1
 
-**v1.1.1** is our biggest stability, examination-accuracy, and institutional-operations milestone since `v1.1.0`. Every change in this release comes directly from real school and madrasah workflows—preventing mark-entry data loss during sudden power cuts, keeping merit lists mathematically fair and transparent, activating full student-lifecycle modules, and making encrypted disaster recovery effortless.
+**v1.1.1** is our biggest stability, curriculum, examination-accuracy, and institutional-operations milestone since `v1.1.0`. Every change in this release comes directly from real school, college, and madrasah workflows—preventing mark-entry data loss during sudden power cuts, automating Bangladesh NCTB/BMEB multi-level curricula and student-wise subject selection, keeping merit lists and dynamic tabulation sheets mathematically accurate, and making encrypted disaster recovery effortless.
 
-> **সংক্ষেপে (বাংলায়):** **বিদ্যালোক ERP v1.1.1** সংস্করণে যুক্ত হয়েছে ক্র্যাশ-সেফ SQLite v9 ডাটাবেজ সুরক্ষা (লোডশেডিং বা হঠাৎ অ্যাপ বন্ধ হলেও নম্বর হারাবে না), কেন্দ্রীয় পাস-ফার্স্ট মেধাক্রম নীতিমালা, মূল্যায়ন কাঠামো পরিবর্তনে কুইক নেভিগেশন ও ১-ক্লিক অটো-ফিক্স, বিষয়ভিত্তিক বাল্ক মার্ক ডিলিট ও Undo রিকভারি, নতুন সক্রিয়কৃত মডিউলসমূহ (প্রমোশন, ট্রান্সফার, ডিসিপ্লিন, অ্যালামনাই, হোস্টেল, ফি কালেকশন ও চার্ট অব অ্যাকাউন্টস), এনক্রিপ্টেড ব্যাকআপ সেফটি ভল্ট এবং সম্পূর্ণ অফলাইন বাংলা/ইংরেজি ফন্টসহ পিডিএফ রিপোর্ট।
+> **সংক্ষেপে (বাংলায়):** **বিদ্যালোক ERP v1.1.1** সংস্করণে যুক্ত হয়েছে ক্র্যাশ-সেফ SQLite v10 / Dexie v20 ডাটাবেজ সুরক্ষা, বাংলাদেশ শিক্ষা নীতিমালা ভিত্তিক সার্চেবল অনবোর্ডিং ও পদবি মাস্টার, প্রাথমিক/মাধ্যমিক/উচ্চমাধ্যমিক/স্কুল অ্যান্ড কলেজ/ইবতেদায়ী/দাখিল/আলিম স্বয়ংক্রিয় কারিকুলাম ও বিষয় ব্যবস্থাপনা, শিক্ষার্থীভিত্তিক ঐচ্ছিক ও ৪র্থ বিষয় নির্বাচন (মিউচুয়াল এক্সক্লুশন ও ডুপ্লিকেট প্রতিরোধসহ), ডাইনামিক ট্যাবুলেশন শিট, কেন্দ্রীয় পাস-ফার্স্ট মেধাক্রম নীতিমালা, মূল্যায়ন কাঠামো অটো-ফিক্স, এনক্রিপ্টেড ব্যাকআপ সেফটি ভল্ট এবং Apache-2.0 ওপেন-সোর্স কমপ্লায়েন্স।
 
 ---
 
 ## What's New & Improved
 
-### 1. Crash-Safe SQLite v9 Durability & Zero-Data-Loss Mark Entry
+### 1. Universal Bangladesh Education Policy Master & Optimized Onboarding (SQLite v10 / Dexie v20)
+- **Compact Searchable Dependent Dropdowns:** Instant institution type & subtype selection across Primary, Secondary, School & College, College, and Madrasah (Ebtedayi, Dakhil, Alim) with multi-wing academic support and profile-aware placeholders.
+- **Verified Designation Master & Profile-Driven Activation:** Official NCTB/DPE/DSHE/DME/BMEB designations, policy references, and idempotent activation with profile-change impact preview and centralized examination centre resolution.
+
+### 2. Database-Driven Multi-Level Curriculum & Automatic Class-Subject Initialization
+- **Complete 7-Level Curriculum Catalog:** Primary (Class 1–5; Pre-Primary/Play/Nursery/KG kept institution-defined), Secondary (Class 6–10), Higher Secondary / College (Class 11–12 with individual Paper 1 & 2 records and gated specialized groups), School & College (multi-wing reuse with zero duplicates), Ebtedayi (Class 1–5 with split Class 5 Arabic papers), Dakhil (General, Science, Mujabbid, Hifzul Quran), and Alim (General, Science, Mujabbid Mahir).
+- **Canonical Class-Subject Binding & Startup Recovery:** Fresh browser onboarding awaits full Dexie/SQLite persistence of classes, curriculums, master subjects, and canonical `classId`-bound mappings before completion, while existing installations safely self-repair missing assignments without ever altering existing marks distributions, pass marks, or historical results.
+
+### 3. Student-Wise Subject Selection, Mutual Exclusion & Dynamic Tabulation Slots
+- **Centralized Student Subject Selection Manager (`Academic > Curriculum & Subjects`):** Assign per-student Class 6–8 continuous-assessment electives (select 1), Science/Humanities alternative compulsory subjects (Biology vs Higher Math, Economics vs Civics), and 4th subjects with live pending-selection reminders, duplicate prevention, and an explicit confirmation guard whenever existing marks are present.
+- **Unified Single-Source Result Engine & Dynamic Tabulation Sheet:** Mark Entry, Result Processing, Merit List, Tabulation Sheet, Marksheet, and Progress Reports all consume each student's actual assigned subjects—never counting unassigned subjects as absent or failed. Cohort-divergent 4th subjects, selective CA subjects, and alternative compulsory subjects consolidate into clean shared logical tabulation slots showing each student's actual Subject Master short code.
+
+### 4. Crash-Safe SQLite Durability & Zero-Data-Loss Mark Entry
 Power outages and abrupt restarts are a daily reality in many institutions. We hardened the desktop persistence layer so entered exam marks stay safe:
-- **SQLite v9 `examResults` Durability:** Dedicated crash-safe persistence for exam results with automatic WAL checkpoint flushes (`PRAGMA wal_checkpoint`).
+- **SQLite `examResults` Durability:** Dedicated crash-safe persistence for exam results with automatic WAL checkpoint flushes (`PRAGMA wal_checkpoint`).
 - **Mark-Entry Unload Flush:** Unsaved edits in the Mark Entry Grid are automatically flushed before page navigation or window unload.
 - **Post-Login Hydration:** Clean, deterministic hydration right after authentication guarantees desktop views always reflect the latest committed SQLite state.
 
-### 2. Smarter Examination Engine & Assessment Reconciliation
-Changing a subject's assessment structure mid-session (for example, moving a subject from MCQ to CW/Practical/CT) used to leave orphaned marks behind. Not anymore:
-- **Assessment Config Versioning & Reconciliation:** Subject mappings are now versioned (`assessmentConfigVersion`, `assessmentSchemaSignature`). Whenever an edit affects existing exam marks, Biddalok launches the **Assessment Reconciliation Modal** with clear, user-approved options: *Clear Obsolete*, *Map & Merge* (with max-marks clamping), *Reset for Re-entry* (with recovery snapshot), or *Keep Untouched*.
-- **Actionable Conflict Quick-Nav & 1-Click Auto-Fix:** A dedicated conflict action bar in Tabulation & Result Processing lets exam controllers jump straight to affected subjects or resolve conflicts in one click—while protecting published/approved exams from silent edits.
-- **Scoped Bulk Marks Deletion + 1-Click Undo:** Safely clear marks for a single `(Session, Exam, Class, Section, Subject)` with an exact student-count preview, RBAC & Super Admin guardrails, audit logging (`EXAM_MARKS_BULK_DELETED` / `EXAM_MARKS_RESTORED`), and a 1-click **Recovery Snapshot Restore** banner.
+### 5. Smarter Examination Engine & Assessment Reconciliation
+- **Assessment Config Versioning & Reconciliation:** Subject mappings are versioned (`assessmentConfigVersion`, `assessmentSchemaSignature`) with user-approved reconciliation strategies (*Clear Obsolete*, *Map & Merge*, *Reset for Re-entry*, or *Keep Untouched*).
+- **Actionable Conflict Quick-Nav & 1-Click Auto-Fix:** Jump straight to affected subjects or resolve conflicts in one click—while protecting published/approved exams from silent edits.
+- **Scoped Bulk Marks Deletion + 1-Click Undo:** Safely clear marks for a single `(Session, Exam, Class, Section, Subject)` with exact student-count preview, RBAC guardrails, audit logging, and 1-click **Recovery Snapshot Restore**.
 
-### 3. Pass-First Merit Ranking & 5-State Mark Precision
-- **Centralized Merit Ranking Policy:** Configure **Total Obtained Marks Based** or **GPA Based** ranking with deterministic tie-breakers (`GPA`, `Total Marks`, `Failed Count`, `Class Roll`) from one place in Exam Settings.
-- **Mandatory 3-Tier Pass-First Hierarchy:** Across Merit List, Tabulation Sheet, Marksheet Studio, Promotion Report, Dashboard, PDF, and Excel exports, students who pass all compulsory subjects **always** rank ahead of students with one or more failed subjects (e.g., Passed `510` ranks ahead of Failed `520`), followed by absent/withheld records (`rank: 0`).
-- **5-State Mark Distinction (`entered | zero | absent | not_entered | not_applicable`):** Unentered marks are never silently coerced into `0`. Blank cells stay blank (`''`), genuine zeros render as `0`/`০`, and absences render cleanly as `A`/`অনু.`.
+### 6. Pass-First Merit Ranking & 5-State Mark Precision
+- **Centralized Merit Ranking Policy:** Configure **Total Obtained Marks Based** or **GPA Based** ranking with deterministic tie-breakers (`GPA`, `Total Marks`, `Failed Count`, `Class Roll`).
+- **Mandatory 3-Tier Pass-First Hierarchy:** Across Merit List, Tabulation Sheet, Marksheet Studio, Promotion Report, Dashboard, PDF, and Excel exports, students who pass all compulsory subjects **always** rank ahead of students with failed subjects, followed by absent/withheld records (`rank: 0`).
+- **5-State Mark Distinction (`entered | zero | absent | not_entered | not_applicable`):** Unentered marks stay blank (`''`), genuine zeros render as `0`/`০`, and absences render cleanly as `A`/`অনু.`.
 
-### 4. Fixed-A4 Marksheet Studio, Tabulation & QR Verification
-- **Marksheet Studio:** Fixed-A4 print precision with right-side studio controls, CA section refinements, and configurable QR verification payload modes.
-- **Public Progress Report QR Verification:** Parents and officials can verify printed progress reports via QR code.
-- **Tabulation Sheet & Official Reports:** Refined pie-chart summaries, maximized full-page row capacity, tightened exam committee signature footers, a new **Promotion Report Studio**, and printable **Blank Marks Entry Sheets**.
+### 7. Fixed-A4 Marksheet Studio, Core ERP Modules & Encrypted Safety Vault
+- **Marksheet Studio & Public QR Verification:** Fixed-A4 print precision, configurable QR payload modes, public Progress Report & Transfer Certificate verification, Promotion Report Studio, and Blank Marks Entry Sheets.
+- **Activated Institutional ERP Modules:** Student Promotion, Transfer, Discipline, Alumni, Hostel Management, Student Fee Collection Workspace, Chart of Accounts, Official Correspondence Workspace, CCAM, and HSP Stipend.
+- **Multi-Engine AES-256-GCM Encrypted Backup & Safety Vault:** Onboarding disaster-recovery restore modal and large-archive OOM fixes.
 
-### 5. Newly Activated Institutional ERP Modules
-We completed and activated several core institutional workflows end-to-end:
-- **Student Lifecycle:** Student Promotion, Student Transfer, Discipline Management, and Alumni Directory.
-- **Campus & Finance:** Hostel Management, Student Fee Collection Workspace, and Chart of Accounts.
-- **Operations & Communication:** Official Correspondence Workspace, upgraded Guardian & Attendance workspaces, Madrasah curriculum support, and `YYCCRRR` student ID generation.
-- **Admission Register:** Height-measured smart pagination with official signature footers so rows never split awkwardly across pages.
-
-### 6. Rebuilt Encrypted Backup, Safety Vault & Disaster Recovery
-- Audited and rebuilt the multi-engine **AES-256-GCM** encrypted backup and restore workspace with a dedicated **Safety Vault**, **Onboarding Backup Restore Modal** (restore straight into a fresh installation), and memory/OOM fixes for large institutional archives.
-
-### 7. Complete Bilingual Localization, Offline PDF Fonts & Mobile-First UI
-- **Master Data Localization Resolver:** Resolved English Marksheets showing subject codes instead of subject names—labels now resolve strictly from Academic Master Data according to the active report language.
-- **Offline Global PDF Font Embedding:** Fonts selected in *System Admin → Font Settings* are base64-inlined (`.woff2`) into exported PDFs so Bangla and English typography look identical offline across UI, Print Preview, and PDFs.
-- **Kestrel-Inspired UI & Mobile Optimization:** Cleaner navigation, Quick Command Palette, KPI strips, unified Onboarding Shell, uniform `40px` mobile touch targets, and a friendly **Version Upgrade Welcome Modal** when upgrading from `v1.1.0`.
-
-### 8. Security, Zero-Vulnerability Dependencies & Build Integrity
-- **Zero `npm audit` Vulnerabilities:** All moderate/high/critical advisories resolved (`npm audit --audit-level=moderate` clean) with CI and Docker updated to **Node.js 22**.
-- **Packaged `app.asar` Integrity Gate:** Automated post-pack verification (`scripts/verify-electron-package.cjs`) validates `dist/index.html` and all asset bundles inside `app.asar`, preventing blank-screen desktop releases.
+### 8. Production Reliability, Apache-2.0 OSS Compliance & Security Hardening
+- **Production Startup Fix & Real Browser Smoke Test:** Resolved fresh-browser `Minified React error #130` startup crash and added an automated headless Chromium production smoke test (`npm run smoke:prod`) to CI and Release pipelines.
+- **Apache-2.0 Open-Source Licensing:** Added official `LICENSE`, `NOTICE`, `THIRD_PARTY_NOTICES.md`, and bundled authentic SIL OFL 1.0/1.1 font notices for Kalpurush and SolaimanLipi (keeping Noto Serif Bengali as default).
+- **Zero `npm audit` Vulnerabilities & Build Integrity:** Node.js 22 CI/Docker, CodeQL v4, hardened Gitleaks scanning, `53` test files (`373` passing tests), and automated packaged `app.asar` integrity verification (`scripts/verify-electron-package.cjs`).
 
 ---
 
