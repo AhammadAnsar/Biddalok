@@ -115,11 +115,14 @@ export const BoardTestimonialRenderer = forwardRef<HTMLDivElement, BoardTestimon
     ? (item.districtBn || (isBengaliScript(item.district) ? item.district : ''))
     : (isEnglishScript(item.district) ? toCapitalEachWord(item.district) : (isEnglishScript(item.districtBn) ? toCapitalEachWord(item.districtBn) : ''));
 
-  const centerEn = isEnglishScript(item.examCenter) 
-    ? item.examCenter 
-    : (isEnglishScript(item.examCenterBn) ? item.examCenterBn : (item.examCenter || ''));
+  const fallbackCenterEn = institution?.examCenter || '';
+  const fallbackCenterBn = institution?.examCenterBn || fallbackCenterEn;
 
-  const centerBn = item.examCenterBn || (isBengaliScript(item.examCenter) ? item.examCenter : (item.examCenter || ''));
+  const centerEn = isEnglishScript(item.examCenter)
+    ? item.examCenter
+    : (isEnglishScript(item.examCenterBn) ? item.examCenterBn : (item.examCenter || fallbackCenterEn));
+
+  const centerBn = item.examCenterBn || (isBengaliScript(item.examCenter) ? item.examCenter : (item.examCenter || fallbackCenterBn));
 
   // 5. Academic Details
   const examName = isBn 

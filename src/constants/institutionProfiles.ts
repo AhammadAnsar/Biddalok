@@ -1,12 +1,16 @@
 import {
   AcademicClass,
+  AcademicWingId,
   EducationLevel,
   Institution,
   InstitutionSubtype,
-  InstitutionType
+  InstitutionType,
+  ManagementType,
+  MpoStatus,
+  OwnershipType
 } from '../types';
 
-export const INSTITUTION_PROFILE_SCHEMA_VERSION = 1;
+export const INSTITUTION_PROFILE_SCHEMA_VERSION = 2;
 
 export interface IdentifierRequirement {
   applicable: boolean;
@@ -26,6 +30,15 @@ export interface InstitutionProfileDefinition {
   subtypeLabelEn: string;
   descriptionBn: string;
   descriptionEn: string;
+  ownershipType?: OwnershipType;
+  managementType?: ManagementType;
+  mpoStatus?: MpoStatus;
+  defaultWings?: AcademicWingId[];
+  optionalWings?: AcademicWingId[];
+  namePlaceholderBn?: string;
+  namePlaceholderEn?: string;
+  hasExamCenter?: boolean;
+  policyIds?: string[];
   educationLevels: EducationLevel[];
   regulatoryAuthorityBn: string;
   regulatoryAuthorityEn: string;
@@ -90,9 +103,10 @@ export const EDUCATION_LEVEL_LABELS: Record<EducationLevel, { bn: string; en: st
   junior_secondary: { bn: 'নিম্ন মাধ্যমিক (৬ষ্ঠ–৮ম)', en: 'Junior Secondary (6–8)' },
   secondary: { bn: 'মাধ্যমিক (৬ষ্ঠ–১০ম)', en: 'Secondary (6–10)' },
   higher_secondary: { bn: 'উচ্চমাধ্যমিক (একাদশ–দ্বাদশ)', en: 'Higher Secondary (11–12)' },
-  ebtedayee: { bn: 'এবতেদায়ী (১ম–৫ম)', en: 'Ebtedayee (1–5)' },
+  ebtedayee: { bn: 'ইবতেদায়ী (১ম–৫ম)', en: 'Ebtedayee (1–5)' },
   dakhil: { bn: 'দাখিল (৬ষ্ঠ–১০ম)', en: 'Dakhil (6–10)' },
-  alim: { bn: 'আলিম (একাদশ–দ্বাদশ)', en: 'Alim (11–12)' }
+  alim: { bn: 'আলিম (একাদশ–দ্বাদশ)', en: 'Alim (11–12)' },
+  degree_pass: { bn: 'স্নাতক (পাস)', en: 'Degree (Pass)' }
 };
 
 const PRIMARY_CLASSES: InstitutionProfileDefinition['defaultClasses'] = [
@@ -187,7 +201,7 @@ export const INSTITUTION_TYPE_CATALOG: InstitutionTypeCatalogEntry[] = [
     subtypes: [
       { subtype: 'government', labelBn: 'সরকারি', labelEn: 'Government' },
       { subtype: 'mpo', labelBn: 'এমপিও', labelEn: 'MPO' },
-      { subtype: 'private', labelBn: 'প্রাইভেট', labelEn: 'Private' }
+      { subtype: 'private', labelBn: 'নন-এমপিও', labelEn: 'Non-MPO' }
     ]
   },
   {
@@ -199,7 +213,7 @@ export const INSTITUTION_TYPE_CATALOG: InstitutionTypeCatalogEntry[] = [
     subtypes: [
       { subtype: 'government', labelBn: 'সরকারি', labelEn: 'Government' },
       { subtype: 'mpo', labelBn: 'এমপিও', labelEn: 'MPO' },
-      { subtype: 'private', labelBn: 'প্রাইভেট', labelEn: 'Private' }
+      { subtype: 'private', labelBn: 'নন-এমপিও', labelEn: 'Non-MPO' }
     ]
   },
   {
@@ -211,7 +225,7 @@ export const INSTITUTION_TYPE_CATALOG: InstitutionTypeCatalogEntry[] = [
     subtypes: [
       { subtype: 'government', labelBn: 'সরকারি', labelEn: 'Government' },
       { subtype: 'mpo', labelBn: 'এমপিও', labelEn: 'MPO' },
-      { subtype: 'private', labelBn: 'প্রাইভেট', labelEn: 'Private' }
+      { subtype: 'private', labelBn: 'নন-এমপিও', labelEn: 'Non-MPO' }
     ]
   },
   {
@@ -221,7 +235,7 @@ export const INSTITUTION_TYPE_CATALOG: InstitutionTypeCatalogEntry[] = [
     shortDescBn: 'বাংলাদেশ মাদ্রাসা শিক্ষা বোর্ড অনুমোদিত স্তর',
     shortDescEn: 'Bangladesh Madrasah Education Board Levels',
     subtypes: [
-      { subtype: 'ebtedayee', labelBn: 'এবতেদায়ী', labelEn: 'Ebtedayee' },
+      { subtype: 'ebtedayee', labelBn: 'স্বতন্ত্র ইবতেদায়ী', labelEn: 'Independent Ebtedayee' },
       { subtype: 'dakhil', labelBn: 'দাখিল', labelEn: 'Dakhil' },
       { subtype: 'alim', labelBn: 'আলিম', labelEn: 'Alim' }
     ]
@@ -572,11 +586,133 @@ const PROFILES_LIST: InstitutionProfileDefinition[] = [
   }
 ];
 
+function enrichProfileWithRelationalMeta(p: InstitutionProfileDefinition): InstitutionProfileDefinition {
+  const isGov = p.subtype === 'government';
+  const ownershipType: OwnershipType = isGov ? 'government' : 'private';
+  const managementType: ManagementType =
+    p.subtype === 'government'
+      ? 'government'
+      : p.subtype === 'kindergarten'
+      ? 'kindergarten'
+      : p.subtype === 'ebtedayee'
+      ? 'independent_ebtedayee'
+      : p.subtype === 'mpo' || p.subtype === 'dakhil' || p.subtype === 'alim'
+      ? 'mpo'
+      : 'non_mpo';
+  const mpoStatus: MpoStatus =
+    p.type === 'primary' || isGov
+      ? 'not_applicable'
+      : p.subtype === 'mpo' || p.subtype === 'dakhil' || p.subtype === 'alim'
+      ? 'mpo'
+      : 'non_mpo';
+
+  let defaultWings: AcademicWingId[] = ['secondary_wing'];
+  let optionalWings: AcademicWingId[] = [];
+  let namePlaceholderBn = 'আদর্শ উচ্চ বিদ্যালয়';
+  let namePlaceholderEn = 'e.g. Adarsha High School';
+  let policyIds: string[] = ['pol_dshe_mpo_2021', 'pol_nctb_curriculum_2025'];
+  let headDesignation = p.headDesignation;
+  let hasExamCenter = true;
+
+  if (p.type === 'primary') {
+    defaultWings = ['pre_primary_wing', 'primary_wing'];
+    optionalWings = [];
+    hasExamCenter = false;
+    if (p.subtype === 'government') {
+      namePlaceholderBn = 'আদর্শ সরকারি প্রাথমিক বিদ্যালয়';
+      namePlaceholderEn = 'e.g. Adarsha Government Primary School';
+      policyIds = ['pol_dpe_recruitment_2019', 'pol_nctb_curriculum_2025'];
+      headDesignation = { id: 'des_pri_head_teacher', nameEn: 'Head Teacher (Primary)', nameBn: 'প্রধান শিক্ষক' };
+    } else {
+      namePlaceholderBn = 'আদর্শ কিন্ডারগার্টেন অ্যান্ড প্রাইমারি স্কুল';
+      namePlaceholderEn = 'e.g. Adarsha Kindergarten & Primary School';
+      policyIds = ['pol_priv_primary_reg_2023', 'pol_nctb_curriculum_2025'];
+      headDesignation = { id: 'des_kg_principal', nameEn: 'Principal (Kindergarten)', nameBn: 'অধ্যক্ষ' };
+    }
+  } else if (p.type === 'secondary') {
+    defaultWings = ['secondary_wing'];
+    optionalWings = ['primary_wing', 'vocational_wing'];
+    namePlaceholderBn = isGov ? 'আদর্শ সরকারি উচ্চ বিদ্যালয়' : 'আদর্শ উচ্চ বিদ্যালয়';
+    namePlaceholderEn = isGov ? 'e.g. Adarsha Government High School' : 'e.g. Adarsha High School';
+    policyIds = ['pol_dshe_mpo_2021', 'pol_nctb_curriculum_2025', 'pol_ntrca_eligibility'];
+    headDesignation = { id: 'des_head_teacher', nameEn: 'Head Teacher', nameBn: 'প্রধান শিক্ষক' };
+  } else if (p.type === 'school_and_college') {
+    defaultWings = ['secondary_wing', 'higher_secondary_wing'];
+    optionalWings = ['primary_wing', 'vocational_wing'];
+    namePlaceholderBn = isGov ? 'আদর্শ সরকারি স্কুল অ্যান্ড কলেজ' : 'আদর্শ স্কুল অ্যান্ড কলেজ';
+    namePlaceholderEn = isGov ? 'e.g. Adarsha Government School & College' : 'e.g. Adarsha School & College';
+    policyIds = ['pol_dshe_mpo_2021', 'pol_nctb_curriculum_2025', 'pol_ntrca_eligibility'];
+    headDesignation = { id: 'des_principal', nameEn: 'Principal', nameBn: 'অধ্যক্ষ' };
+  } else if (p.type === 'college') {
+    defaultWings = ['higher_secondary_wing'];
+    optionalWings = ['degree_wing'];
+    namePlaceholderBn = isGov ? 'আদর্শ সরকারি কলেজ' : 'আদর্শ কলেজ';
+    namePlaceholderEn = isGov ? 'e.g. Adarsha Government College' : 'e.g. Adarsha College';
+    policyIds = ['pol_dshe_mpo_2021', 'pol_nctb_curriculum_2025', 'pol_ntrca_eligibility'];
+    headDesignation = { id: 'des_principal', nameEn: 'Principal', nameBn: 'অধ্যক্ষ' };
+  } else if (p.type === 'madrasah') {
+    if (p.subtype === 'ebtedayee') {
+      defaultWings = ['ebtedayee_wing'];
+      optionalWings = [];
+      hasExamCenter = false;
+      namePlaceholderBn = 'আদর্শ স্বতন্ত্র ইবতেদায়ী মাদ্রাসা';
+      namePlaceholderEn = 'e.g. Adarsha Independent Ebtedayee Madrasah';
+      policyIds = ['pol_ebtedayee_2018', 'pol_nctb_curriculum_2025'];
+      headDesignation = { id: 'des_ebt_head', nameEn: 'Ebtedayee Head', nameBn: 'ইবতেদায়ী প্রধান' };
+    } else if (p.subtype === 'dakhil') {
+      defaultWings = ['ebtedayee_wing', 'dakhil_wing'];
+      optionalWings = ['vocational_wing'];
+      namePlaceholderBn = 'আদর্শ ইসলামি দাখিল মাদ্রাসা';
+      namePlaceholderEn = 'e.g. Adarsha Islami Dakhil Madrasah';
+      policyIds = ['pol_dme_mpo_2018_rev2020', 'pol_nctb_curriculum_2025', 'pol_ntrca_eligibility'];
+      headDesignation = { id: 'des_superintendent', nameEn: 'Superintendent', nameBn: 'সুপারিনটেনডেন্ট' };
+    } else {
+      defaultWings = ['ebtedayee_wing', 'dakhil_wing', 'alim_wing'];
+      optionalWings = ['vocational_wing'];
+      namePlaceholderBn = 'আদর্শ ইসলামি আলিম মাদ্রাসা';
+      namePlaceholderEn = 'e.g. Adarsha Islami Alim Madrasah';
+      policyIds = ['pol_dme_mpo_2018_rev2020', 'pol_nctb_curriculum_2025', 'pol_ntrca_eligibility'];
+      headDesignation = { id: 'des_madrasah_principal', nameEn: 'Principal (Madrasah)', nameBn: 'অধ্যক্ষ' };
+    }
+  }
+
+  const subtypeLabelBn =
+    p.subtype === 'private'
+      ? 'নন-এমপিও'
+      : p.subtype === 'ebtedayee'
+      ? 'স্বতন্ত্র ইবতেদায়ী'
+      : p.subtypeLabelBn;
+  const subtypeLabelEn =
+    p.subtype === 'private'
+      ? 'Non-MPO'
+      : p.subtype === 'ebtedayee'
+      ? 'Independent Ebtedayee'
+      : p.subtypeLabelEn;
+
+  return {
+    ...p,
+    subtypeLabelBn,
+    subtypeLabelEn,
+    ownershipType,
+    managementType,
+    mpoStatus,
+    defaultWings,
+    optionalWings,
+    namePlaceholderBn,
+    namePlaceholderEn,
+    hasExamCenter,
+    policyIds,
+    headDesignation,
+  };
+}
+
+const ENRICHED_PROFILES_LIST: InstitutionProfileDefinition[] = PROFILES_LIST.map(enrichProfileWithRelationalMeta);
+
 const PROFILE_MAP = new Map<string, InstitutionProfileDefinition>(
-  PROFILES_LIST.map((p) => [p.id, p])
+  ENRICHED_PROFILES_LIST.map((p) => [p.id, p])
 );
 
-export const ALL_INSTITUTION_PROFILES: readonly InstitutionProfileDefinition[] = PROFILES_LIST;
+export const ALL_INSTITUTION_PROFILES: readonly InstitutionProfileDefinition[] = ENRICHED_PROFILES_LIST;
 
 export function getInstitutionProfile(
   type?: InstitutionType,
@@ -587,7 +723,7 @@ export function getInstitutionProfile(
     if (exact) return exact;
   }
   if (type) {
-    const firstOfType = PROFILES_LIST.find((p) => p.type === type);
+    const firstOfType = ENRICHED_PROFILES_LIST.find((p) => p.type === type);
     if (firstOfType) return firstOfType;
   }
   return PROFILE_MAP.get(makeProfileKey('secondary', 'mpo'))!;

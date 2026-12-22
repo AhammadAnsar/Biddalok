@@ -239,10 +239,16 @@ describe('Electron SQLite & IPC Security Integration (electron/database.cjs)', (
       'hostelRooms',
       'hostelAllocations',
       'examOperationRecords',
+      'policy_regulations',
+      'institution_profile_master',
+      'designation_master',
+      'designation_subject_mappings',
+      'institution_designation_activations',
+      'institution_subject_activations',
     ].map((t) => checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(t));
     checkDb.close();
 
-    expect(latestVer.v).toBe(9);
+    expect(latestVer.v).toBe(10);
     expect(cols.some((c) => c.name === 'studentId')).toBe(true);
     expect(hspTable).toBeTruthy();
     expect(docsTable).toBeTruthy();

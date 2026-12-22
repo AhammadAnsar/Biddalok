@@ -90,7 +90,76 @@ export type EducationLevel =
  | 'higher_secondary'
  | 'ebtedayee'
  | 'dakhil'
- | 'alim';
+ | 'alim'
+ | 'degree_pass';
+
+export type OwnershipType = 'government' | 'private';
+
+export type ManagementType =
+ | 'government'
+ | 'mpo'
+ | 'non_mpo'
+ | 'kindergarten'
+ | 'independent_ebtedayee';
+
+export type MpoStatus = 'not_applicable' | 'mpo' | 'non_mpo';
+
+export type AcademicWingId =
+ | 'pre_primary_wing'
+ | 'primary_wing'
+ | 'secondary_wing'
+ | 'higher_secondary_wing'
+ | 'ebtedayee_wing'
+ | 'dakhil_wing'
+ | 'alim_wing'
+ | 'vocational_wing'
+ | 'degree_wing';
+
+export type DesignationOriginType = 'official' | 'conditional' | 'historical' | 'custom';
+
+export interface PolicyRegulation {
+ id: string;
+ code: string;
+ titleBn: string;
+ titleEn: string;
+ authorityBn: string;
+ authorityEn: string;
+ version: string;
+ effectiveDate: string;
+ amendmentNote?: string;
+ sourceUrl?: string;
+ applicableInstitutionTypes: InstitutionType[];
+}
+
+export interface DesignationRecruitmentSubjectMapping {
+ id: string;
+ designationId: string;
+ recruitmentSubjectId: string;
+ curriculumSubjectCodes?: string[];
+ policyId?: string;
+ isActive: boolean;
+}
+
+export interface InstitutionDesignationActivation {
+ id: string;
+ institutionId: string;
+ designationId: string;
+ isActive: boolean;
+ sanctionedPosts?: number;
+ originType: DesignationOriginType;
+ activatedAt: string;
+ updatedAt: string;
+}
+
+export interface InstitutionSubjectActivation {
+ id: string;
+ institutionId: string;
+ subjectId: string;
+ isActive: boolean;
+ wingId?: AcademicWingId;
+ activatedAt: string;
+ updatedAt: string;
+}
 
 export interface Institution {
  id?: string;
@@ -98,7 +167,12 @@ export interface Institution {
  nameBn?: string;
  institutionType?: InstitutionType;
  institutionSubtype?: InstitutionSubtype;
+ ownershipType?: OwnershipType;
+ managementType?: ManagementType;
+ mpoStatus?: MpoStatus;
  educationLevels?: EducationLevel[];
+ academicWings?: AcademicWingId[];
+ curriculumProfileId?: string;
  institutionProfileVersion?: number;
  institutionProfileConfirmed?: boolean;
  institutionProfileConfirmedAt?: string;
@@ -610,7 +684,8 @@ export type StaffCategoryType =
  | 'support_staff'; // সহায়ক স্টাফ
 
 export interface StaffDesignationItem {
- id: string; // unique ID
+ id: string; // unique canonical ID
+ code?: string; // unique policy/system code (e.g. DES-SEC-HT)
  name: string; // English
  nameBn: string; // Bengali
  category: StaffCategoryType;
@@ -618,16 +693,34 @@ export interface StaffDesignationItem {
  staffType: 'teaching' | 'non_teaching';
  payGrade?: string;
  description?: string;
+ applicableInstitutionTypes?: InstitutionType[];
+ applicableSubtypes?: InstitutionSubtype[];
+ applicableLevels?: EducationLevel[];
+ applicableWings?: AcademicWingId[];
+ originType?: DesignationOriginType;
+ isHeadDesignation?: boolean;
+ isAdditionalDuty?: boolean;
+ isSubjectSpecific?: boolean;
+ eligibleRecruitmentSubjectIds?: string[];
+ policyId?: string;
+ policyReference?: string;
+ isActive?: boolean;
+ isDiscontinued?: boolean;
 }
 
-export type StaffSubjectType = 'general' | 'vocational';
+export type StaffSubjectType = 'general' | 'vocational' | 'madrasah' | 'college';
 
 export interface StaffSubjectItem {
- id: string; // unique ID
+ id: string; // unique canonical recruitment subject ID
  name: string; // English
  nameBn: string; // Bengali
  code?: string;
  type: StaffSubjectType;
+ applicableInstitutionTypes?: InstitutionType[];
+ applicableLevels?: EducationLevel[];
+ mappedCurriculumSubjectCodes?: string[];
+ policyId?: string;
+ isActive?: boolean;
  description?: string;
 }
 
@@ -1459,6 +1552,10 @@ export interface MasterSubject {
  isActive?: boolean;
  isContinuousAssessmentOnly?: boolean;
  displayOrder?: number;
+ applicableLevels?: EducationLevel[];
+ applicableWings?: AcademicWingId[];
+ recruitmentSubjectId?: string;
+ policyId?: string;
 }
 
 export interface CurriculumDefinition {

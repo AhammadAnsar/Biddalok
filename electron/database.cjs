@@ -1025,6 +1025,101 @@ function runMigrations(dbInstance) {
       COMMIT;
     `);
   }
+
+  if (currentVersion < 10) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+
+      CREATE TABLE IF NOT EXISTS policy_regulations (
+        id TEXT PRIMARY KEY,
+        code TEXT UNIQUE NOT NULL,
+        titleBn TEXT NOT NULL,
+        titleEn TEXT NOT NULL,
+        authorityBn TEXT,
+        authorityEn TEXT,
+        version TEXT,
+        effectiveDate TEXT,
+        amendmentNote TEXT,
+        sourceUrl TEXT,
+        applicableInstitutionTypesJson TEXT,
+        updatedAt TEXT DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS institution_profile_master (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        subtype TEXT NOT NULL,
+        ownershipType TEXT,
+        managementType TEXT,
+        mpoStatus TEXT,
+        educationLevelsJson TEXT,
+        defaultWingsJson TEXT,
+        headDesignationId TEXT,
+        curriculumProfileId TEXT,
+        rawJson TEXT,
+        UNIQUE(type, subtype)
+      );
+
+      CREATE TABLE IF NOT EXISTS designation_master (
+        id TEXT PRIMARY KEY,
+        code TEXT UNIQUE,
+        name TEXT NOT NULL,
+        nameBn TEXT NOT NULL,
+        category TEXT NOT NULL,
+        staffType TEXT NOT NULL,
+        originType TEXT DEFAULT 'official',
+        isHeadDesignation INTEGER DEFAULT 0,
+        isAdditionalDuty INTEGER DEFAULT 0,
+        isActive INTEGER DEFAULT 1,
+        isDiscontinued INTEGER DEFAULT 0,
+        sanctionedPosts INTEGER DEFAULT 0,
+        payGrade TEXT,
+        policyId TEXT,
+        rawJson TEXT,
+        FOREIGN KEY (policyId) REFERENCES policy_regulations(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS designation_subject_mappings (
+        id TEXT PRIMARY KEY,
+        designationId TEXT NOT NULL,
+        recruitmentSubjectId TEXT NOT NULL,
+        policyId TEXT,
+        isActive INTEGER DEFAULT 1,
+        UNIQUE(designationId, recruitmentSubjectId),
+        FOREIGN KEY (designationId) REFERENCES designation_master(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS institution_designation_activations (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        designationId TEXT NOT NULL,
+        isActive INTEGER DEFAULT 1,
+        sanctionedPosts INTEGER DEFAULT 0,
+        originType TEXT DEFAULT 'official',
+        activatedAt TEXT,
+        updatedAt TEXT,
+        UNIQUE(institutionId, designationId)
+      );
+
+      CREATE TABLE IF NOT EXISTS institution_subject_activations (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        subjectId TEXT NOT NULL,
+        wingId TEXT,
+        isActive INTEGER DEFAULT 1,
+        activatedAt TEXT,
+        updatedAt TEXT,
+        UNIQUE(institutionId, subjectId)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_des_master_active ON designation_master(isActive, isDiscontinued, staffType);
+      CREATE INDEX IF NOT EXISTS idx_inst_des_act ON institution_designation_activations(institutionId, isActive);
+      CREATE INDEX IF NOT EXISTS idx_inst_sub_act ON institution_subject_activations(institutionId, isActive);
+
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (10, datetime('now'));
+      COMMIT;
+    `);
+  }
 }
 
 function ensureDocumentsTable(dbInstance) {

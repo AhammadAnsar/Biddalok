@@ -6,6 +6,7 @@ import {
   TestimonialExam 
 } from '../../types/testimonial';
 import { Institution } from '../../types';
+import { resolveAuthoritativeExamCenter } from '../../services/masterActivationService';
 
 interface ExamCreateModalProps {
   isOpen: boolean;
@@ -25,10 +26,13 @@ export const ExamCreateModal: React.FC<ExamCreateModalProps> = ({
   onSelectExisting,
 }) => {
   const currentYear = new Date().getFullYear().toString();
+  const authoritativeCenter = resolveAuthoritativeExamCenter(institution);
   const [examType, setExamType] = useState('SSC');
   const [year, setYear] = useState(currentYear);
   const [board, setBoard] = useState(institution?.board || 'Cumilla');
-  const [examCenter, setExamCenter] = useState(institution?.upazila ? `${institution.upazila}-1` : 'Nangalkot-1');
+  const [examCenter, setExamCenter] = useState(
+    authoritativeCenter.examCenterEn || authoritativeCenter.examCenterBn || (institution?.upazila ? `${institution.upazila}-1` : '')
+  );
   const [customNameBn, setCustomNameBn] = useState('');
   const [customNameEn, setCustomNameEn] = useState('');
   const [errorMsg, setErrorMsg] = useState('');

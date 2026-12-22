@@ -144,7 +144,12 @@ export const StaffDesignationSubjectSettingsModal: React.FC<SettingsModalProps> 
       updateStaffDesignation(editingDesignationId, desFormData);
       toast.success('পদবি সফলভাবে আপডেট হয়েছে');
     } else {
-      addStaffDesignation(desFormData as StaffDesignationItem);
+      addStaffDesignation({
+        ...(desFormData as StaffDesignationItem),
+        originType: desFormData.originType || 'custom',
+        isActive: desFormData.isActive ?? true,
+        isDiscontinued: false,
+      });
       toast.success('নতুন পদবি সফলভাবে যুক্ত হয়েছে');
     }
     setIsDesignationFormOpen(false);

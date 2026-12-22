@@ -12,6 +12,11 @@ import {
   CurriculumDefinition,
   CurriculumSubjectMapping,
   MasterSubject,
+  PolicyRegulation,
+  StaffDesignationItem,
+  DesignationRecruitmentSubjectMapping,
+  InstitutionDesignationActivation,
+  InstitutionSubjectActivation,
   ExamRoutineItem,
   ClassTeacherAssignment,
   SubjectTeacherAssignment,
@@ -139,6 +144,14 @@ export class BiddalokDB extends Dexie {
   hostelRooms!: Table<HostelRoom, string>;
   hostelAllocations!: Table<HostelAllocation, string>;
   examOperationRecords!: Table<ExamOperationRecord, string>;
+
+  // Bangladesh Education Policy & Institution Master Tables (Version 20)
+  policyRegulations!: Table<PolicyRegulation, string>;
+  institutionProfileMaster!: Table<any, string>;
+  designationMaster!: Table<StaffDesignationItem, string>;
+  designationSubjectMappings!: Table<DesignationRecruitmentSubjectMapping, string>;
+  institutionDesignationActivations!: Table<InstitutionDesignationActivation, string>;
+  institutionSubjectActivations!: Table<InstitutionSubjectActivation, string>;
   
   constructor() {
     super('BiddalokDB');
@@ -576,10 +589,67 @@ export class BiddalokDB extends Dexie {
       examOperationRecords:
         'id, examId, recordType, roomId, staffId, date, [examId+recordType]'
     });
+
+    // Version 20 (Bangladesh Education Policy & Relational Master Architecture)
+    this.version(20).stores({
+      policyRegulations: 'id, &code, version, effectiveDate',
+      institutionProfileMaster: 'id, type, subtype, &[type+subtype]',
+      designationMaster: 'id, code, staffType, originType, isHeadDesignation, isActive, isDiscontinued, policyId',
+      designationSubjectMappings: 'id, designationId, recruitmentSubjectId, [designationId+recruitmentSubjectId]',
+      institutionDesignationActivations: 'id, institutionId, designationId, isActive, &[institutionId+designationId]',
+      institutionSubjectActivations: 'id, institutionId, subjectId, wingId, isActive, &[institutionId+subjectId]'
+    });
   }
 }
 
 export const db = new BiddalokDB();
+
+export async function syncEducationPolicyMasterToDexie(params: {
+  policies: PolicyRegulation[];
+  profiles: any[];
+  designations: StaffDesignationItem[];
+  mappings: DesignationRecruitmentSubjectMapping[];
+}): Promise<void> {
+  try {
+    await db.transaction(
+      'rw',
+      [db.policyRegulations, db.institutionProfileMaster, db.designationMaster, db.designationSubjectMappings],
+      async () => {
+        if (params.policies.length > 0) await db.policyRegulations.bulkPut(params.policies);
+        if (params.profiles.length > 0) await db.institutionProfileMaster.bulkPut(params.profiles);
+        if (params.designations.length > 0) await db.designationMaster.bulkPut(params.designations);
+        if (params.mappings.length > 0) await db.designationSubjectMappings.bulkPut(params.mappings);
+      }
+    );
+  } catch (err) {
+    console.warn('[DexieSync] Failed to seed education policy master:', err);
+  }
+}
+
+export async function syncInstitutionActivationsToDexie(params: {
+  institutionId: string;
+  designationActivations: InstitutionDesignationActivation[];
+  subjectActivations: InstitutionSubjectActivation[];
+}): Promise<void> {
+  try {
+    await db.transaction(
+      'rw',
+      [db.institutionDesignationActivations, db.institutionSubjectActivations],
+      async () => {
+        await db.institutionDesignationActivations.where('institutionId').equals(params.institutionId).delete();
+        await db.institutionSubjectActivations.where('institutionId').equals(params.institutionId).delete();
+        if (params.designationActivations.length > 0) {
+          await db.institutionDesignationActivations.bulkPut(params.designationActivations);
+        }
+        if (params.subjectActivations.length > 0) {
+          await db.institutionSubjectActivations.bulkPut(params.subjectActivations);
+        }
+      }
+    );
+  } catch (err) {
+    console.warn('[DexieSync] Failed to sync institution activations:', err);
+  }
+}
 
 /**
  * Normalizes a student record to guarantee non-undefined compound index keys

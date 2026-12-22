@@ -11,15 +11,27 @@ import { uploadDocumentSecurely } from '../utils/apiClient';
 import { LanSettingsModal } from '../components/system/LanSettingsModal';
 import { ModulePageHeader } from '../components/common/ModulePageHeader';
 import { InstitutionSubNav } from '../components/institution/InstitutionSubNav';
+import { SearchableSelect } from '../components/common/SearchableSelect';
+import {
+  INSTITUTION_TYPE_CATALOG,
+  getInstitutionProfile,
+  getSubtypesForInstitutionType,
+} from '../constants/institutionProfiles';
+import { ACADEMIC_WING_LABELS } from '../data/educationPolicyMaster';
+import { previewProfileChangeImpact } from '../services/masterActivationService';
+import { AcademicWingId, InstitutionSubtype, InstitutionType } from '../types';
 
 const InstitutionSettings = () => {
   const { 
     language, 
     institution, 
     updateInstitution, 
+    applyInstitutionProfile,
     whiteLabel, 
     updateWhiteLabel,
     staff,
+    staffDesignations,
+    masterSubjects,
     updateStaffMember 
   } = useAppStore();
   const isBn = language === 'bn';
@@ -30,6 +42,56 @@ const InstitutionSettings = () => {
   const [wlData, setWlData] = useState(whiteLabel || { appName: '', appIcon: '', enabled: false });
   const [isLanModalOpen, setIsLanModalOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Profile change preview state (safe non-destructive migration with confirmation)
+  const [draftType, setDraftType] = useState<InstitutionType>(institution?.institutionType || 'secondary');
+  const [draftSubtype, setDraftSubtype] = useState<InstitutionSubtype>(institution?.institutionSubtype || 'mpo');
+  const [draftWings, setDraftWings] = useState<AcademicWingId[]>(
+    institution?.academicWings && institution.academicWings.length > 0
+      ? institution.academicWings
+      : (getInstitutionProfile(institution?.institutionType, institution?.institutionSubtype).defaultWings || [])
+  );
+  const [showProfileConfirm, setShowProfileConfirm] = useState(false);
+
+  const draftProfile = getInstitutionProfile(draftType, draftSubtype);
+  const profileChanged =
+    draftType !== (institution?.institutionType || 'secondary') ||
+    draftSubtype !== (institution?.institutionSubtype || 'mpo') ||
+    JSON.stringify([...draftWings].sort()) !==
+      JSON.stringify([...(institution?.academicWings || draftProfile.defaultWings || [])].sort());
+
+  const profileImpact = profileChanged
+    ? previewProfileChangeImpact({
+        currentInstitution: institution,
+        targetType: draftType,
+        targetSubtype: draftSubtype,
+        targetWings: draftWings,
+        existingDesignations: staffDesignations || [],
+        existingStaff: staff || [],
+        existingMasterSubjects: masterSubjects || [],
+      })
+    : null;
+
+  const handleConfirmProfileChange = () => {
+    applyInstitutionProfile(draftType, draftSubtype, {
+      wings: draftWings,
+      seedClassesIfEmpty: false,
+      markConfirmed: true,
+      activateMasterData: true,
+    });
+    setFormData((prev) => ({
+      ...prev,
+      institutionType: draftType,
+      institutionSubtype: draftSubtype,
+      academicWings: draftWings,
+    }));
+    setShowProfileConfirm(false);
+    toast.success(
+      isBn
+        ? 'প্রতিষ্ঠানের প্রোফাইল ও মাস্টার সক্রিয়করণ নিরাপদে হালনাগাদ হয়েছে (বিদ্যমান ডাটা সংরক্ষিত)'
+        : 'Institution profile & master activation updated safely (existing records preserved)'
+    );
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,6 +254,153 @@ const InstitutionSettings = () => {
       />
 
       <LanSettingsModal isOpen={isLanModalOpen} onClose={() => setIsLanModalOpen(false)} />
+
+      {/* Institution Profile, Multi-Wing & Non-Destructive Change Preview */}
+      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-800">
+              {isBn ? 'প্রতিষ্ঠানের প্রোফাইল, স্তর ও একাডেমিক শাখা' : 'Institution Profile, Academic Levels & Wings'}
+            </h3>
+            <p className="text-xs text-slate-500">
+              {isBn
+                ? 'প্রোফাইল পরিবর্তন করলে বিদ্যমান কোনো শিক্ষার্থী, শিক্ষক বা ঐতিহাসিক রেকর্ড মুছে যাবে না।'
+                : 'Changing profile preserves all existing student, employee, and historical academic records.'}
+            </p>
+          </div>
+          {profileChanged && !showProfileConfirm && (
+            <button
+              type="button"
+              onClick={() => setShowProfileConfirm(true)}
+              className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+            >
+              {isBn ? 'পরিবর্তনের প্রভাব দেখুন ও নিশ্চিত করুন' : 'Preview Impact & Confirm'}
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="space-y-1">
+            <label className="block text-xs font-semibold text-slate-700">
+              {isBn ? 'প্রতিষ্ঠানের ধরন' : 'Institution Type'}
+            </label>
+            <SearchableSelect
+              ariaLabel={isBn ? 'প্রতিষ্ঠানের ধরন' : 'Institution Type'}
+              value={draftType}
+              onChange={(val) => {
+                const nextType = val as InstitutionType;
+                setDraftType(nextType);
+                const subs = getSubtypesForInstitutionType(nextType);
+                const nextSub = subs.some((s) => s.subtype === draftSubtype)
+                  ? draftSubtype
+                  : (subs[0]?.subtype || 'government');
+                setDraftSubtype(nextSub);
+                setDraftWings(getInstitutionProfile(nextType, nextSub).defaultWings || []);
+                setShowProfileConfirm(false);
+              }}
+              options={INSTITUTION_TYPE_CATALOG.map((c) => ({
+                value: c.type,
+                label: isBn ? c.labelBn : c.labelEn,
+                searchText: `${c.labelBn} ${c.labelEn}`,
+              }))}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-semibold text-slate-700">
+              {isBn ? 'উপধরন / ব্যবস্থাপনা' : 'Subtype / Management'}
+            </label>
+            <SearchableSelect
+              ariaLabel={isBn ? 'উপধরন' : 'Subtype'}
+              value={draftSubtype}
+              onChange={(val) => {
+                const nextSub = val as InstitutionSubtype;
+                setDraftSubtype(nextSub);
+                setDraftWings(getInstitutionProfile(draftType, nextSub).defaultWings || []);
+                setShowProfileConfirm(false);
+              }}
+              options={getSubtypesForInstitutionType(draftType).map((s) => ({
+                value: s.subtype,
+                label: isBn ? s.labelBn : s.labelEn,
+                searchText: `${s.labelBn} ${s.labelEn}`,
+              }))}
+            />
+          </div>
+
+          {draftProfile.optionalWings && draftProfile.optionalWings.length > 0 && (
+            <div className="space-y-1">
+              <label className="block text-xs font-semibold text-slate-700">
+                {isBn ? 'অতিরিক্ত শাখা' : 'Optional Wings'}
+              </label>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {draftProfile.optionalWings.map((wing) => {
+                  const active = draftWings.includes(wing);
+                  const meta = ACADEMIC_WING_LABELS[wing];
+                  return (
+                    <button
+                      key={wing}
+                      type="button"
+                      onClick={() => {
+                        setDraftWings((prev) =>
+                          prev.includes(wing) ? prev.filter((w) => w !== wing) : [...prev, wing]
+                        );
+                        setShowProfileConfirm(false);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-xs border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-indigo-50 border-indigo-500 text-indigo-800 font-semibold'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {isBn ? meta.bn : meta.en}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {showProfileConfirm && profileImpact && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-2 text-xs">
+            <div className="font-bold text-amber-950">
+              {isBn
+                ? `প্রোফাইল পরিবর্তন নিশ্চিতকরণ: ${profileImpact.fromLabelBn} → ${profileImpact.toLabelBn}`
+                : `Confirm Profile Change: ${profileImpact.fromLabelEn} → ${profileImpact.toLabelEn}`}
+            </div>
+            <div className="text-amber-900 space-y-1">
+              <p>
+                {isBn
+                  ? `• নতুন সক্রিয় পদবি: ${profileImpact.designationsToActivate.length}টি | নিষ্ক্রিয়/ঐতিহাসিক হিসেবে সংরক্ষিত পদবি: ${profileImpact.designationsToDeactivate.length}টি | সক্রিয় বিষয়: ${profileImpact.subjectsToActivateCount}টি`
+                  : `• Designations to activate: ${profileImpact.designationsToActivate.length} | Preserved/deactivated: ${profileImpact.designationsToDeactivate.length} | Active subjects: ${profileImpact.subjectsToActivateCount}`}
+              </p>
+              {profileImpact.incompatibleStaffAssignments.length > 0 && (
+                <p className="text-rose-700 font-semibold">
+                  {isBn
+                    ? `• পর্যালোচনা প্রয়োজন: ${profileImpact.incompatibleStaffAssignments.length} জন কর্মীর বর্তমান পদবি নতুন প্রোফাইলের বাইরে (তাদের রেকর্ড অক্ষত রাখা হবে)।`
+                    : `• Review flagged: ${profileImpact.incompatibleStaffAssignments.length} employee assignment(s) fall outside the target profile (records preserved untouched).`}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleConfirmProfileChange}
+                className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer"
+              >
+                {isBn ? 'নিশ্চিত ও প্রয়োগ করুন' : 'Confirm & Apply Safely'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowProfileConfirm(false)}
+                className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-semibold cursor-pointer"
+              >
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
         <div className="p-6">

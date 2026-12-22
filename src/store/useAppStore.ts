@@ -199,10 +199,22 @@ import {
  syncFollowupVisitsToDexie,
  deleteFollowupVisitFromDexie,
  db,
- clearAllDexieTables
+ clearAllDexieTables,
+ syncEducationPolicyMasterToDexie,
+ syncInstitutionActivationsToDexie
 } from '../db/database';
 import { safePersist } from '../db/persistenceLog';
 import { APP_VERSION } from '../version';
+import { ALL_INSTITUTION_PROFILES } from '../constants/institutionProfiles';
+import {
+ POLICY_REGULATIONS,
+ GLOBAL_DESIGNATION_MASTER,
+ GLOBAL_DESIGNATION_SUBJECT_MAPPINGS
+} from '../data/educationPolicyMaster';
+import {
+ buildIdempotentProfileActivation,
+ resolveEffectiveLevels
+} from '../services/masterActivationService';
 
 import { 
  linkStudentIds, 
@@ -289,7 +301,12 @@ export interface AppState {
  applyInstitutionProfile: (
    type: import('../types').InstitutionType,
    subtype: import('../types').InstitutionSubtype,
-   options?: { seedClassesIfEmpty?: boolean; markConfirmed?: boolean }
+   options?: {
+     seedClassesIfEmpty?: boolean;
+     markConfirmed?: boolean;
+     wings?: import('../types').AcademicWingId[];
+     activateMasterData?: boolean;
+   }
  ) => void;
 
  learnedLocations: LocationItem[];
@@ -1431,11 +1448,21 @@ export const useAppStore = create<AppState>()(
   set((state) => {
     const profile = getInstitutionProfile(type, subtype);
     const curInst = state.institution || defaultInstitution;
+    const activeWings =
+      options.wings && options.wings.length > 0
+        ? options.wings
+        : profile.defaultWings || [];
+    const effectiveLevels = resolveEffectiveLevels(profile, activeWings);
     const nextInst: Institution = {
       ...curInst,
       institutionType: profile.type,
       institutionSubtype: profile.subtype,
-      educationLevels: [...profile.educationLevels],
+      ownershipType: profile.ownershipType,
+      managementType: profile.managementType,
+      mpoStatus: profile.mpoStatus,
+      educationLevels: effectiveLevels,
+      academicWings: activeWings,
+      curriculumProfileId: profile.curriculumProfileId,
       regulatoryAuthority: profile.regulatoryAuthorityEn,
       board: curInst.board || profile.defaultBoard,
       headmasterTitle: curInst.headmasterTitle || profile.headDesignation.nameEn,
@@ -1448,6 +1475,37 @@ export const useAppStore = create<AppState>()(
     DatabaseProvider.saveSettings('institution', nextInst).catch(e => console.warn('Desktop institution profile sync error:', e));
 
     const patch: Partial<AppState> = { institution: nextInst };
+
+    // Profile-driven idempotent master activation (designations, recruitment subjects, curriculum subjects)
+    if (options.activateMasterData !== false) {
+      const institutionId = nextInst.id || nextInst.eiin || 'inst_local';
+      const activated = buildIdempotentProfileActivation({
+        institutionId,
+        profile,
+        wings: activeWings,
+        existingDesignations: state.staffDesignations || [],
+        existingStaff: state.staff || [],
+        existingMasterSubjects: state.masterSubjects || defaultMasterSubjects,
+        existingRecruitmentSubjects: state.staffSubjects || defaultStaffSubjects,
+      });
+      patch.staffDesignations = activated.staffDesignations;
+      patch.staffSubjects = activated.staffSubjects;
+      patch.masterSubjects = activated.masterSubjects;
+
+      syncMasterSubjectsToDexie(activated.masterSubjects).catch(() => {});
+      syncEducationPolicyMasterToDexie({
+        policies: POLICY_REGULATIONS,
+        profiles: [...ALL_INSTITUTION_PROFILES],
+        designations: GLOBAL_DESIGNATION_MASTER,
+        mappings: GLOBAL_DESIGNATION_SUBJECT_MAPPINGS,
+      }).catch(() => {});
+      syncInstitutionActivationsToDexie({
+        institutionId,
+        designationActivations: activated.designationActivations,
+        subjectActivations: activated.subjectActivations,
+      }).catch(() => {});
+    }
+
     if (options.seedClassesIfEmpty) {
       const hasExistingStudents = (state.students || []).length > 0;
       if (!hasExistingStudents) {
@@ -3100,11 +3158,35 @@ export const useAppStore = create<AppState>()(
  )
  })),
  deleteStaffDesignation: (id) =>
- set((state) => ({
- staffDesignations: (state.staffDesignations || defaultStaffDesignations).filter(d => d.id !== id)
- })),
+ set((state) => {
+   const isReferenced = (state.staff || []).some((s) => s.designationId === id);
+   if (isReferenced) {
+     // Never delete referenced master records: deactivate for new assignments while preserving historical integrity
+     return {
+       staffDesignations: (state.staffDesignations || defaultStaffDesignations).map((d) =>
+         d.id === id ? { ...d, isActive: false, isDiscontinued: true } : d
+       ),
+     };
+   }
+   return {
+     staffDesignations: (state.staffDesignations || defaultStaffDesignations).filter((d) => d.id !== id),
+   };
+ }),
  resetStaffDesignations: () =>
- set(() => ({ staffDesignations: defaultStaffDesignations })),
+ set((state) => {
+   const inst = state.institution || defaultInstitution;
+   const profile = getInstitutionProfile(inst.institutionType, inst.institutionSubtype);
+   const activated = buildIdempotentProfileActivation({
+     institutionId: inst.id || inst.eiin || 'inst_local',
+     profile,
+     wings: inst.academicWings,
+     existingDesignations: [],
+     existingStaff: state.staff || [],
+     existingMasterSubjects: state.masterSubjects || defaultMasterSubjects,
+     existingRecruitmentSubjects: state.staffSubjects || defaultStaffSubjects,
+   });
+   return { staffDesignations: activated.staffDesignations };
+ }),
 
  // Designation Permissions for Role & Module Access Control
  designationPermissions: DEFAULT_DESIGNATION_PERMISSIONS,

@@ -10,11 +10,11 @@ import {
 } from 'lucide-react';
 import { LocationSelect } from '../components/LocationSelect';
 import { slugifyLocationId } from '../utils/locationUtils';
-import { defaultStaffDesignations } from '../data/defaultStaffMaster';
-import { StaffDesignationItem, StaffMember, InstitutionType, InstitutionSubtype } from '../types';
+import { StaffDesignationItem, StaffMember, InstitutionType, InstitutionSubtype, AcademicWingId } from '../types';
 import { compressImageBase64 } from '../utils/imageUtils';
 import { validatePassword, MIN_PASSWORD_LENGTH } from '../security/passwordPolicy';
 import { EstablishmentDatePicker } from '../components/common/EstablishmentDatePicker';
+import { SearchableSelect } from '../components/common/SearchableSelect';
 import { toEnglishNumber, toBengaliNumber } from '../utils/bengaliUtils';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { APP_VERSION } from '../constants/version';
@@ -28,6 +28,16 @@ import {
   getSubtypesForInstitutionType,
   validateInstitutionIdentifiers
 } from '../constants/institutionProfiles';
+import {
+  ACADEMIC_WING_LABELS,
+  GLOBAL_DESIGNATION_MASTER
+} from '../data/educationPolicyMaster';
+import {
+  resolveEligibleCurriculumSubjectsForProfile,
+  resolveEligibleDesignationsForProfile,
+  resolveEligibleHeadDesignations,
+  resolveEffectiveLevels
+} from '../services/masterActivationService';
 
 // Helper to guarantee pure language text (no mixed English/Bangla in parenthetical formats)
 const cleanPureTitle = (title: string, isBangla: boolean): string => {
@@ -130,6 +140,35 @@ export default function OnboardingWizard() {
     [instType, instSubtype]
   );
 
+  // Multi-wing support (defaults to profile's defaultWings + optional user-enabled wings)
+  const [selectedWings, setSelectedWings] = useState<AcademicWingId[]>(
+    () => institution?.academicWings && institution.academicWings.length > 0
+      ? institution.academicWings
+      : (activeProfile.defaultWings || [])
+  );
+
+  // Resolve eligible head designations dynamically from Global Designation Master (never hardcoded)
+  const eligibleHeadDesignations: StaffDesignationItem[] = useMemo(
+    () => resolveEligibleHeadDesignations(instType, instSubtype, selectedWings, GLOBAL_DESIGNATION_MASTER),
+    [instType, instSubtype, selectedWings]
+  );
+
+  const previewEligibleDesignations = useMemo(
+    () => resolveEligibleDesignationsForProfile(activeProfile, selectedWings, GLOBAL_DESIGNATION_MASTER),
+    [activeProfile, selectedWings]
+  );
+
+  const masterSubjects = useAppStore(state => state.masterSubjects);
+  const previewEligibleSubjects = useMemo(
+    () => resolveEligibleCurriculumSubjectsForProfile(activeProfile, selectedWings, masterSubjects || []),
+    [activeProfile, selectedWings, masterSubjects]
+  );
+
+  const effectiveEducationLevels = useMemo(
+    () => resolveEffectiveLevels(activeProfile, selectedWings),
+    [activeProfile, selectedWings]
+  );
+
   // Institution Basic & Identity Data
   const [instName, setInstName] = useState(institution?.name || '');
   const [instNameBn, setInstNameBn] = useState(institution?.nameBn || '');
@@ -143,15 +182,7 @@ export default function OnboardingWizard() {
   const [instEstablished, setInstEstablished] = useState(institution?.established || '');
   const [instLogo, setInstLogo] = useState(institution?.logoUrl || '');
 
-  // Designation Directory from Store / Master
-  const availableDesignations: StaffDesignationItem[] = useMemo(() => {
-    if (staffDesignations && staffDesignations.length > 0) {
-      return staffDesignations;
-    }
-    return defaultStaffDesignations;
-  }, [staffDesignations]);
-
-  // Headmaster / Principal Data (auto-adapts to Institution Profile)
+  // Headmaster / Principal Data (auto-adapts to Institution Profile & Designation Master)
   const [headmasterName, setHeadmasterName] = useState(institution?.headmasterName || '');
   const [headmasterNameBn, setHeadmasterNameBn] = useState(institution?.headmasterNameBn || '');
   const [headmasterPdsId, setHeadmasterPdsId] = useState(institution?.headmasterPdsId || '');
@@ -168,6 +199,18 @@ export default function OnboardingWizard() {
     institution?.headmasterSignature || ''
   );
 
+  const syncProfileDefaults = (nextType: InstitutionType, nextSubtype: InstitutionSubtype) => {
+    const nextProf = getInstitutionProfile(nextType, nextSubtype);
+    const nextWings = nextProf.defaultWings || [];
+    setSelectedWings(nextWings);
+    setInstBoard(nextProf.defaultBoard);
+    const heads = resolveEligibleHeadDesignations(nextType, nextSubtype, nextWings, GLOBAL_DESIGNATION_MASTER);
+    const primaryHead = heads[0] || nextProf.headDesignation;
+    setHeadmasterDesignationId(primaryHead.id);
+    setHeadmasterTitle(cleanPureTitle('name' in primaryHead ? primaryHead.name : primaryHead.nameEn, false));
+    setHeadmasterTitleBn(cleanPureTitle(primaryHead.nameBn, true));
+  };
+
   const handleSelectInstitutionType = (nextType: InstitutionType) => {
     setInstType(nextType);
     const validSubtypes = getSubtypesForInstitutionType(nextType);
@@ -175,44 +218,27 @@ export default function OnboardingWizard() {
       ? instSubtype
       : validSubtypes[0]?.subtype || 'government';
     setInstSubtype(nextSubtype);
-    const nextProf = getInstitutionProfile(nextType, nextSubtype);
-    setInstBoard(nextProf.defaultBoard);
-    setHeadmasterDesignationId(nextProf.headDesignation.id);
-    setHeadmasterTitle(nextProf.headDesignation.nameEn);
-    setHeadmasterTitleBn(nextProf.headDesignation.nameBn);
+    syncProfileDefaults(nextType, nextSubtype);
   };
 
   const handleSelectInstitutionSubtype = (nextSubtype: InstitutionSubtype) => {
     setInstSubtype(nextSubtype);
-    const nextProf = getInstitutionProfile(instType, nextSubtype);
-    setInstBoard(nextProf.defaultBoard);
-    setHeadmasterDesignationId(nextProf.headDesignation.id);
-    setHeadmasterTitle(nextProf.headDesignation.nameEn);
-    setHeadmasterTitleBn(nextProf.headDesignation.nameBn);
+    syncProfileDefaults(instType, nextSubtype);
   };
 
-  // Synchronize Designation selection (Bangla & English two-way auto fill from directory with zero language mixing)
-  const handleDesignationBnChange = (titleBn: string) => {
-    const pureBn = cleanPureTitle(titleBn, true);
-    setHeadmasterTitleBn(pureBn);
-    const match = availableDesignations.find(d => 
-      cleanPureTitle(d.nameBn, true) === pureBn || d.nameBn === titleBn || d.id === titleBn
+  const toggleOptionalWing = (wing: AcademicWingId) => {
+    setSelectedWings((prev) =>
+      prev.includes(wing) ? prev.filter((w) => w !== wing) : [...prev, wing]
     );
+  };
+
+  // Canonical ID-based Head Designation handler (never relies on display name matching)
+  const handleHeadDesignationSelectById = (designationId: string) => {
+    const match = eligibleHeadDesignations.find((d) => d.id === designationId);
     if (match) {
+      setHeadmasterDesignationId(match.id);
       setHeadmasterTitle(cleanPureTitle(match.name, false));
-      setHeadmasterDesignationId(match.id);
-    }
-  };
-
-  const handleDesignationEnChange = (titleEn: string) => {
-    const pureEn = cleanPureTitle(titleEn, false);
-    setHeadmasterTitle(pureEn);
-    const match = availableDesignations.find(d => 
-      cleanPureTitle(d.name, false) === pureEn || d.name === titleEn || d.id === titleEn
-    );
-    if (match) {
       setHeadmasterTitleBn(cleanPureTitle(match.nameBn, true));
-      setHeadmasterDesignationId(match.id);
     }
   };
 
@@ -586,7 +612,9 @@ export default function OnboardingWizard() {
     setErrorMessage('');
     applyInstitutionProfile(instType, instSubtype, {
       seedClassesIfEmpty: true,
-      markConfirmed: true
+      markConfirmed: true,
+      wings: selectedWings,
+      activateMasterData: true,
     });
     setStep(2);
     scrollToTop();
@@ -903,80 +931,128 @@ export default function OnboardingWizard() {
             </button>
           </div>
 
-          <div className="space-y-2.5">
-            <label className="block text-xs font-bold text-slate-800">
-              {isBn ? '১. প্রতিষ্ঠানের ধরন নির্বাচন করুন' : '1. Select Institution Type'}{' '}
-              <span className="text-indigo-600">*</span>
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {INSTITUTION_TYPE_CATALOG.map((entry) => {
-                const isSelected = instType === entry.type;
-                return (
-                  <button
-                    key={entry.type}
-                    type="button"
-                    onClick={() => handleSelectInstitutionType(entry.type)}
-                    className={cn(
-                      'text-left p-3 rounded-xl border transition-all cursor-pointer',
-                      isSelected
-                        ? 'border-indigo-600 bg-indigo-50/70 ring-2 ring-indigo-500/20'
-                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="text-xs font-bold text-slate-900">
-                        {isBn ? entry.labelBn : entry.labelEn}
-                      </span>
-                      {isSelected && <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0" />}
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
-                      {isBn ? entry.shortDescBn : entry.shortDescEn}
-                    </p>
-                  </button>
-                );
-              })}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {/* 1. Institution Type (Searchable Dropdown) */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-800">
+                {isBn ? '১. প্রতিষ্ঠানের ধরন' : '1. Institution Type'}{' '}
+                <span className="text-indigo-600">*</span>
+              </label>
+              <SearchableSelect
+                testId="onboarding-inst-type-select"
+                ariaLabel={isBn ? 'প্রতিষ্ঠানের ধরন' : 'Institution Type'}
+                value={instType}
+                onChange={(val) => handleSelectInstitutionType(val as InstitutionType)}
+                placeholder={isBn ? 'ধরন নির্বাচন করুন...' : 'Select institution type...'}
+                searchPlaceholder={isBn ? 'ধরন খুঁজুন...' : 'Search type...'}
+                emptyText={isBn ? 'কোনো ধরন পাওয়া যায়নি' : 'No matching type'}
+                options={INSTITUTION_TYPE_CATALOG.map((entry) => ({
+                  value: entry.type,
+                  label: isBn ? entry.labelBn : entry.labelEn,
+                  secondaryLabel: isBn ? entry.shortDescBn : entry.shortDescEn,
+                  searchText: `${entry.labelBn} ${entry.labelEn}`,
+                }))}
+              />
+            </div>
+
+            {/* 2. Dependent Institution Subtype (Searchable Dropdown) */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold text-slate-800">
+                {isBn ? '২. উপধরন / ব্যবস্থাপনা' : '2. Subtype / Management'}{' '}
+                <span className="text-indigo-600">*</span>
+              </label>
+              <SearchableSelect
+                testId="onboarding-inst-subtype-select"
+                ariaLabel={isBn ? 'প্রতিষ্ঠানের উপধরন' : 'Institution Subtype'}
+                value={instSubtype}
+                onChange={(val) => handleSelectInstitutionSubtype(val as InstitutionSubtype)}
+                placeholder={isBn ? 'উপধরন নির্বাচন করুন...' : 'Select subtype...'}
+                searchPlaceholder={isBn ? 'উপধরন খুঁজুন...' : 'Search subtype...'}
+                emptyText={isBn ? 'কোনো উপধরন পাওয়া যায়নি' : 'No matching subtype'}
+                options={getSubtypesForInstitutionType(instType).map((st) => ({
+                  value: st.subtype,
+                  label: isBn ? st.labelBn : st.labelEn,
+                  searchText: `${st.labelBn} ${st.labelEn}`,
+                }))}
+              />
             </div>
           </div>
 
-          <div className="space-y-2">
-            <label className="block text-xs font-bold text-slate-800">
-              {isBn ? '২. প্রতিষ্ঠানের উপধরন নির্বাচন করুন' : '2. Select Institution Subtype'}{' '}
-              <span className="text-indigo-600">*</span>
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {getSubtypesForInstitutionType(instType).map((st) => {
-                const isSelected = instSubtype === st.subtype;
-                return (
-                  <button
-                    key={st.subtype}
-                    type="button"
-                    onClick={() => handleSelectInstitutionSubtype(st.subtype)}
-                    className={cn(
-                      'px-3.5 py-2 rounded-lg text-xs font-bold border transition-all cursor-pointer',
-                      isSelected
-                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                        : 'bg-white text-slate-700 border-slate-200 hover:border-indigo-300'
-                    )}
-                  >
-                    {isBn ? st.labelBn : st.labelEn}
-                  </button>
-                );
-              })}
+          {/* Optional Multi-Wing Support */}
+          {activeProfile.optionalWings && activeProfile.optionalWings.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-700">
+                {isBn ? 'অতিরিক্ত একাডেমিক শাখা (যদি প্রযোজ্য হয়)' : 'Additional Academic Wings (Optional)'}
+              </label>
+              <div className="flex flex-wrap gap-2">
+                {activeProfile.optionalWings.map((wing) => {
+                  const checked = selectedWings.includes(wing);
+                  const meta = ACADEMIC_WING_LABELS[wing];
+                  return (
+                    <button
+                      key={wing}
+                      type="button"
+                      onClick={() => toggleOptionalWing(wing)}
+                      className={cn(
+                        'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer inline-flex items-center gap-1.5',
+                        checked
+                          ? 'bg-indigo-50 border-indigo-500 text-indigo-800 font-semibold'
+                          : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300'
+                      )}
+                    >
+                      <CheckCircle2
+                        className={cn('w-3.5 h-3.5', checked ? 'text-indigo-600' : 'text-slate-300')}
+                      />
+                      <span>{isBn ? meta.bn : meta.en}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
-          {/* Live Adapted Profile Summary */}
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/90 space-y-2 text-xs">
-            <div className="flex items-center justify-between gap-2">
+          {/* Compact Relational Profile & Master Activation Summary */}
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/90 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-bold text-slate-800">
                 {isBn ? activeProfile.descriptionBn : activeProfile.descriptionEn}
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+              <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[11px] font-bold">
                 {isBn ? activeProfile.headDesignation.nameBn : activeProfile.headDesignation.nameEn}
               </span>
             </div>
+
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
+              <div className="bg-white rounded-lg px-2.5 py-1.5 border border-slate-200/80">
+                <span className="text-slate-400 block">{isBn ? 'মালিকানা' : 'Ownership'}</span>
+                <strong className="text-slate-700">
+                  {activeProfile.ownershipType === 'government'
+                    ? isBn ? 'সরকারি' : 'Government'
+                    : isBn ? 'বেসরকারি' : 'Private'}
+                </strong>
+              </div>
+              <div className="bg-white rounded-lg px-2.5 py-1.5 border border-slate-200/80">
+                <span className="text-slate-400 block">{isBn ? 'এমপিও অবস্থা' : 'MPO Status'}</span>
+                <strong className="text-slate-700">
+                  {activeProfile.mpoStatus === 'mpo'
+                    ? isBn ? 'এমপিওভুক্ত' : 'MPO'
+                    : activeProfile.mpoStatus === 'non_mpo'
+                    ? isBn ? 'নন-এমপিও' : 'Non-MPO'
+                    : isBn ? 'প্রযোজ্য নয়' : 'N/A'}
+                </strong>
+              </div>
+              <div className="bg-white rounded-lg px-2.5 py-1.5 border border-slate-200/80">
+                <span className="text-slate-400 block">{isBn ? 'মাস্টার সক্রিয়করণ' : 'Master Activation'}</span>
+                <strong className="text-indigo-700">
+                  {isBn
+                    ? `${toBengaliNumber(previewEligibleDesignations.length)} পদবি · ${toBengaliNumber(previewEligibleSubjects.length)} বিষয়`
+                    : `${previewEligibleDesignations.length} posts · ${previewEligibleSubjects.length} subjects`}
+                </strong>
+              </div>
+            </div>
+
             <div className="flex flex-wrap gap-1.5">
-              {activeProfile.educationLevels.map((lvl) => (
+              {effectiveEducationLevels.map((lvl) => (
                 <span
                   key={lvl}
                   className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[11px] font-medium text-slate-700"
@@ -986,7 +1062,7 @@ export default function OnboardingWizard() {
               ))}
             </div>
             <p className="text-[11px] text-slate-500">
-              {isBn ? 'নিয়ন্ত্রণকারী কর্তৃপক্ষ:' : 'Regulatory Authority:'}{' '}
+              {isBn ? 'নিয়ন্ত্রণকারী কর্তৃপক্ষ:' : 'Regulatory Authority:'}{' '}
               <strong className="text-slate-700">
                 {isBn ? activeProfile.regulatoryAuthorityBn : activeProfile.regulatoryAuthorityEn}
               </strong>
@@ -1050,8 +1126,8 @@ export default function OnboardingWizard() {
                   required
                   placeholder={
                     isBn
-                      ? BN_DICT['e_g_adarsha_high_school']
-                      : EN_DICT['e_g_adarsha_high_school']
+                      ? `যেমন: ${activeProfile.namePlaceholderBn || 'আদর্শ উচ্চ বিদ্যালয়'}`
+                      : activeProfile.namePlaceholderBn || 'আদর্শ উচ্চ বিদ্যালয়'
                   }
                   value={instNameBn}
                   onChange={(e) => setInstNameBn(sanitizeBanglaOnly(e.target.value))}
@@ -1077,7 +1153,7 @@ export default function OnboardingWizard() {
                 </div>
                 <Input
                   type="text"
-                  placeholder="e.g. Adarsha High School"
+                  placeholder={activeProfile.namePlaceholderEn || 'e.g. Adarsha High School'}
                   value={instName}
                   onChange={(e) => setInstName(sanitizeEnglishOnly(e.target.value))}
                   className="pl-10 h-11"
@@ -1428,7 +1504,7 @@ export default function OnboardingWizard() {
                 </p>
               </div>
 
-              {/* Principal Designation (Bangla) */}
+              {/* Principal / Head Designation (Bangla — Loaded from Designation Master) */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
                   {isBn
@@ -1440,15 +1516,16 @@ export default function OnboardingWizard() {
                     <Briefcase className="h-4 w-4" />
                   </div>
                   <select
-                    value={headmasterTitleBn}
-                    onChange={(e) => handleDesignationBnChange(e.target.value)}
+                    data-testid="onboarding-head-designation-bn"
+                    value={headmasterDesignationId}
+                    onChange={(e) => handleHeadDesignationSelectById(e.target.value)}
                     className="flex h-10 w-full rounded-xl border border-slate-200 bg-slate-50/80 pl-10 pr-3.5 py-2 text-sm text-slate-800 font-medium focus-visible:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/25 focus-visible:border-indigo-500 transition-colors"
                   >
-                    {availableDesignations.map((d) => {
+                    {eligibleHeadDesignations.map((d) => {
                       const pureBn = cleanPureTitle(d.nameBn, true);
                       return (
-                        <option key={d.id} value={pureBn}>
-                          {pureBn}
+                        <option key={d.id} value={d.id}>
+                          {pureBn}{d.isAdditionalDuty ? ' (অতিরিক্ত দায়িত্ব)' : ''}
                         </option>
                       );
                     })}
@@ -1456,7 +1533,7 @@ export default function OnboardingWizard() {
                 </div>
               </div>
 
-              {/* Principal Designation (English) */}
+              {/* Principal / Head Designation (English — Loaded from Designation Master) */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-semibold text-slate-700">
                   {isBn
@@ -1468,15 +1545,16 @@ export default function OnboardingWizard() {
                     <Briefcase className="h-4 w-4" />
                   </div>
                   <select
-                    value={headmasterTitle}
-                    onChange={(e) => handleDesignationEnChange(e.target.value)}
+                    data-testid="onboarding-head-designation-en"
+                    value={headmasterDesignationId}
+                    onChange={(e) => handleHeadDesignationSelectById(e.target.value)}
                     className="flex h-10 w-full rounded-xl border border-slate-200 bg-slate-50/80 pl-10 pr-3.5 py-2 text-sm text-slate-800 font-medium focus-visible:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/25 focus-visible:border-indigo-500 transition-colors"
                   >
-                    {availableDesignations.map((d) => {
+                    {eligibleHeadDesignations.map((d) => {
                       const pureEn = cleanPureTitle(d.name, false);
                       return (
-                        <option key={d.id} value={pureEn}>
-                          {pureEn}
+                        <option key={d.id} value={d.id}>
+                          {pureEn}{d.isAdditionalDuty ? ' (Additional Duty)' : ''}
                         </option>
                       );
                     })}
@@ -1825,59 +1903,63 @@ export default function OnboardingWizard() {
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isBn
-                      ? BN_DICT['exam_center_english']
-                      : EN_DICT['exam_center_english']}
-                  </label>
-                  <span className="text-[11px] text-slate-400">
-                    {isBn ? 'ইংরেজি' : 'English'}
-                  </span>
-                </div>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                    <Award className="h-4 w-4" />
+              {activeProfile.hasExamCenter !== false && (
+                <>
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        {isBn
+                          ? BN_DICT['exam_center_english']
+                          : EN_DICT['exam_center_english']}
+                      </label>
+                      <span className="text-[11px] text-slate-400">
+                        {isBn ? 'ইংরেজি' : 'English'}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                        <Award className="h-4 w-4" />
+                      </div>
+                      <Input
+                        type="text"
+                        placeholder="e.g. Dhaka-1"
+                        value={examCenter}
+                        onChange={(e) =>
+                          setExamCenter(sanitizeEnglishOnly(e.target.value))
+                        }
+                        className="pl-10"
+                      />
+                    </div>
                   </div>
-                  <Input
-                    type="text"
-                    placeholder="e.g. Nangalkot-9"
-                    value={examCenter}
-                    onChange={(e) =>
-                      setExamCenter(sanitizeEnglishOnly(e.target.value))
-                    }
-                    className="pl-10"
-                  />
-                </div>
-              </div>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-semibold text-slate-700">
-                    {isBn
-                      ? BN_DICT['exam_center_bengali']
-                      : EN_DICT['exam_center_bengali']}
-                  </label>
-                  <span className="text-[11px] text-slate-400">
-                    {isBn ? 'বাংলা' : 'Bengali'}
-                  </span>
-                </div>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-                    <Award className="h-4 w-4" />
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        {isBn
+                          ? BN_DICT['exam_center_bengali']
+                          : EN_DICT['exam_center_bengali']}
+                      </label>
+                      <span className="text-[11px] text-slate-400">
+                        {isBn ? 'বাংলা' : 'Bengali'}
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
+                        <Award className="h-4 w-4" />
+                      </div>
+                      <Input
+                        type="text"
+                        placeholder="যেমন: ঢাকা-১"
+                        value={examCenterBn}
+                        onChange={(e) =>
+                          setExamCenterBn(sanitizeBanglaOnly(e.target.value))
+                        }
+                        className="pl-10"
+                      />
+                    </div>
                   </div>
-                  <Input
-                    type="text"
-                    placeholder="যেমন: নাঙ্গলকোট-৯"
-                    value={examCenterBn}
-                    onChange={(e) =>
-                      setExamCenterBn(sanitizeBanglaOnly(e.target.value))
-                    }
-                    className="pl-10"
-                  />
-                </div>
-              </div>
+                </>
+              )}
             </div>
           </div>
 

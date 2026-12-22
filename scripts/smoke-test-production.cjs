@@ -305,21 +305,30 @@ async function run() {
     })()`);
     await new Promise((r) => setTimeout(r, 150));
 
-    const clickedProfiles = await cdp.evaluate(`(() => {
-      const labels = ['Primary', 'Secondary', 'College', 'Madrasah', 'School & College'];
-      const buttons = Array.from(document.querySelectorAll('#onboarding-scroll-container form button[type="button"]'));
-      let count = 0;
-      for (const btn of buttons) {
-        const text = (btn.innerText || '').trim();
-        if (labels.some((l) => text.includes(l))) {
-          btn.click();
-          count++;
-        }
+    const clickedProfiles = await cdp.evaluate(`(async () => {
+      const typeTrigger = document.querySelector('[data-testid="onboarding-inst-type-select"]');
+      if (!typeTrigger) throw new Error('Institution Type searchable dropdown not found');
+      const targets = ['Primary', 'College', 'Madrasah', 'School & College', 'Secondary'];
+      let switched = 0;
+      for (const label of targets) {
+        typeTrigger.click();
+        await new Promise((r) => setTimeout(r, 60));
+        const opts = Array.from(document.querySelectorAll('[role="option"]'));
+        const match = opts.find((o) => (o.innerText || '').includes(label) && (label !== 'Secondary' || !(o.innerText || '').includes('College')));
+        if (!match) throw new Error('Missing institution type option: ' + label);
+        match.click();
+        await new Promise((r) => setTimeout(r, 60));
+        switched++;
       }
-      // Return to Secondary School (MPO)
-      const sec = buttons.find((b) => (b.innerText || '').includes('Secondary') && !(b.innerText || '').includes('College'));
-      if (sec) sec.click();
-      return count;
+      // Verify dependent subtype dropdown opens and select MPO
+      const subTrigger = document.querySelector('[data-testid="onboarding-inst-subtype-select"]');
+      if (!subTrigger) throw new Error('Institution Subtype searchable dropdown not found');
+      subTrigger.click();
+      await new Promise((r) => setTimeout(r, 60));
+      const mpoOpt = Array.from(document.querySelectorAll('[role="option"]')).find((o) => (o.innerText || '').trim() === 'MPO');
+      if (mpoOpt) mpoOpt.click();
+      await new Promise((r) => setTimeout(r, 60));
+      return switched;
     })()`);
     await new Promise((r) => setTimeout(r, 200));
     assertNoErrors('institution profile switching');
