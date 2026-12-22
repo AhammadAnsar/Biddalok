@@ -4,23 +4,26 @@ import { useAppStore } from '../../store/useAppStore';
 import { MasterSubject, SubjectCategoryType } from '../../types';
 import { DEFAULT_SUBJECT_SHORT_NAMES, getSubjectShortNames } from '../../data/defaultCurriculumData';
 import { 
- Plus, Search, Edit2, Trash2, RotateCcw, Tag
+ Plus, Search, Edit2, Trash2, RotateCcw, Tag, Sparkles
 } from 'lucide-react';
 import { toast } from '../../utils/toast';
 
-export const MasterSubjectsManager: React.FC = () => {
+ export const MasterSubjectsManager: React.FC = () => {
  const { 
  language, 
+ institution,
  masterSubjects, 
  addMasterSubject, 
  updateMasterSubject, 
  deleteMasterSubject, 
- resetMasterSubjects 
+ resetMasterSubjects,
+ applyInstitutionProfile,
  } = useAppStore();
  const isBn = language === 'bn';
 
  const [searchQuery, setSearchQuery] = useState('');
  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+ const [selectedLevel, setSelectedLevel] = useState<string>('all');
  const [isModalOpen, setIsModalOpen] = useState(false);
  const [editingId, setEditingId] = useState<string | null>(null);
 
@@ -49,7 +52,38 @@ export const MasterSubjectsManager: React.FC = () => {
  { id: 'continuous', labelBn: 'ধারাবাহিক মূল্যায়ন', labelEn: 'Continuous' },
  ];
 
+ const levels = [
+ { id: 'all', labelBn: 'সকল স্তর', labelEn: 'All Levels' },
+ { id: 'primary', labelBn: 'প্রাথমিক (১ম–৫ম)', labelEn: 'Primary (1–5)' },
+ { id: 'secondary', labelBn: 'মাধ্যমিক (৬ষ্ঠ–১০ম)', labelEn: 'Secondary (6–10)' },
+ { id: 'higher_secondary', labelBn: 'উচ্চমাধ্যমিক (১১শ–১২শ)', labelEn: 'Higher Secondary (11–12)' },
+ { id: 'ebtedayee', labelBn: 'ইবতেদায়ী (১ম–৫ম)', labelEn: 'Ebtedayi (1–5)' },
+ { id: 'dakhil', labelBn: 'দাখিল (৬ষ্ঠ–১০ম)', labelEn: 'Dakhil (6–10)' },
+ { id: 'alim', labelBn: 'আলিম (১১শ–১২শ)', labelEn: 'Alim (11–12)' },
+ ];
+
+ const handleSyncProfileCurriculum = () => {
+ applyInstitutionProfile(
+ institution?.institutionType || 'secondary',
+ institution?.institutionSubtype || 'mpo',
+ {
+ wings: institution?.academicWings,
+ seedClassesIfEmpty: false,
+ markConfirmed: true,
+ activateMasterData: true,
+ }
+ );
+ toast.success(
+ isBn
+ ? 'প্রতিষ্ঠানের প্রোফাইল অনুযায়ী কারিকুলাম ও বিষয় তালিকা সিঙ্ক হয়েছে (বিদ্যমান মূল্যায়ন নীতি অক্ষত)'
+ : 'Curriculum & subject directory synced for active institution profile (existing assessment policies preserved)'
+ );
+ };
+
  const filteredSubjects = (masterSubjects || []).filter(sub => {
+ if (selectedLevel !== 'all') {
+ if (!sub.applicableLevels || !sub.applicableLevels.includes(selectedLevel as any)) return false;
+ }
  if (selectedCategory !== 'all') {
  if (selectedCategory === 'continuous' && !(sub.isContinuousAssessmentOnly || sub.category === 'continuous_assessment')) return false;
  if (selectedCategory === 'madrasah' && !(sub.category === 'madrasah' || sub.stream === 'madrasah')) return false;
@@ -213,7 +247,16 @@ export const MasterSubjectsManager: React.FC = () => {
  </span>
  </div>
 
- <div className="flex items-center gap-2">
+ <div className="flex flex-wrap items-center gap-2">
+ <button
+ onClick={handleSyncProfileCurriculum}
+ title={isBn ? 'প্রতিষ্ঠানের প্রোফাইল অনুযায়ী নির্ধারিত কারিকুলাম ও বিষয় সিঙ্ক করুন (বিদ্যমান মূল্যায়ন নীতি অপরিবর্তিত থাকবে)' : 'Sync curriculum & subjects for active institution profile (preserves existing assessment policy)'}
+ className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-teal-200 bg-teal-50/70 hover:bg-teal-100/80 text-teal-800 font-semibold text-xs rounded-xl transition-colors"
+ >
+ <Sparkles className="w-3.5 h-3.5" />
+ <span>{isBn ? 'প্রোফাইল কারিকুলাম সিঙ্ক' : 'Sync Profile Curriculum'}</span>
+ </button>
+
  <button
  onClick={handleResetDefaults}
  title={isBn ? BN_DICT['reset_to_defaults'] : EN_DICT['reset_to_defaults']}
@@ -236,7 +279,8 @@ export const MasterSubjectsManager: React.FC = () => {
 
  {/* Search & Filter Bar */}
  <div className="p-3 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white">
- <div className="relative w-full md:w-64">
+ <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
+ <div className="relative w-full sm:w-64">
  <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
  <input
  type="text"
@@ -245,6 +289,20 @@ export const MasterSubjectsManager: React.FC = () => {
  placeholder={isBn ? BN_DICT['search_code_or_name'] : EN_DICT['search_code_or_name']}
  className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
  />
+ </div>
+
+ <select
+ aria-label={isBn ? 'শিক্ষা স্তর ফিল্টার' : 'Filter by education level'}
+ value={selectedLevel}
+ onChange={(e) => setSelectedLevel(e.target.value)}
+ className="px-2.5 py-1.5 text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl text-slate-700 focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
+ >
+ {levels.map(lvl => (
+ <option key={lvl.id} value={lvl.id}>
+ {isBn ? lvl.labelBn : lvl.labelEn}
+ </option>
+ ))}
+ </select>
  </div>
 
  <div className="flex flex-wrap items-center gap-1.5">
@@ -294,7 +352,14 @@ export const MasterSubjectsManager: React.FC = () => {
  </td>
 
  <td className="py-2.5 px-3 font-bold text-slate-900 text-sm">
- {subjectName}
+ <div className="flex items-center gap-1.5 flex-wrap">
+ <span>{subjectName}</span>
+ {sub.paperNumber === 1 || sub.paperNumber === 2 ? (
+ <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/60">
+ {isBn ? (sub.paperNumber === 1 ? '১ম পত্র' : '২য় পত্র') : `Paper ${sub.paperNumber}`}
+ </span>
+ ) : null}
+ </div>
  </td>
 
  <td className="py-2.5 px-3">

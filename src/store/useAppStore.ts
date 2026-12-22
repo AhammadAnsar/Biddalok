@@ -215,6 +215,11 @@ import {
  buildIdempotentProfileActivation,
  resolveEffectiveLevels
 } from '../services/masterActivationService';
+import {
+ ALL_CURRICULUM_DEFINITIONS,
+ COMPLETE_MASTER_SUBJECT_DIRECTORY
+} from '../data/curriculumCatalogMaster';
+import { buildAutomaticCurriculumActivation } from '../services/curriculumActivationService';
 
 import { 
  linkStudentIds, 
@@ -1476,7 +1481,19 @@ export const useAppStore = create<AppState>()(
 
     const patch: Partial<AppState> = { institution: nextInst };
 
-    // Profile-driven idempotent master activation (designations, recruitment subjects, curriculum subjects)
+    if (options.seedClassesIfEmpty) {
+      const hasExistingStudents = (state.students || []).length > 0;
+      if (!hasExistingStudents) {
+        const profileClasses = buildClassesForInstitutionProfile(profile);
+        patch.academicClasses = profileClasses;
+        syncClassesToDexie(profileClasses).catch(() => {});
+        DatabaseProvider.saveSettings('academicClasses', profileClasses).catch(() => {});
+      }
+    }
+
+    const effectiveClasses = patch.academicClasses || state.academicClasses || [];
+
+    // Profile-driven idempotent master activation (designations, recruitment subjects, curriculum & subjects)
     if (options.activateMasterData !== false) {
       const institutionId = nextInst.id || nextInst.eiin || 'inst_local';
       const activated = buildIdempotentProfileActivation({
@@ -1485,14 +1502,31 @@ export const useAppStore = create<AppState>()(
         wings: activeWings,
         existingDesignations: state.staffDesignations || [],
         existingStaff: state.staff || [],
-        existingMasterSubjects: state.masterSubjects || defaultMasterSubjects,
+        existingMasterSubjects: state.masterSubjects || COMPLETE_MASTER_SUBJECT_DIRECTORY,
         existingRecruitmentSubjects: state.staffSubjects || defaultStaffSubjects,
       });
+
+      const curriculumActivated = buildAutomaticCurriculumActivation({
+        profile,
+        wings: activeWings,
+        approvedSpecializedGroups: nextInst.approvedSpecializedGroups,
+        academicClasses: effectiveClasses,
+        academicGroups: state.academicGroups || [],
+        existingCurriculums: state.curriculums || ALL_CURRICULUM_DEFINITIONS,
+        existingMasterSubjects: activated.masterSubjects,
+        existingMappings: state.curriculumMappings || defaultCurriculumMappings,
+      });
+
       patch.staffDesignations = activated.staffDesignations;
       patch.staffSubjects = activated.staffSubjects;
-      patch.masterSubjects = activated.masterSubjects;
+      patch.curriculums = curriculumActivated.curriculums;
+      patch.masterSubjects = curriculumActivated.masterSubjects;
+      patch.curriculumMappings = curriculumActivated.curriculumMappings;
+      patch.subjects = curriculumActivated.subjects;
 
-      syncMasterSubjectsToDexie(activated.masterSubjects).catch(() => {});
+      syncCurriculumsToDexie(curriculumActivated.curriculums).catch(() => {});
+      syncMasterSubjectsToDexie(curriculumActivated.masterSubjects).catch(() => {});
+      syncCurriculumMappingsToDexie(curriculumActivated.curriculumMappings).catch(() => {});
       syncEducationPolicyMasterToDexie({
         policies: POLICY_REGULATIONS,
         profiles: [...ALL_INSTITUTION_PROFILES],
@@ -1506,15 +1540,6 @@ export const useAppStore = create<AppState>()(
       }).catch(() => {});
     }
 
-    if (options.seedClassesIfEmpty) {
-      const hasExistingStudents = (state.students || []).length > 0;
-      if (!hasExistingStudents) {
-        const profileClasses = buildClassesForInstitutionProfile(profile);
-        patch.academicClasses = profileClasses;
-        syncClassesToDexie(profileClasses).catch(() => {});
-        DatabaseProvider.saveSettings('academicClasses', profileClasses).catch(() => {});
-      }
-    }
     return patch;
   }),
  learnedLocations: [...defaultDivisions, ...defaultDistricts, ...defaultUpazilas, ...defaultUnions],
@@ -4396,11 +4421,11 @@ export const useAppStore = create<AppState>()(
  return { subjects: [...(state.subjects || defaultSubjects), ...linked] };
  }),
 
- // Master Subjects Directory (ID = Subject Code)
- masterSubjects: defaultMasterSubjects,
+ // Master Subjects Directory (Stable Subject IDs + Board Subject Codes)
+ masterSubjects: COMPLETE_MASTER_SUBJECT_DIRECTORY,
  addMasterSubject: (subject) =>
  set((state) => {
- const list = state.masterSubjects || defaultMasterSubjects;
+ const list = state.masterSubjects || COMPLETE_MASTER_SUBJECT_DIRECTORY;
  const exists = list.some(s => s.id === subject.id || s.code === subject.code);
  const next = exists 
  ? list.map(s => (s.id === subject.id || s.code === subject.code) ? { ...s, ...subject } : s)
@@ -4410,9 +4435,9 @@ export const useAppStore = create<AppState>()(
  }),
  updateMasterSubject: (id, data) =>
  set((state) => {
- const currentSubject = (state.masterSubjects || defaultMasterSubjects).find((s) => s.id === id);
+ const currentSubject = (state.masterSubjects || COMPLETE_MASTER_SUBJECT_DIRECTORY).find((s) => s.id === id);
  const targetCode = currentSubject?.code || data.code || id;
- const next = (state.masterSubjects || defaultMasterSubjects).map((s) =>
+ const next = (state.masterSubjects || COMPLETE_MASTER_SUBJECT_DIRECTORY).map((s) =>
  s.id === id ? { ...s, ...data } : s
  );
  safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(next));
@@ -4431,7 +4456,7 @@ export const useAppStore = create<AppState>()(
  return m;
  });
 
- const activeCurr = (state.curriculums || defaultCurriculums).find((c) => c.isDefault)?.id || defaultCurriculumId;
+ const activeCurr = (state.curriculums || ALL_CURRICULUM_DEFINITIONS).find((c) => c.isDefault)?.id || defaultCurriculumId;
  const relevantMappings = updatedMappings.filter((m) => m.curriculumId === activeCurr);
  const syncedSubjects = mapCurriculumMappingsToSubjects(relevantMappings, state.academicClasses, state.academicGroups);
 
@@ -4445,18 +4470,24 @@ export const useAppStore = create<AppState>()(
  }),
  deleteMasterSubject: (id) =>
  set((state) => {
- const next = (state.masterSubjects || defaultMasterSubjects).filter((s) => s.id !== id);
+ const next = (state.masterSubjects || COMPLETE_MASTER_SUBJECT_DIRECTORY).filter((s) => s.id !== id);
  safePersist('general', 'delete', db.masterSubjects.delete(id));
  return { masterSubjects: next };
  }),
  resetMasterSubjects: () =>
- set(() => {
- safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(defaultMasterSubjects));
- return { masterSubjects: defaultMasterSubjects };
+ set((state) => {
+ const customSubjects = (state.masterSubjects || []).filter((s) => s.isCustom);
+ const masterIds = new Set(COMPLETE_MASTER_SUBJECT_DIRECTORY.map((s) => s.id));
+ const merged = [
+ ...COMPLETE_MASTER_SUBJECT_DIRECTORY,
+ ...customSubjects.filter((s) => !masterIds.has(s.id)),
+ ];
+ safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(merged));
+ return { masterSubjects: merged };
  }),
 
  // Curriculums (Frameworks)
- curriculums: defaultCurriculums,
+ curriculums: ALL_CURRICULUM_DEFINITIONS,
  addCurriculum: (curriculum) =>
  set((state) => {
  const next = [...(state.curriculums || defaultCurriculums), curriculum];

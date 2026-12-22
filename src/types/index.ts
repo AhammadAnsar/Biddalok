@@ -173,6 +173,7 @@ export interface Institution {
  educationLevels?: EducationLevel[];
  academicWings?: AcademicWingId[];
  curriculumProfileId?: string;
+ approvedSpecializedGroups?: ('islamic_studies' | 'home_science' | 'music')[];
  institutionProfileVersion?: number;
  institutionProfileConfirmed?: boolean;
  institutionProfileConfirmedAt?: string;
