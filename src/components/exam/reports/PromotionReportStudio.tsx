@@ -42,6 +42,13 @@ import {
   sortSubjectReportsByDisplayOrder
 } from '../../../utils/examReportUtils';
 import { toBengaliNumber, getBengaliGroup } from '../../../utils/bengaliUtils';
+import {
+  resolveLocalizedClassName,
+  resolveLocalizedGroupName,
+  resolveLocalizedSectionName,
+  resolveLocalizedSubjectName
+} from '../../../utils/localizationResolver';
+import { useAppStore } from '../../../store/useAppStore';
 import { downloadExamReportPDF } from '../../../utils/pdfGenerator';
 import { ExamLetterhead } from './ExamLetterhead';
 import { ExamCommitteeSignatureFooter } from './ExamCommitteeSignatureFooter';
@@ -325,7 +332,7 @@ const PromotionStudentSheet: React.FC<SinglePromotionSheetProps> = ({
                       {subCode || '—'}
                     </td>
                     <td className="border border-slate-800 px-2 py-1 text-left font-semibold text-slate-900">
-                      {isBn ? sub.nameBn || sub.name : sub.name}
+                      {resolveLocalizedSubjectName(sub, masterSubjects, isBn)}
                       {(sub.isOptional || (sub as CurriculumSubjectMapping).subjectType === 'optional_4th') && (
                         <span className="ml-1 text-[9px] text-indigo-700 font-bold">
                           ({isBn ? '৪র্থ' : '4th'})
@@ -334,35 +341,54 @@ const PromotionStudentSheet: React.FC<SinglePromotionSheetProps> = ({
                     </td>
                     {perExamReports.map((rep, idx) => {
                       const hasMarks = Boolean(rep?.hasMarks);
+                      const isAbs = Boolean(rep?.isAbsent);
                       return (
                         <React.Fragment key={`${sub.id}_ex_${idx}`}>
                           <td className="border border-slate-800 px-1 py-1 font-mono text-slate-700">
-                            {hasMarks && (sub.cqMarks || 0) > 0 ? rep?.scores.cq ?? '—' : '—'}
+                            {!(sub.cqMarks || 0)
+                              ? '—'
+                              : isAbs
+                              ? isBn ? 'অনু.' : 'A'
+                              : hasMarks && rep?.scores.cq !== null && rep?.scores.cq !== undefined
+                              ? rep.scores.cq
+                              : ''}
                           </td>
                           <td className="border border-slate-800 px-1 py-1 font-mono text-slate-700">
-                            {hasMarks && (sub.mcqMarks || 0) > 0 ? rep?.scores.mcq ?? '—' : '—'}
+                            {!(sub.mcqMarks || 0)
+                              ? '—'
+                              : isAbs
+                              ? isBn ? 'অনু.' : 'A'
+                              : hasMarks && rep?.scores.mcq !== null && rep?.scores.mcq !== undefined
+                              ? rep.scores.mcq
+                              : ''}
                           </td>
                           {hasAnyPractical && (
                             <td className="border border-slate-800 px-1 py-1 font-mono text-slate-700">
-                              {hasMarks && (sub.practicalMarks || 0) > 0 ? rep?.scores.practical ?? '—' : '—'}
+                              {!(sub.practicalMarks || 0)
+                                ? '—'
+                                : isAbs
+                                ? isBn ? 'অনু.' : 'A'
+                                : hasMarks && rep?.scores.practical !== null && rep?.scores.practical !== undefined
+                                ? rep.scores.practical
+                                : ''}
                             </td>
                           )}
                           <td className="border border-slate-800 px-1 py-1 font-mono font-bold bg-slate-50/70">
-                            {hasMarks ? rep?.evaluation.total : '—'}
+                            {isAbs ? (isBn ? 'অনু.' : 'A') : hasMarks ? rep?.evaluation.total : ''}
                           </td>
                           <td
                             className={`border border-slate-800 px-1 py-1 font-mono font-bold ${
                               hasMarks && !rep?.evaluation.isPassed ? 'text-rose-700 bg-rose-50/40' : 'text-slate-900'
                             }`}
                           >
-                            {hasMarks ? rep?.evaluation.gpa.toFixed(2) : '—'}
+                            {hasMarks ? rep?.evaluation.gpa.toFixed(2) : ''}
                           </td>
                           <td
                             className={`border border-slate-800 px-1 py-1 font-mono font-bold ${
                               hasMarks && rep?.evaluation.grade === 'F' ? 'text-rose-700' : 'text-slate-900'
                             }`}
                           >
-                            {hasMarks ? rep?.evaluation.grade : '—'}
+                            {hasMarks ? rep?.evaluation.grade : ''}
                           </td>
                         </React.Fragment>
                       );
@@ -605,7 +631,15 @@ export const PromotionReportStudio: React.FC<PromotionReportStudioProps> = ({
   subCommittees,
   isBn
 }) => {
+  const { examRankingPolicy, academicClasses, academicSections } = useAppStore();
   const [reportLang, setReportLang, rptIsBn] = useReportLanguage(isBn);
+  const localizedClassName = resolveLocalizedClassName(className, academicClasses || [], rptIsBn);
+  const localizedGroupName = groupName
+    ? resolveLocalizedGroupName(groupName, academicGroups || [], rptIsBn)
+    : undefined;
+  const localizedSectionName = sectionName
+    ? resolveLocalizedSectionName(sectionName, academicSections || [], rptIsBn)
+    : undefined;
   const [includeAverage, setIncludeAverage] = useState<boolean>(true);
   const [showAutoSignature, setShowAutoSignature] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -683,13 +717,13 @@ export const PromotionReportStudio: React.FC<PromotionReportStudioProps> = ({
           academicGroups
         )
       );
-      const ranked = calculateClassMeritList(summaries, rollsMap, 'total_marks');
+      const ranked = calculateClassMeritList(summaries, rollsMap, ex.meritRankingPolicy || examRankingPolicy);
       const inner = new Map<string, StudentExamSummary & { rank: number }>();
       ranked.forEach((r) => inner.set(r.studentId, r));
       outer.set(ex.id, inner);
     });
     return outer;
-  }, [activeExams, students, subjects, examResults, gradingRules, masterReligions, academicGroups, rollsMap]);
+  }, [activeExams, students, subjects, examResults, gradingRules, masterReligions, academicGroups, rollsMap, examRankingPolicy]);
 
   const rawResultMap = useMemo(() => {
     const map = new Map<string, ExamResultEntry>();
@@ -995,9 +1029,9 @@ export const PromotionReportStudio: React.FC<PromotionReportStudioProps> = ({
                 student={currentStudent}
                 institution={institution}
                 sessionName={sessionName}
-                className={className}
-                groupName={groupName}
-                sectionName={sectionName}
+                className={localizedClassName}
+                groupName={localizedGroupName}
+                sectionName={localizedSectionName}
                 activeExams={activeExams}
                 summariesByExamId={summariesByExamId}
                 rawResultMap={rawResultMap}

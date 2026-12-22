@@ -1217,63 +1217,105 @@ export interface ExamResult {
   memoNo?: string;
   issueDate?: string;
 
- // Modern Exam Assessment Fields & Relational IDs
- examId?: string;
- subjectId?: string;
- classId?: string;
- className?: string;
- groupId?: string;
- sessionId?: string;
- cqMarksObtained?: number;
- mcqMarksObtained?: number;
- practicalMarksObtained?: number;
- continuousMarksObtained?: number;
- cwMarksObtained?: number;
- ctMarksObtained?: number;
- cq?: number;
- mcq?: number;
- practical?: number;
- continuous?: number;
- cw?: number;
- ct?: number;
- total?: number;
- totalMarks?: number;
-	totalMarksObtained?: number;
- grade?: string;
- isPassed?: boolean;
+  // Modern Exam Assessment Fields & Relational IDs
+  examId?: string;
+  subjectId?: string;
+  subjectCode?: string;
+  classId?: string;
+  className?: string;
+  groupId?: string;
+  sessionId?: string;
+  cqMarksObtained?: number;
+  mcqMarksObtained?: number;
+  practicalMarksObtained?: number;
+  continuousMarksObtained?: number;
+  cwMarksObtained?: number;
+  ctMarksObtained?: number;
+  cq?: number;
+  mcq?: number;
+  practical?: number;
+  continuous?: number;
+  cw?: number;
+  ct?: number;
+  total?: number;
+  totalMarks?: number;
+  totalMarksObtained?: number;
+  grade?: string;
+  isPassed?: boolean;
   isAbsent?: boolean;
   isWithheld?: boolean;
+  assessmentConfigVersion?: number;
+  assessmentSchemaSignature?: string;
+  reconciledAt?: string;
+  reconciledBy?: string;
 }
 
 export type ExamResultEntry = ExamResult;
 
+export type MarkCellState = 'entered' | 'zero' | 'absent' | 'not_entered' | 'not_applicable';
+
+export type MeritTieBreakerKey = 'gpa' | 'total_marks' | 'failed_count' | 'roll';
+
+export interface MeritRankingPolicyConfig {
+  basis: 'total_marks' | 'gpa';
+  /** Mandatory rule: students passing all compulsory subjects ALWAYS rank ahead of failed students */
+  requireAllCompulsoryPassFirst: true;
+  tieBreakerOrder: MeritTieBreakerKey[];
+  incompletePolicy: 'exclude_from_merit' | 'rank_after_failed';
+}
+
+export interface ExamMarksDeletionSnapshot {
+  id: string;
+  createdAt: string;
+  deletedBy: string;
+  reason?: string;
+  scope: {
+    sessionId: string;
+    examId: string;
+    examName?: string;
+    classId?: string;
+    className: string;
+    sectionId?: string;
+    sectionName?: string;
+    groupId?: string;
+    subjectId: string;
+    subjectCode?: string;
+    subjectName?: string;
+  };
+  affectedStudentCount: number;
+  deletedEntries: ExamResult[];
+  restoredAt?: string;
+  restoredBy?: string;
+}
+
 export interface WhiteLabelSettings {
- appName: string;
- appIcon: string;
- enabled: boolean;
+  appName: string;
+  appIcon: string;
+  enabled: boolean;
 }
 
 export interface ExamTerm {
- id: string;
- curriculumId?: string;
- name: string;
- nameBn?: string;
- year: string;
- termCode?: string;
- startDate?: string;
- endDate?: string;
- status: 'upcoming' | 'ongoing' | 'published' | 'completed' | 'archived';
- isDefault?: boolean;
- description?: string;
- descriptionBn?: string;
- isPolicyApproved?: boolean;
- policyApprovedBy?: string;
- policyApprovedAt?: string;
- policyApprovalNote?: string;
- policyVersion?: string;
+  id: string;
+  curriculumId?: string;
+  name: string;
+  nameBn?: string;
+  year: string;
+  termCode?: string;
+  startDate?: string;
+  endDate?: string;
+  status: 'upcoming' | 'ongoing' | 'published' | 'completed' | 'archived';
+  isDefault?: boolean;
+  description?: string;
+  descriptionBn?: string;
+  isPolicyApproved?: boolean;
+  policyApprovedBy?: string;
+  policyApprovedAt?: string;
+  policyApprovalNote?: string;
+  policyVersion?: string;
   publicationStatus?: 'draft' | 'reviewed' | 'approved' | 'published';
   publishedAt?: string;
   publishedBy?: string;
+  meritRankingPolicy?: MeritRankingPolicyConfig;
 }
 
 export interface ExamineeSelectionRecord {
@@ -1468,9 +1510,11 @@ export interface CurriculumSubjectMapping {
  category?: SubjectCategoryType;
  electiveGroupId?: string; // e.g. 'religion_group', 'optional_group'
  electiveGroupNameBn?: string;
- groupName?: string; // For classes 9-10: 'Science' | 'Humanities' | 'Business' | 'Common'
- isOptional?: boolean;
- displayOrder?: number;
+  groupName?: string; // For classes 9-10: 'Science' | 'Humanities' | 'Business' | 'Common'
+  isOptional?: boolean;
+  displayOrder?: number;
+  assessmentConfigVersion?: number;
+  assessmentSchemaSignature?: string;
 }
 
 export interface SubjectItem {

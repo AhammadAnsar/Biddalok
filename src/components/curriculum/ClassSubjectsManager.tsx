@@ -9,6 +9,14 @@ import {
 } from 'lucide-react';
 import { toast } from '../../utils/toast';
 import { defaultCurriculumId } from '../../data/defaultCurriculumData';
+import {
+  AssessmentReconciliationReport,
+  ComponentMigrationMap,
+  detectAssessmentReconciliationConflicts,
+  getActiveAssessmentSchema,
+  ReconciliationStrategy
+} from '../../utils/assessmentReconciliation';
+import { AssessmentReconciliationModal } from '../exam/AssessmentReconciliationModal';
 
 interface Props {
  selectedCurriculumId?: string;
@@ -25,7 +33,10 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  deleteCurriculumMapping, 
  cloneCurriculumClassMappings,
  syncCurriculumToExamSubjects,
- setDefaultCurriculum
+ setDefaultCurriculum,
+ examResults,
+ examTerms,
+ reconcileSubjectAssessmentMarks
  } = useAppStore();
  const isBn = language === 'bn';
 
@@ -51,6 +62,11 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  // Modals state
  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
  const [editingMapping, setEditingMapping] = useState<CurriculumSubjectMapping | null>(null);
+ const [pendingReconciliation, setPendingReconciliation] = useState<{
+   oldMapping: CurriculumSubjectMapping;
+   newMapping: CurriculumSubjectMapping;
+   report: AssessmentReconciliationReport;
+ } | null>(null);
 
  const [isCloneModalOpen, setIsCloneModalOpen] = useState(false);
  const [cloneSourceClass, setCloneSourceClass] = useState<string>(classList[0]?.id || '');
@@ -327,7 +343,29 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  } : undefined
  };
 
+ const nextSchema = getActiveAssessmentSchema(completeMapping);
+ const prevSchema = editingMapping ? getActiveAssessmentSchema(editingMapping) : null;
+ const schemaChanged = Boolean(prevSchema && prevSchema.signature !== nextSchema.signature);
+ completeMapping.assessmentConfigVersion =
+   (editingMapping?.assessmentConfigVersion || 1) + (schemaChanged ? 1 : 0);
+ completeMapping.assessmentSchemaSignature = nextSchema.signature;
+
  if (editingMapping) {
+ const conflictReport = detectAssessmentReconciliationConflicts({
+   oldMapping: editingMapping,
+   newMapping: completeMapping,
+   examResults: examResults || [],
+   examTerms: examTerms || [],
+   academicClasses
+ });
+ if (conflictReport.hasConflict) {
+   setPendingReconciliation({
+     oldMapping: editingMapping,
+     newMapping: completeMapping,
+     report: conflictReport
+   });
+   return;
+ }
  updateCurriculumMapping(editingMapping.id, completeMapping);
  toast.success(
    completeMapping.combinedWithSubjectCode
@@ -344,6 +382,34 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  }
 
  setIsEditModalOpen(false);
+ };
+
+ const handleConfirmReconciliation = (payload: {
+   strategy: ReconciliationStrategy;
+   componentMap: ComponentMigrationMap;
+   includePublished: boolean;
+ }) => {
+   if (!pendingReconciliation) return;
+   const { oldMapping, newMapping, report } = pendingReconciliation;
+   updateCurriculumMapping(oldMapping.id, newMapping);
+   const res = reconcileSubjectAssessmentMarks({
+     report,
+     newMapping,
+     strategy: payload.strategy,
+     componentMap: payload.componentMap,
+     includePublished: payload.includePublished
+   });
+   if (res.success) {
+     toast.success(
+       isBn
+         ? `মূল্যায়ন কাঠামো আপডেট ও সমন্বয় সম্পন্ন (আপডেট: ${res.updatedCount}, ডিলিট: ${res.deletedCount})`
+         : `Assessment structure updated & reconciled (Updated: ${res.updatedCount}, Deleted: ${res.deletedCount})`
+     );
+   } else if (res.error) {
+     toast.error(res.error);
+   }
+   setPendingReconciliation(null);
+   setIsEditModalOpen(false);
  };
 
  // Handle Delete
@@ -1409,6 +1475,23 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  </div>
  </div>
  </div>
+ )}
+ {pendingReconciliation && (
+   <AssessmentReconciliationModal
+     isOpen={Boolean(pendingReconciliation)}
+     isBn={isBn}
+     subjectLabel={
+       isBn
+         ? pendingReconciliation.newMapping.nameBn || pendingReconciliation.newMapping.name
+         : pendingReconciliation.newMapping.name || pendingReconciliation.newMapping.nameBn
+     }
+     className={
+       classList.find((c) => c.id === selectedClass)?.[isBn ? 'labelBn' : 'labelEn'] || selectedClass
+     }
+     report={pendingReconciliation.report}
+     onConfirm={handleConfirmReconciliation}
+     onCancel={() => setPendingReconciliation(null)}
+   />
  )}
  </div>
  );

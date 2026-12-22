@@ -39,6 +39,7 @@ import {
 } from '../../../utils/academicRelations';
 import { calculateStudentExamSummary } from '../../../utils/examCalculations';
 import { resolveClassCurriculumSubjects } from '../../../utils/examReportUtils';
+import { detectExamUnreconciledConflicts } from '../../../utils/assessmentReconciliation';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { downloadExamReportPDF } from '../../../utils/pdfGenerator';
 
@@ -516,7 +517,33 @@ export const InternalResultProcessing: React.FC<InternalResultProcessingProps> =
       </div>
 
       {/* Main Data-Focused Marks Entry Workspace */}
-      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden gap-2">
+        {(() => {
+          const conflicts = selectedExamId
+            ? detectExamUnreconciledConflicts({
+                examId: selectedExamId,
+                subjects: calculationSubjects,
+                examResults: examResults || []
+              })
+            : [];
+          if (conflicts.length === 0) return null;
+          return (
+            <div className="shrink-0 bg-amber-50 border border-amber-300 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  {isBn
+                    ? `অমীমাংসিত মূল্যায়ন কাঠামো শনাক্ত হয়েছে (${toBengaliNumber(conflicts.length)}টি বিষয়): ${conflicts
+                        .map((c) => `${c.subjectName} [${c.obsoleteComponents.map((k) => k.toUpperCase()).join(', ')}]`)
+                        .join(', ')}। ফলাফল ইঞ্জিন অকার্যকর নম্বর বাদ দিয়েছে — চূড়ান্ত প্রকাশের আগে একাডেমিক কারিকুলাম থেকে সমন্বয় করুন বা নতুন নম্বর এন্ট্রি করুন।`
+                    : `Unreconciled assessment mismatch detected (${conflicts.length} subject(s)): ${conflicts
+                        .map((c) => `${c.subjectName} [${c.obsoleteComponents.map((k) => k.toUpperCase()).join(', ')}]`)
+                        .join(', ')}. Obsolete components are excluded from calculation; reconcile before final publication.`}
+                </span>
+              </div>
+            </div>
+          );
+        })()}
         {!activeSubject ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-6 bg-white rounded-xl border border-amber-200 text-slate-700">
             <AlertCircle className="w-6 h-6 text-amber-600 mb-2" />
@@ -538,8 +565,11 @@ export const InternalResultProcessing: React.FC<InternalResultProcessingProps> =
             <MarkEntryGrid
               key={`${selectedExamId}_${activeSubject.id}_${selectedClass}_${selectedSection}_${selectedGroup}`}
               examId={selectedExamId}
+              examName={currentExam ? (isBn ? currentExam.nameBn || currentExam.name : currentExam.name) : selectedExamId}
+              sessionName={selectedSession}
               className={selectedClass}
               classId={currentClassObj?.id}
+              sectionName={selectedSectionLabel || (isBn ? 'সকল শাখা' : 'All Sections')}
               sessionId={selectedSession}
               groupId={selectedGroup === 'all' ? undefined : selectedGroup}
               subject={activeSubject}

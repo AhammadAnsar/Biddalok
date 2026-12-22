@@ -24,6 +24,11 @@ import {
   formatStudentResultStatus
 } from '../../utils/examReportUtils';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
+import {
+  resolveLocalizedClassName,
+  resolveLocalizedGroupName,
+  resolveLocalizedSectionName
+} from '../../utils/localizationResolver';
 import { downloadExamReportPDF } from '../../utils/pdfGenerator';
 import { ExamLetterhead } from './reports/ExamLetterhead';
 import { ExamCommitteeSignatureFooter } from './reports/ExamCommitteeSignatureFooter';
@@ -56,10 +61,19 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
   examResults,
   isBn
 }) => {
-  const { masterReligions, academicGroups, staff, subCommittees } = useAppStore();
+  const {
+    masterReligions,
+    academicClasses,
+    academicGroups,
+    academicSections,
+    staff,
+    subCommittees,
+    examRankingPolicy
+  } = useAppStore();
   const reportRef = useRef<HTMLDivElement>(null);
   const [reportLang, setReportLang, rptIsBn] = useReportLanguage(isBn);
-  const [rankingBasis, setRankingBasis] = useState<MeritRankingBasis>('total_marks');
+  const basePolicy = exam.meritRankingPolicy || examRankingPolicy;
+  const [rankingBasis, setRankingBasis] = useState<MeritRankingBasis>(basePolicy?.basis || 'total_marks');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [exportProgress, setExportProgress] = useState<{ current: number; total: number } | null>(null);
   // Auto Signature strictly OFF by default
@@ -104,8 +118,16 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
   }, [students, subjects, examResults, exam.id, gradingRules, masterReligions, academicGroups]);
 
   const rankedStudents = useMemo(() => {
-    return calculateClassMeritList(summaries, rollsMap, rankingBasis);
-  }, [summaries, rollsMap, rankingBasis]);
+    return calculateClassMeritList(summaries, rollsMap, {
+      ...(basePolicy || {
+        basis: rankingBasis,
+        requireAllCompulsoryPassFirst: true,
+        tieBreakerOrder: ['gpa', 'total_marks', 'failed_count', 'roll'],
+        incompletePolicy: 'exclude_from_merit'
+      }),
+      basis: rankingBasis
+    });
+  }, [summaries, rollsMap, basePolicy, rankingBasis]);
 
   // Paginate cleanly so every page repeats header, table header, committee signatures & page numbers
   const pages = useMemo(() => {
@@ -122,9 +144,9 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
           ? student?.nameBn || student?.name || ''
           : student?.name || '',
         [rptIsBn ? 'বর্তমান রোল' : 'Current Roll']: student?.roll || '',
-        [rptIsBn ? 'প্রাপ্ত নম্বর' : 'Obtained Marks']: item.totalObtained,
-        [rptIsBn ? 'জিপিএ' : 'GPA']: item.gpa.toFixed(2),
-        [rptIsBn ? 'গ্রেড' : 'Grade']: item.grade,
+        [rptIsBn ? 'প্রাপ্ত নম্বর' : 'Obtained Marks']: item.hasAnyMarks ? item.totalObtained : '',
+        [rptIsBn ? 'জিপিএ' : 'GPA']: item.hasAnyMarks ? item.gpa.toFixed(2) : '',
+        [rptIsBn ? 'গ্রেড' : 'Grade']: item.hasAnyMarks ? item.grade : '',
         [rptIsBn ? 'ফলাফল' : 'Result']: formatStudentResultStatus(item, rptIsBn),
         [rptIsBn ? 'মেরিট পজিশন' : 'Merit Position']:
           item.rank > 0 ? (rptIsBn ? toBengaliRank(item.rank) : toEnglishRank(item.rank)) : '-'
@@ -162,10 +184,18 @@ export const MeritListView: React.FC<MeritListViewProps> = ({
     ? `পরীক্ষা: ${exam.nameBn || exam.name} — ${toBengaliNumber(displayYear)}`
     : `Examination: ${exam.name} — ${displayYear}`;
 
+  const localizedClass = resolveLocalizedClassName(className, academicClasses || [], rptIsBn);
+  const localizedGroup = groupName
+    ? resolveLocalizedGroupName(groupName, academicGroups || [], rptIsBn)
+    : '';
+  const localizedSection = sectionName
+    ? resolveLocalizedSectionName(sectionName, academicSections || [], rptIsBn)
+    : '';
+
   const classParts = [
-    `${rptIsBn ? 'শ্রেণি:' : 'Class:'} ${className}`,
-    groupName ? `${rptIsBn ? 'বিভাগ:' : 'Group:'} ${groupName}` : '',
-    sectionName ? `${rptIsBn ? 'শাখা:' : 'Section:'} ${sectionName}` : ''
+    `${rptIsBn ? 'শ্রেণি:' : 'Class:'} ${localizedClass}`,
+    localizedGroup ? `${rptIsBn ? 'বিভাগ:' : 'Group:'} ${localizedGroup}` : '',
+    localizedSection ? `${rptIsBn ? 'শাখা:' : 'Section:'} ${localizedSection}` : ''
   ].filter(Boolean);
   const classLine = classParts.join(' • ');
 

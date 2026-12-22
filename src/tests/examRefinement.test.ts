@@ -244,6 +244,7 @@ describe('Examination Module Refinement — Unit & Integration Tests', () => {
       passLogic: 'continuous_non_gpa',
       fullMarks: 50,
       passMarks: 17,
+      mcqMarks: 10,
       continuousMarks: 50
     };
 

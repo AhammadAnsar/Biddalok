@@ -9,7 +9,7 @@ import packageJson from '../package.json';
  * Canonical Single Source of Truth for Application Versioning & Identity.
  * Follows Semantic Versioning (SemVer 2.0.0).
  */
-export const APP_VERSION = packageJson.version; // e.g. "1.1.0"
+export const APP_VERSION = packageJson.version; // Canonical SemVer SSoT (e.g. "1.1.1")
 export const APP_CANONICAL_NAME = 'বিদ্যালোক';
 export const APP_CANONICAL_NAME_EN = 'Biddalok';
 export const APP_TECHNICAL_NAME = 'biddalok';

@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { query, transaction } from '../db';
 import crypto from 'crypto';
+import { APP_VERSION } from '../../version';
 
 const router = Router();
 
@@ -73,7 +74,7 @@ router.get('/health', async (_req, res) => {
     await query('SELECT 1');
     res.json({
       status: 'ok',
-      version: '1.1.0',
+      version: APP_VERSION,
       api_compatibility: ['v1'],
       migration_readiness: true,
     });

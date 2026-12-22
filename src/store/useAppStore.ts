@@ -88,9 +88,18 @@ async function bridgeToDoubleEntry(tx) {
 
 import { create } from 'zustand';
 import { DatabaseProvider } from '../db/DatabaseProvider';
-import { assertPermission } from '../security/guard';
+import { assertPermission, isSecurityBypassEnabled } from '../security/guard';
+import { recordAuditEvent } from '../security/auditLog';
+import { useAuthStore } from './useAuthStore';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MarksheetStudioSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, UiPreferences, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem, WebsiteConfig, PublicWebsiteBundle, WebsitePublicationSnapshot } from '../types';
+import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MarksheetStudioSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, UiPreferences, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem, WebsiteConfig, PublicWebsiteBundle, WebsitePublicationSnapshot, MeritRankingPolicyConfig, ExamMarksDeletionSnapshot } from '../types';
+import { DEFAULT_MERIT_RANKING_POLICY } from '../utils/examCalculations';
+import {
+  applyAssessmentReconciliationPlan,
+  AssessmentReconciliationReport,
+  ComponentMigrationMap,
+  ReconciliationStrategy
+} from '../utils/assessmentReconciliation';
 import { DEFAULT_AUTHORITY_LOGO_SLOTS, mergeAuthorityLogoSlots } from '../constants/authorityLogos';
 import { createDefaultWebsiteConfig } from '../services/websitePublicProjector';
 import { DEFAULT_DESIGNATION_PERMISSIONS, inferRoleFromDesignation } from '../data/accessControlDefaults';
@@ -549,6 +558,51 @@ export interface AppState {
  marksheetSettings: MarksheetStudioSettings;
  updateMarksheetSettings: (settings: Partial<MarksheetStudioSettings>) => void;
  resetMarksheetSettings: () => void;
+
+ examRankingPolicy: MeritRankingPolicyConfig;
+ updateExamRankingPolicy: (patch: Partial<MeritRankingPolicyConfig>) => void;
+
+ examMarksDeletionSnapshots: ExamMarksDeletionSnapshot[];
+ bulkDeleteSubjectMarks: (params: {
+  session: string;
+  examId: string;
+  examName: string;
+  className: string;
+  sectionName: string;
+  subjectId: string;
+  subjectCode?: string;
+  subjectName: string;
+  studentIds: string[];
+  reason?: string;
+ }) => {
+  success: boolean;
+  deletedCount: number;
+  affectedStudentCount: number;
+  snapshotId?: string;
+  error?: string;
+ };
+ restoreDeletedSubjectMarks: (snapshotId: string) => {
+  success: boolean;
+  restoredCount: number;
+  error?: string;
+ };
+ reconcileSubjectAssessmentMarks: (params: {
+  report: AssessmentReconciliationReport;
+  newMapping: CurriculumSubjectMapping;
+  strategy: ReconciliationStrategy;
+  componentMap?: ComponentMigrationMap;
+  targetExamIds?: string[];
+  includePublished?: boolean;
+  reason?: string;
+ }) => {
+  success: boolean;
+  updatedCount: number;
+  deletedCount: number;
+  clampedCount: number;
+  skippedPublishedCount: number;
+  snapshotId?: string;
+  error?: string;
+ };
 
  examResults: ExamResult[];
  addExamResult: (result: ExamResult) => void;
@@ -4600,6 +4654,307 @@ export const useAppStore = create<AppState>()(
  }));
  },
 
+ examRankingPolicy: DEFAULT_MERIT_RANKING_POLICY,
+ updateExamRankingPolicy: (patch) => {
+ assertPermission('examination:marks_entry', 'Update Merit Ranking Policy', { patch });
+ set((state) => {
+ const next: MeritRankingPolicyConfig = {
+   ...(state.examRankingPolicy || DEFAULT_MERIT_RANKING_POLICY),
+   ...patch,
+   requireAllCompulsoryPassFirst: true
+ };
+ const auth = useAuthStore.getState();
+ recordAuditEvent({
+   eventType: 'PRIVILEGED_ACTION_SETTINGS',
+   userId: auth.currentUser?.id,
+   username: auth.currentUser?.username,
+   role: auth.activeRole || 'system',
+   action: 'UPDATE_EXAM_RANKING_POLICY',
+   status: 'SUCCESS',
+   details: { basis: next.basis, tieBreakerOrder: next.tieBreakerOrder }
+ });
+ return { examRankingPolicy: next };
+ });
+ },
+
+ examMarksDeletionSnapshots: [],
+
+ bulkDeleteSubjectMarks: (params) => {
+ try {
+   assertPermission('examination:marks_entry', 'Bulk Delete Subject Marks', {
+     examId: params.examId,
+     subjectId: params.subjectId,
+     className: params.className,
+     sectionName: params.sectionName
+   });
+ } catch (err: any) {
+   return {
+     success: false,
+     deletedCount: 0,
+     affectedStudentCount: 0,
+     error: err?.message || 'Permission denied.'
+   };
+ }
+
+ const state = get();
+ const auth = useAuthStore.getState();
+ const targetExam = (state.examTerms || []).find((e) => e.id === params.examId);
+ const isPublished = targetExam?.status === 'published' || targetExam?.isPolicyApproved === true;
+ if (isPublished && auth.activeRole !== 'super_admin' && !isSecurityBypassEnabled()) {
+   recordAuditEvent({
+     eventType: 'PERMISSION_DENIED_MUTATION',
+     userId: auth.currentUser?.id,
+     username: auth.currentUser?.username,
+     role: auth.activeRole || 'unknown',
+     action: 'BULK_DELETE_PUBLISHED_EXAM_MARKS_BLOCKED',
+     status: 'DENIED',
+     details: { examId: params.examId, subjectId: params.subjectId }
+   });
+   return {
+     success: false,
+     deletedCount: 0,
+     affectedStudentCount: 0,
+     error: 'Published/approved exam marks can only be bulk-deleted by a Super Admin.'
+   };
+ }
+
+ const studentIdSet = new Set(params.studentIds);
+ const normCode = String(params.subjectCode || '').trim();
+ const matchesSubject = (r: ExamResult) =>
+   r.subjectId === params.subjectId ||
+   (normCode !== '' &&
+     (r.subjectId === normCode ||
+       r.subjectCode === normCode ||
+       String(r.subjectId || '').endsWith(`_${normCode}`)));
+
+ const toDelete = (state.examResults || []).filter(
+   (r) => r.examId === params.examId && studentIdSet.has(r.studentId) && matchesSubject(r)
+ );
+
+ if (toDelete.length === 0) {
+   return { success: true, deletedCount: 0, affectedStudentCount: 0 };
+ }
+
+ const deletedIds = toDelete.map((r) => r.id);
+ const deletedIdSet = new Set(deletedIds);
+ const affectedStudents = new Set(toDelete.map((r) => r.studentId));
+ const snapshotId = generateId('emds_');
+ const nowIso = new Date().toISOString();
+
+ const snapshot: ExamMarksDeletionSnapshot = {
+   id: snapshotId,
+   createdAt: nowIso,
+   deletedBy: auth.currentUser?.username || auth.activeRole || 'system',
+   reason: params.reason,
+   scope: {
+     sessionId: params.session,
+     examId: params.examId,
+     examName: params.examName,
+     className: params.className,
+     sectionName: params.sectionName,
+     subjectId: params.subjectId,
+     subjectCode: params.subjectCode,
+     subjectName: params.subjectName
+   },
+   affectedStudentCount: affectedStudents.size,
+   deletedEntries: toDelete.map((r) => ({ ...r }))
+ };
+
+ safePersist('examResults', 'delete', deleteExamResultsFromDexie(deletedIds));
+ set((s) => ({
+   examResults: (s.examResults || []).filter((r) => !deletedIdSet.has(r.id)),
+   examMarksDeletionSnapshots: [snapshot, ...(s.examMarksDeletionSnapshots || [])].slice(0, 20)
+ }));
+
+ recordAuditEvent({
+   eventType: 'EXAM_MARKS_BULK_DELETED',
+   userId: auth.currentUser?.id,
+   username: auth.currentUser?.username,
+   role: auth.activeRole || 'system',
+   action: 'BULK_DELETE_SUBJECT_MARKS',
+   status: 'SUCCESS',
+   details: {
+     snapshotId,
+     examId: params.examId,
+     className: params.className,
+     sectionName: params.sectionName,
+     subjectId: params.subjectId,
+     subjectCode: params.subjectCode,
+     deletedCount: toDelete.length,
+     affectedStudentCount: affectedStudents.size,
+     reason: params.reason
+   }
+ });
+
+ return {
+   success: true,
+   deletedCount: toDelete.length,
+   affectedStudentCount: affectedStudents.size,
+   snapshotId
+ };
+ },
+
+ restoreDeletedSubjectMarks: (snapshotId) => {
+ try {
+   assertPermission('examination:marks_entry', 'Restore Deleted Subject Marks', { snapshotId });
+ } catch (err: any) {
+   return { success: false, restoredCount: 0, error: err?.message || 'Permission denied.' };
+ }
+
+ const state = get();
+ const snapshot = (state.examMarksDeletionSnapshots || []).find((s) => s.id === snapshotId);
+ if (!snapshot) {
+   return { success: false, restoredCount: 0, error: 'Recovery snapshot not found.' };
+ }
+ if (snapshot.restoredAt) {
+   return { success: false, restoredCount: 0, error: 'This snapshot has already been restored.' };
+ }
+
+ const existingIds = new Set((state.examResults || []).map((r) => r.id));
+ const toRestore = snapshot.deletedEntries.filter((r) => !existingIds.has(r.id));
+ const nextResults = [...toRestore, ...(state.examResults || [])];
+ const nowIso = new Date().toISOString();
+
+ safePersist('examResults', 'sync', syncExamResultsToDexie(nextResults));
+ set((s) => ({
+   examResults: nextResults,
+   examMarksDeletionSnapshots: (s.examMarksDeletionSnapshots || []).map((snap) =>
+     snap.id === snapshotId ? { ...snap, restoredAt: nowIso } : snap
+   )
+ }));
+
+ const auth = useAuthStore.getState();
+ recordAuditEvent({
+   eventType: 'EXAM_MARKS_RESTORED',
+   userId: auth.currentUser?.id,
+   username: auth.currentUser?.username,
+   role: auth.activeRole || 'system',
+   action: 'RESTORE_DELETED_SUBJECT_MARKS',
+   status: 'SUCCESS',
+   details: {
+     snapshotId,
+     restoredCount: toRestore.length,
+     scope: snapshot.scope
+   }
+ });
+
+ return { success: true, restoredCount: toRestore.length };
+ },
+
+ reconcileSubjectAssessmentMarks: (params) => {
+ try {
+   assertPermission('academic:manage', 'Reconcile Subject Assessment Marks', {
+     strategy: params.strategy
+   });
+ } catch (err: any) {
+   return {
+     success: false,
+     updatedCount: 0,
+     deletedCount: 0,
+     clampedCount: 0,
+     skippedPublishedCount: 0,
+     error: err?.message || 'Permission denied.'
+   };
+ }
+
+ const state = get();
+ const auth = useAuthStore.getState();
+ const canTouchPublished =
+   Boolean(params.includePublished) &&
+   (auth.activeRole === 'super_admin' || isSecurityBypassEnabled());
+
+ const allowedExamFilter = params.targetExamIds ? new Set(params.targetExamIds) : null;
+ let skippedPublishedCount = 0;
+ const targetResultIds: string[] = [];
+
+ params.report.affectedExams.forEach((ex) => {
+   if (allowedExamFilter && !allowedExamFilter.has(ex.examId)) return;
+   if (ex.isPublished && !canTouchPublished) {
+     skippedPublishedCount += ex.affectedResultIds.length;
+     return;
+   }
+   targetResultIds.push(...ex.affectedResultIds);
+ });
+
+ const actor = auth.currentUser?.username || auth.activeRole || 'system';
+ const outcome = applyAssessmentReconciliationPlan({
+   examResults: state.examResults || [],
+   newMapping: params.newMapping,
+   targetResultIds,
+   strategy: params.strategy,
+   componentMap: params.componentMap,
+   reconciledBy: actor
+ });
+
+ const updatedCount = params.strategy === 'reset_for_reentry' ? 0 : outcome.reconciledCount;
+ const deletedCount = outcome.deletedResultIds.length;
+
+ let snapshotId: string | undefined;
+ if (params.strategy !== 'keep_untouched' && (updatedCount > 0 || deletedCount > 0)) {
+   const affectedSet = new Set(targetResultIds);
+   const previousEntries = (state.examResults || [])
+     .filter((r) => affectedSet.has(r.id))
+     .map((r) => ({ ...r }));
+   const affectedStudents = new Set(previousEntries.map((r) => r.studentId));
+   snapshotId = generateId('emds_');
+   const snap: ExamMarksDeletionSnapshot = {
+     id: snapshotId,
+     createdAt: new Date().toISOString(),
+     deletedBy: actor,
+     reason: params.reason || `Assessment Reconciliation (${params.strategy})`,
+     scope: {
+       sessionId: '',
+       examId: params.targetExamIds?.join(',') || 'multi_exam',
+       examName: 'Assessment Reconciliation',
+       className: params.newMapping.className || '',
+       sectionName: 'All',
+       subjectId: params.newMapping.id,
+       subjectCode: params.newMapping.subjectCode,
+       subjectName: params.newMapping.name
+     },
+     affectedStudentCount: affectedStudents.size,
+     deletedEntries: previousEntries
+   };
+
+   if (outcome.deletedResultIds.length > 0) {
+     safePersist('examResults', 'delete', deleteExamResultsFromDexie(outcome.deletedResultIds));
+   }
+   safePersist('examResults', 'sync', syncExamResultsToDexie(outcome.updatedResults));
+   set((s) => ({
+     examResults: outcome.updatedResults,
+     examMarksDeletionSnapshots: [snap, ...(s.examMarksDeletionSnapshots || [])].slice(0, 20)
+   }));
+ }
+
+ recordAuditEvent({
+   eventType: 'EXAM_ASSESSMENT_RECONCILED',
+   userId: auth.currentUser?.id,
+   username: auth.currentUser?.username,
+   role: auth.activeRole || 'system',
+   action: 'RECONCILE_ASSESSMENT_MARKS',
+   status: 'SUCCESS',
+   details: {
+     strategy: params.strategy,
+     oldSignature: params.report.oldSchema.signature,
+     newSignature: params.report.newSchema.signature,
+     updatedCount,
+     deletedCount,
+     clampedCount: outcome.clampedCount,
+     skippedPublishedCount,
+     snapshotId
+   }
+ });
+
+ return {
+   success: true,
+   updatedCount,
+   deletedCount,
+   clampedCount: outcome.clampedCount,
+   skippedPublishedCount,
+   snapshotId
+ };
+ },
+
  whiteLabel: { appName: '', appIcon: '', enabled: false },
  updateWhiteLabel: (data) => set((state) => ({ whiteLabel: { ...(state.whiteLabel || { appName: '', appIcon: '', enabled: false }), ...data } })),
 
@@ -5535,6 +5890,8 @@ export const useAppStore = create<AppState>()(
  examRoutines: state.examRoutines,
  admitCardSettings: state.admitCardSettings,
  marksheetSettings: state.marksheetSettings,
+ examRankingPolicy: state.examRankingPolicy,
+ examMarksDeletionSnapshots: state.examMarksDeletionSnapshots,
  staffIdCardSettings: state.staffIdCardSettings,
  studentIdCardSettings: state.studentIdCardSettings,
  systemFontSettings: state.systemFontSettings,

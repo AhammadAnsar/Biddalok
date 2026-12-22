@@ -1,5 +1,17 @@
-import { GradingRule, SubjectItem, CurriculumSubjectMapping, ExamResult, Student, MasterLookupItem, AcademicGroup } from '../types';
+import {
+  GradingRule,
+  SubjectItem,
+  CurriculumSubjectMapping,
+  ExamResult,
+  Student,
+  MasterLookupItem,
+  AcademicGroup,
+  MarkCellState,
+  MeritRankingPolicyConfig,
+  MeritTieBreakerKey
+} from '../types';
 import { filterSubjectsForStudent, isReligionSubject } from './academicRelations';
+import { getActiveAssessmentSchema } from './assessmentReconciliation';
 
 export interface SubjectScoreBreakdown {
   cq: number | string | null;
@@ -21,14 +33,50 @@ export interface SubjectEvaluationResult {
   percentage: number;
 }
 
+export type SubjectCellStates = Partial<
+  Record<'cq' | 'mcq' | 'practical' | 'continuous' | 'cw' | 'ct', MarkCellState>
+>;
+
 export interface StudentSubjectReport {
   subject: SubjectItem | CurriculumSubjectMapping;
   scores: SubjectScoreBreakdown;
   evaluation: SubjectEvaluationResult;
   hasMarks: boolean;
+  cellStates?: SubjectCellStates;
+  isAbsent?: boolean;
+  isNotEntered?: boolean;
 }
 
 export type MeritRankingBasis = 'total_marks' | 'gpa';
+
+export const DEFAULT_MERIT_RANKING_POLICY: MeritRankingPolicyConfig = {
+  basis: 'total_marks',
+  requireAllCompulsoryPassFirst: true,
+  tieBreakerOrder: ['gpa', 'total_marks', 'failed_count', 'roll'],
+  incompletePolicy: 'exclude_from_merit'
+};
+
+export function resolveMeritRankingPolicy(
+  policyOrBasis?: MeritRankingPolicyConfig | MeritRankingBasis
+): MeritRankingPolicyConfig {
+  if (!policyOrBasis) return DEFAULT_MERIT_RANKING_POLICY;
+  if (typeof policyOrBasis === 'string') {
+    return {
+      ...DEFAULT_MERIT_RANKING_POLICY,
+      basis: policyOrBasis,
+      requireAllCompulsoryPassFirst: true
+    };
+  }
+  return {
+    basis: policyOrBasis.basis || 'total_marks',
+    requireAllCompulsoryPassFirst: true,
+    tieBreakerOrder:
+      Array.isArray(policyOrBasis.tieBreakerOrder) && policyOrBasis.tieBreakerOrder.length > 0
+        ? policyOrBasis.tieBreakerOrder
+        : DEFAULT_MERIT_RANKING_POLICY.tieBreakerOrder,
+    incompletePolicy: policyOrBasis.incompletePolicy || 'exclude_from_merit'
+  };
+}
 
 export interface StudentExamSummary {
   studentId: string;
@@ -44,10 +92,35 @@ export interface StudentExamSummary {
   failedSubjectCount: number;
   failedWrittenSubjectCount?: number;
   absentSubjectCount?: number;
+  notEnteredSubjectCount?: number;
+  hasIncompleteMarks?: boolean;
   effectiveSubjectCount?: number;
   hasAnyMarks?: boolean;
   subjectReports: StudentSubjectReport[];
   rank?: number;
+}
+
+export interface ExamEvaluationOptions {
+  evaluationMode?: 'draft' | 'final';
+}
+
+/**
+ * Classifies a mark cell into one of the 5 canonical states without ever
+ * coercing `not_entered` or `absent` to numeric `0`.
+ */
+export function resolveMarkCellState(
+  rawValue: number | string | null | undefined,
+  componentMaxMarks: number,
+  isAbsent?: boolean
+): MarkCellState {
+  if (componentMaxMarks <= 0) return 'not_applicable';
+  if (isAbsent || rawValue === 'A') return 'absent';
+  if (rawValue === null || rawValue === undefined || rawValue === '' || rawValue === 'W') {
+    return 'not_entered';
+  }
+  const num = Number(rawValue);
+  if (Number.isNaN(num)) return 'not_entered';
+  return num === 0 ? 'zero' : 'entered';
 }
 
 /**
@@ -81,18 +154,24 @@ export function isCombinedPaperSubjectConfig(subject: Partial<SubjectItem | Curr
 }
 
 /**
- * Evaluates performance for a single subject based on component scores and curriculum pass rules
+ * Evaluates performance for a single subject based strictly on its active
+ * Assessment Configuration components and curriculum pass rules.
+ * Obsolete legacy components (e.g., old MCQ on a subject reconfigured to CW/Prac/CT)
+ * are never summed into the total.
  */
 export function evaluateSubjectMarks(
   scores: SubjectScoreBreakdown,
   subject: Partial<SubjectItem | CurriculumSubjectMapping> | undefined,
   gradingRules: GradingRule[] = defaultFallbackGradingRules
 ): SubjectEvaluationResult {
-  const isComponentMissing = (val: any) => val === 'A' || val === 'W' || val === null || val === '' || val === undefined;
+  const isComponentMissing = (val: any) =>
+    val === 'A' || val === 'W' || val === null || val === '' || val === undefined || Number.isNaN(Number(val));
   const getNum = (val: any) => (isComponentMissing(val) ? 0 : Number(val));
 
   const subAny = subject as any;
-  const isContinuousType = isContinuousSubjectConfig(subject);
+  const schema = subject ? getActiveAssessmentSchema(subject) : null;
+  const isContinuousType = schema ? schema.isContinuous : isContinuousSubjectConfig(subject);
+
   const cq = getNum(scores.cq);
   const mcq = getNum(scores.mcq);
   const practical = getNum(scores.practical);
@@ -100,12 +179,47 @@ export function evaluateSubjectMarks(
   const cw = getNum(scores.cw);
   const ct = getNum(scores.ct);
 
-  const hasDetailedCaSplit = !isComponentMissing(scores.cw) || !isComponentMissing(scores.ct);
-  const total = hasDetailedCaSplit
-    ? cq + mcq + practical + cw + ct
-    : cq + mcq + practical + continuous;
+  const activeCw = schema ? (schema.components.cw ?? 0) > 0 : false;
+  const activeCt = schema ? (schema.components.ct ?? 0) > 0 : false;
+  const activePrac = schema ? (schema.components.practical ?? 0) > 0 : true;
+  const activeMcq = schema ? (schema.components.mcq ?? 0) > 0 : true;
+  const activeCq = schema ? (schema.components.cq ?? 0) > 0 : true;
+  const activeContinuous = schema ? (schema.components.continuous ?? 0) > 0 : false;
 
-  const fullMarks = Number(subject?.fullMarks) || 100;
+  const hasDetailedCaEntered =
+    (activeCw && !isComponentMissing(scores.cw)) ||
+    (activeCt && !isComponentMissing(scores.ct)) ||
+    (activePrac && !isComponentMissing(scores.practical)) ||
+    (activeMcq && !isComponentMissing(scores.mcq));
+
+  let total = 0;
+  if (!schema) {
+    const hasDetailedCaSplit = !isComponentMissing(scores.cw) || !isComponentMissing(scores.ct);
+    total = hasDetailedCaSplit
+      ? cq + mcq + practical + cw + ct
+      : cq + mcq + practical + continuous;
+  } else if (isContinuousType) {
+    if (hasDetailedCaEntered) {
+      total =
+        (activeCw ? cw : 0) +
+        (activePrac ? practical : 0) +
+        (activeCt ? ct : 0) +
+        (activeMcq ? mcq : 0);
+    } else if (!isComponentMissing(scores.continuous)) {
+      // Legacy continuous-only record fallback when detailed CA split is not yet entered
+      total = continuous;
+    } else {
+      total = 0;
+    }
+  } else {
+    total =
+      (activeCq ? cq : 0) +
+      (activeMcq ? mcq : 0) +
+      (activePrac ? practical : 0) +
+      (activeContinuous ? continuous : 0);
+  }
+
+  const fullMarks = Number(subject?.fullMarks) || (isContinuousType ? 50 : 100);
   const percentage = fullMarks > 0 ? (total / fullMarks) * 100 : 0;
   const roundedPercentage = Math.round(percentage);
 
@@ -122,32 +236,25 @@ export function evaluateSubjectMarks(
     subject?.cqMcqPassType === 'separate';
 
   if (isContinuousType) {
-    if (
-      isComponentMissing(scores.continuous) &&
-      isComponentMissing(scores.cq) &&
-      isComponentMissing(scores.cw) &&
-      isComponentMissing(scores.ct) &&
-      isComponentMissing(scores.mcq) &&
-      isComponentMissing(scores.practical)
-    ) {
+    if (!hasDetailedCaEntered && isComponentMissing(scores.continuous)) {
       isMissingRequired = true;
     }
-    if (hasDetailedCaSplit) {
-      if ((subAny?.classWorkPassMarks ?? 0) > 0 && Math.round(cw) < Number(subAny.classWorkPassMarks)) {
+    if (hasDetailedCaEntered) {
+      if (activeCw && (subAny?.classWorkPassMarks ?? 0) > 0 && Math.round(cw) < Number(subAny.classWorkPassMarks)) {
         cwPassed = false;
       }
-      if ((subAny?.practicalPassMarks ?? 0) > 0 && Math.round(practical) < Number(subAny.practicalPassMarks)) {
+      if (activePrac && (subAny?.practicalPassMarks ?? 0) > 0 && Math.round(practical) < Number(subAny.practicalPassMarks)) {
         practicalPassed = false;
       }
-      if ((subAny?.classTestPassMarks ?? 0) > 0 && Math.round(ct) < Number(subAny.classTestPassMarks)) {
+      if (activeCt && (subAny?.classTestPassMarks ?? 0) > 0 && Math.round(ct) < Number(subAny.classTestPassMarks)) {
         ctPassed = false;
       }
     }
-    if ((subAny?.mcqMarks ?? 0) > 0 && (subAny?.mcqPassMarks ?? 0) > 0 && Math.round(mcq) < Number(subAny.mcqPassMarks)) {
+    if (activeMcq && (subAny?.mcqPassMarks ?? 0) > 0 && Math.round(mcq) < Number(subAny.mcqPassMarks)) {
       mcqPassed = false;
     }
   } else {
-    if (subAny?.cqMarks > 0) {
+    if (activeCq && (subAny?.cqMarks ?? 0) > 0) {
       if (isComponentMissing(scores.cq)) {
         isMissingRequired = true;
         cqPassed = false;
@@ -155,7 +262,7 @@ export function evaluateSubjectMarks(
         cqPassed = false;
       }
     }
-    if (subAny?.mcqMarks > 0) {
+    if (activeMcq && (subAny?.mcqMarks ?? 0) > 0) {
       if (isComponentMissing(scores.mcq)) {
         isMissingRequired = true;
         mcqPassed = false;
@@ -163,7 +270,7 @@ export function evaluateSubjectMarks(
         mcqPassed = false;
       }
     }
-    if (subAny?.practicalMarks > 0) {
+    if (activePrac && (subAny?.practicalMarks ?? 0) > 0) {
       if (isComponentMissing(scores.practical)) {
         isMissingRequired = true;
         practicalPassed = false;
@@ -252,9 +359,11 @@ export function calculateStudentExamSummary(
   gradingRules: GradingRule[] = defaultFallbackGradingRules,
   student?: Student | null,
   masterReligions?: MasterLookupItem[],
-  academicGroups?: AcademicGroup[]
+  academicGroups?: AcademicGroup[],
+  options?: ExamEvaluationOptions
 ): StudentExamSummary {
   const rules = gradingRules.length > 0 ? gradingRules : defaultFallbackGradingRules;
+  const evaluationMode = options?.evaluationMode ?? 'draft';
 
   const studentExamResults = examResults.filter(
     r => r.examId === examId && r.studentId === studentId
@@ -293,19 +402,49 @@ export function calculateStudentExamSummary(
     return true;
   });
 
-  // Build individual paper/subject reports
+  // Build individual paper/subject reports with 5-state mark preservation (entered | zero | absent | not_entered | not_applicable)
   let reports: StudentSubjectReport[] = effectiveSubjects.map(sub => {
     const existing = findResultRecord(sub);
+    const schema = getActiveAssessmentSchema(sub);
+    const isAbsent = Boolean(existing?.isAbsent);
+    const isWithheld = Boolean(existing?.isWithheld);
+    const isAbsentOrWithheld = isAbsent || isWithheld;
 
-    const hasMarks = existing !== undefined;
-    const isAbsentOrWithheld = Boolean(existing?.isAbsent || existing?.isWithheld);
+    const rawCq = existing?.cqMarksObtained ?? existing?.cq ?? null;
+    const rawMcq = existing?.mcqMarksObtained ?? existing?.mcq ?? null;
+    const rawPractical = existing?.practicalMarksObtained ?? existing?.practical ?? null;
+    const rawContinuous = existing?.continuousMarksObtained ?? existing?.continuous ?? null;
+    const rawCw = existing?.cwMarksObtained ?? existing?.cw ?? null;
+    const rawCt = existing?.ctMarksObtained ?? existing?.ct ?? null;
+
+    const cellStates: SubjectCellStates = {
+      cq: resolveMarkCellState(rawCq, schema.components.cq ?? 0, isAbsent),
+      mcq: resolveMarkCellState(rawMcq, schema.components.mcq ?? 0, isAbsent),
+      practical: resolveMarkCellState(rawPractical, schema.components.practical ?? 0, isAbsent),
+      continuous: resolveMarkCellState(
+        rawContinuous,
+        schema.components.continuous ?? (schema.isContinuous && rawContinuous !== null ? schema.fullMarks : 0),
+        isAbsent
+      ),
+      cw: resolveMarkCellState(rawCw, schema.components.cw ?? 0, isAbsent),
+      ct: resolveMarkCellState(rawCt, schema.components.ct ?? 0, isAbsent)
+    };
+
+    const hasAnyEnteredActiveComponent = (
+      ['cq', 'mcq', 'practical', 'continuous', 'cw', 'ct'] as const
+    ).some(k => cellStates[k] === 'entered' || cellStates[k] === 'zero');
+
+    const hasMarks = existing !== undefined && (isAbsentOrWithheld || hasAnyEnteredActiveComponent);
+    const isNotEntered = !hasMarks;
+
     const scores: SubjectScoreBreakdown = {
-      cq: existing?.cqMarksObtained ?? existing?.cq ?? 0,
-      mcq: existing?.mcqMarksObtained ?? existing?.mcq ?? 0,
-      practical: existing?.practicalMarksObtained ?? existing?.practical ?? 0,
-      continuous: existing?.continuousMarksObtained ?? existing?.continuous ?? 0,
-      cw: existing?.cwMarksObtained ?? existing?.cw ?? null,
-      ct: existing?.ctMarksObtained ?? existing?.ct ?? null
+      cq: cellStates.cq === 'entered' || cellStates.cq === 'zero' ? Number(rawCq) : null,
+      mcq: cellStates.mcq === 'entered' || cellStates.mcq === 'zero' ? Number(rawMcq) : null,
+      practical: cellStates.practical === 'entered' || cellStates.practical === 'zero' ? Number(rawPractical) : null,
+      continuous:
+        cellStates.continuous === 'entered' || cellStates.continuous === 'zero' ? Number(rawContinuous) : null,
+      cw: cellStates.cw === 'entered' || cellStates.cw === 'zero' ? Number(rawCw) : null,
+      ct: cellStates.ct === 'entered' || cellStates.ct === 'zero' ? Number(rawCt) : null
     };
 
     const evaluation = !hasMarks
@@ -322,7 +461,7 @@ export function calculateStudentExamSummary(
       : isAbsentOrWithheld
       ? {
           total: 0,
-          grade: existing?.isAbsent ? 'F' : 'WH',
+          grade: isAbsent ? 'F' : 'WH',
           gpa: 0,
           isPassed: false,
           cqPassed: false,
@@ -336,7 +475,10 @@ export function calculateStudentExamSummary(
       subject: sub,
       scores,
       evaluation,
-      hasMarks
+      hasMarks,
+      cellStates,
+      isAbsent,
+      isNotEntered
     };
   });
 
@@ -556,12 +698,26 @@ export function calculateStudentExamSummary(
   });
   const isCompletelyAbsent = !hasAnyMarks || !hasAnyAttendedPaper;
 
-  const hasAbsentRegular = logicalRegularUnits.some(u => u.isAbsent);
+  const notEnteredSubjectCount = logicalRegularUnits.filter(
+    u => !u.isAbsent && !u.isWithheld && u.isMissing
+  ).length;
+  const hasIncompleteMarks = notEnteredSubjectCount > 0;
+
+  // In 'final' mode, unentered compulsory marks are evaluated under absence policy
+  // without mutating or converting stored DB records to numeric zero.
+  const effectiveAbsentUnits = logicalRegularUnits.filter(
+    u => u.isAbsent || (evaluationMode === 'final' && !u.isWithheld && u.isMissing)
+  );
+  const hasAbsentRegular = effectiveAbsentUnits.length > 0;
   const hasWithheldRegular = logicalRegularUnits.some(u => u.isWithheld);
 
-  const absentSubjectCount = logicalRegularUnits.filter(u => u.isAbsent).length;
+  const absentSubjectCount = effectiveAbsentUnits.length;
   const failedWrittenSubjectCount = logicalRegularUnits.filter(
-    u => !u.isAbsent && !u.isWithheld && !u.isPassed
+    u =>
+      !u.isAbsent &&
+      !u.isWithheld &&
+      !u.isPassed &&
+      !(evaluationMode === 'final' && u.isMissing)
   ).length;
   const withheldSubjectCount = logicalRegularUnits.filter(u => u.isWithheld).length;
   const failedSubjectCount = failedWrittenSubjectCount + absentSubjectCount + withheldSubjectCount;
@@ -569,6 +725,7 @@ export function calculateStudentExamSummary(
   const isOverallPassed =
     hasAnyMarks &&
     !isCompletelyAbsent &&
+    !hasIncompleteMarks &&
     failedSubjectCount === 0 &&
     !hasAbsentRegular &&
     !hasWithheldRegular &&
@@ -629,6 +786,8 @@ export function calculateStudentExamSummary(
     failedSubjectCount,
     failedWrittenSubjectCount,
     absentSubjectCount,
+    notEnteredSubjectCount,
+    hasIncompleteMarks,
     effectiveSubjectCount,
     hasAnyMarks,
     subjectReports: reports
@@ -636,50 +795,81 @@ export function calculateStudentExamSummary(
 }
 
 /**
- * Calculates merit rank across a cohort of students.
- * - Default ranking basis: 'total_marks' (total obtained marks descending).
- * - Alternative ranking basis: 'gpa' (passed/GPA first, then total obtained marks).
- * - Ranks ALL participating students (both passed and failed), excluding only completely absent / unentered students.
+ * Centralized Merit Ranking Engine (Single Source of Truth across all reports & dashboards).
+ *
+ * Mandatory 3-Tier Pass-First Hierarchy (applies to BOTH 'total_marks' and 'gpa' policies):
+ *  - Tier 0: Passed ALL compulsory subjects (`isPassed === true`)
+ *  - Tier 1: Failed 1+ compulsory subjects (participated in exam)
+ *  - Tier 2: Ineligible / completely absent / unentered / withheld (`rank: 0`)
+ *
+ * Within Tier 0 & Tier 1, ranks descending by the configured `basis` ('total_marks' or 'gpa'),
+ * then resolves ties deterministically via `tieBreakerOrder`.
  */
 export function calculateClassMeritList(
   summaries: StudentExamSummary[],
   studentRollsMap: Record<string, number>,
-  rankingBasis: MeritRankingBasis = 'total_marks'
+  policyOrBasis: MeritRankingPolicyConfig | MeritRankingBasis = DEFAULT_MERIT_RANKING_POLICY
 ): (StudentExamSummary & { rank: number })[] {
-  const isParticipant = (item: StudentExamSummary) => {
+  const policy = resolveMeritRankingPolicy(policyOrBasis);
+
+  const getRankTier = (item: StudentExamSummary): 0 | 1 | 2 => {
     const hasMarks = item.hasAnyMarks ?? item.subjectReports.some(r => r.hasMarks);
-    return hasMarks && !item.isCompletelyAbsent;
+    if (!hasMarks || item.isCompletelyAbsent || item.isWithheld) return 2;
+    if (item.isPassed) return 0;
+    return 1;
+  };
+
+  const compareTieBreaker = (
+    key: MeritTieBreakerKey,
+    a: StudentExamSummary,
+    b: StudentExamSummary
+  ): number => {
+    switch (key) {
+      case 'gpa':
+        return b.gpa - a.gpa;
+      case 'total_marks':
+        return b.totalObtained - a.totalObtained;
+      case 'failed_count':
+        return a.failedSubjectCount - b.failedSubjectCount;
+      case 'roll': {
+        const rollA = studentRollsMap[a.studentId] || 999999;
+        const rollB = studentRollsMap[b.studentId] || 999999;
+        return rollA - rollB;
+      }
+      default:
+        return 0;
+    }
   };
 
   const sorted = [...summaries].sort((a, b) => {
-    const partA = isParticipant(a);
-    const partB = isParticipant(b);
-    if (partA && !partB) return -1;
-    if (!partA && partB) return 1;
+    const tierA = getRankTier(a);
+    const tierB = getRankTier(b);
+    if (tierA !== tierB) return tierA - tierB;
 
-    if (rankingBasis === 'gpa') {
-      if (a.isPassed && !b.isPassed) return -1;
-      if (!a.isPassed && b.isPassed) return 1;
-      if (b.gpa !== a.gpa) return b.gpa - a.gpa;
-      if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;
-      if (a.failedSubjectCount !== b.failedSubjectCount) return a.failedSubjectCount - b.failedSubjectCount;
-    } else {
-      // Default: Total Obtained Marks descending across all participating students
-      if (b.totalObtained !== a.totalObtained) return b.totalObtained - a.totalObtained;
-      if (a.isPassed && !b.isPassed) return -1;
-      if (!a.isPassed && b.isPassed) return 1;
-      if (b.gpa !== a.gpa) return b.gpa - a.gpa;
-      if (a.failedSubjectCount !== b.failedSubjectCount) return a.failedSubjectCount - b.failedSubjectCount;
+    if (tierA !== 2) {
+      // Primary ranking metric within eligible tier
+      const primaryDiff =
+        policy.basis === 'gpa'
+          ? b.gpa - a.gpa
+          : b.totalObtained - a.totalObtained;
+      if (primaryDiff !== 0) return primaryDiff;
+
+      // Deterministic configurable tie-breakers
+      for (const tb of policy.tieBreakerOrder) {
+        const diff = compareTieBreaker(tb, a, b);
+        if (diff !== 0) return diff;
+      }
     }
 
     const rollA = studentRollsMap[a.studentId] || 999999;
     const rollB = studentRollsMap[b.studentId] || 999999;
-    return rollA - rollB;
+    if (rollA !== rollB) return rollA - rollB;
+    return String(a.studentId).localeCompare(String(b.studentId));
   });
 
   let activeRank = 0;
   return sorted.map(item => {
-    if (isParticipant(item)) {
+    if (getRankTier(item) !== 2) {
       activeRank += 1;
       return { ...item, rank: activeRank };
     }

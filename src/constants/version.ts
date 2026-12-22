@@ -1,11 +1,5 @@
-export const APP_VERSION = '1.1.0';
-export const APP_BUILD_NAME = 'Biddalok (বিদ্যালোক)';
-export const APP_EDITION = 'Offline-First Desktop & Hybrid Edition';
-export const APP_RELEASE_YEAR = '2026';
-export const APP_DEVELOPER = {
-  name: 'Ansar Ahammad',
-  role: 'Founder, SoftDows',
-  mobile: '01813011052',
-  email: 'ahammadansar75@gmail.com',
-  website: 'https://softdows.com/biddalok',
-};
+/**
+ * Re-exports canonical application version from Single Source of Truth (`src/version.ts` -> `package.json`).
+ * Never hardcode version strings here.
+ */
+export { APP_VERSION, CURRENT_SCHEMA_VERSION } from '../version';

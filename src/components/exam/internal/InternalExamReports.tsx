@@ -21,6 +21,7 @@ import {
   resolveExamCommitteeSignatories
 } from '../../../utils/examReportUtils';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
+import { resolveLocalizedSubjectName } from '../../../utils/localizationResolver';
 import { MeritListView } from '../MeritListView';
 import { TabulationSheetView } from '../TabulationSheetView';
 import { StudentMarksheetCard } from '../StudentMarksheetCard';
@@ -72,7 +73,8 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
     examResults,
     staff,
     subCommittees,
-    examineeSelections
+    examineeSelections,
+    examRankingPolicy
   } = useAppStore();
 
   const isBn = language === 'bn';
@@ -250,13 +252,15 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
         academicGroups
       )
     );
-    return calculateClassMeritList(summaries, rollsMap, 'total_marks');
+    return calculateClassMeritList(summaries, rollsMap, currentExam.meritRankingPolicy || examRankingPolicy);
   }, [
     activeReport,
     cohortStudents,
     availableSubjects,
     examResults,
     currentExam.id,
+    currentExam.meritRankingPolicy,
+    examRankingPolicy,
     gradingRules,
     masterReligions,
     academicGroups
@@ -366,8 +370,8 @@ export const InternalExamReports: React.FC<InternalExamReportsProps> = ({
       return {
         id: sub.id,
         code: subCode,
-        nameBn: sub.nameBn || sub.name,
-        nameEn: sub.name,
+        nameBn: resolveLocalizedSubjectName(sub, masterSubjects || [], true),
+        nameEn: resolveLocalizedSubjectName(sub, masterSubjects || [], false),
         fullMarks: sub.fullMarks || 100,
         appeared,
         passed,

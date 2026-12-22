@@ -56,6 +56,12 @@ import {
   sortSubjectReportsByDisplayOrder
 } from '../../utils/examReportUtils';
 import { toBengaliNumber, getBengaliGroup } from '../../utils/bengaliUtils';
+import {
+  resolveLocalizedClassName,
+  resolveLocalizedGroupName,
+  resolveLocalizedSectionName,
+  resolveLocalizedSubjectName
+} from '../../utils/localizationResolver';
 import { downloadExamReportPDF } from '../../utils/pdfGenerator';
 import { toast } from '../../utils/toast';
 import { ReportLanguageToggle, useReportLanguage } from './reports/ReportLanguageToggle';
@@ -205,13 +211,15 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
             (r) => Math.round(combinedPct) >= r.minMarks && Math.round(combinedPct) <= r.maxMarks
           );
 
+          const subNameBnResolved = resolveLocalizedSubjectName(sub, masterSubjects, true);
+          const subNameEnResolved = resolveLocalizedSubjectName(sub, masterSubjects, false);
           rows.push({
             type: 'subtotal',
             subtotalData: {
-              nameBn: `${(sub.nameBn || sub.name)
+              nameBn: `${subNameBnResolved
                 .replace(/১ম পত্র|প্রথম পত্র|1st Paper/i, '')
                 .trim()} (সম্মিলিত)`,
-              nameEn: `${sub.name.replace(/1st Paper/i, '').trim()} (Combined)`,
+              nameEn: `${subNameEnResolved.replace(/1st Paper/i, '').trim()} (Combined)`,
               mcq: totalMcq,
               cq: totalCq,
               practical: totalPrac,
@@ -718,7 +726,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                     className="border border-slate-800 text-left pl-2.5 font-semibold text-slate-900"
                     style={cellStyle}
                   >
-                    <span>{isBn ? sub.nameBn || sub.name : sub.name}</span>
+                    <span>{resolveLocalizedSubjectName(sub, masterSubjects, isBn)}</span>
                     {isOpt && (
                       <span className="ml-1 text-[9.5px] text-amber-800 font-semibold">
                         ({isBn ? 'চতুর্থ বিষয়' : '4th Subject'})
@@ -726,22 +734,38 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                     )}
                   </td>
                   <td className="border border-slate-800 font-mono" style={cellStyle}>
-                    {sub.cqMarks ? (rep.hasMarks ? (isBn ? toBengaliNumber(scores.cq) : scores.cq) : '—') : '—'}
+                    {!sub.cqMarks
+                      ? '—'
+                      : rep.isAbsent
+                      ? isBn ? 'অনু.' : 'A'
+                      : rep.hasMarks && scores.cq !== null && scores.cq !== undefined
+                      ? isBn ? toBengaliNumber(scores.cq) : scores.cq
+                      : ''}
                   </td>
                   <td className="border border-slate-800 font-mono" style={cellStyle}>
-                    {sub.mcqMarks ? (rep.hasMarks ? (isBn ? toBengaliNumber(scores.mcq) : scores.mcq) : '—') : '—'}
+                    {!sub.mcqMarks
+                      ? '—'
+                      : rep.isAbsent
+                      ? isBn ? 'অনু.' : 'A'
+                      : rep.hasMarks && scores.mcq !== null && scores.mcq !== undefined
+                      ? isBn ? toBengaliNumber(scores.mcq) : scores.mcq
+                      : ''}
                   </td>
                   <td className="border border-slate-800 font-mono" style={cellStyle}>
-                    {sub.practicalMarks
-                      ? rep.hasMarks
-                        ? isBn
-                          ? toBengaliNumber(scores.practical)
-                          : scores.practical
-                        : '—'
-                      : '—'}
+                    {!sub.practicalMarks
+                      ? '—'
+                      : rep.isAbsent
+                      ? isBn ? 'অনু.' : 'A'
+                      : rep.hasMarks && scores.practical !== null && scores.practical !== undefined
+                      ? isBn ? toBengaliNumber(scores.practical) : scores.practical
+                      : ''}
                   </td>
                   <td className="border border-slate-800 font-mono font-bold text-slate-950 bg-slate-50" style={cellStyle}>
-                    {rep.hasMarks ? (isBn ? toBengaliNumber(evalRes.total) : evalRes.total) : '—'}
+                    {rep.isAbsent
+                      ? isBn ? 'অনু.' : 'A'
+                      : rep.hasMarks
+                      ? isBn ? toBengaliNumber(evalRes.total) : evalRes.total
+                      : ''}
                   </td>
                   {settings.showHighestMarks && (
                     <td className="border border-slate-800 font-mono text-slate-600" style={cellStyle}>
@@ -753,7 +777,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                       ? isBn
                         ? toBengaliNumber(evalRes.gpa.toFixed(2))
                         : evalRes.gpa.toFixed(2)
-                      : '—'}
+                      : ''}
                   </td>
                   <td
                     className={`border border-slate-800 font-mono font-bold ${
@@ -761,7 +785,7 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                     }`}
                     style={cellStyle}
                   >
-                    {rep.hasMarks ? evalRes.grade : '—'}
+                    {rep.hasMarks ? evalRes.grade : ''}
                   </td>
                 </tr>
               );
@@ -843,19 +867,35 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                         className="border border-slate-800 text-left pl-2.5 font-semibold text-slate-900"
                         style={cellStyle}
                       >
-                        {isBn ? sub.nameBn || sub.name : sub.name}
+                        {resolveLocalizedSubjectName(sub, masterSubjects, isBn)}
                       </td>
                       <td className="border border-slate-800 font-mono" style={cellStyle}>
-                        {ca.hasMarks && ca.cw !== null ? (isBn ? toBengaliNumber(ca.cw) : ca.cw) : '—'}
+                        {rep.isAbsent
+                          ? isBn ? 'অনু.' : 'A'
+                          : ca.hasMarks && ca.cw !== null
+                          ? isBn ? toBengaliNumber(ca.cw) : ca.cw
+                          : ''}
                       </td>
                       <td className="border border-slate-800 font-mono" style={cellStyle}>
-                        {ca.hasMarks && ca.prac !== null ? (isBn ? toBengaliNumber(ca.prac) : ca.prac) : '—'}
+                        {rep.isAbsent
+                          ? isBn ? 'অনু.' : 'A'
+                          : ca.hasMarks && ca.prac !== null
+                          ? isBn ? toBengaliNumber(ca.prac) : ca.prac
+                          : ''}
                       </td>
                       <td className="border border-slate-800 font-mono" style={cellStyle}>
-                        {ca.hasMarks && ca.ct !== null ? (isBn ? toBengaliNumber(ca.ct) : ca.ct) : '—'}
+                        {rep.isAbsent
+                          ? isBn ? 'অনু.' : 'A'
+                          : ca.hasMarks && ca.ct !== null
+                          ? isBn ? toBengaliNumber(ca.ct) : ca.ct
+                          : ''}
                       </td>
                       <td className="border border-slate-800 font-mono font-bold bg-amber-50/40" style={cellStyle}>
-                        {ca.hasMarks ? (isBn ? toBengaliNumber(ca.total) : ca.total) : '—'}
+                        {rep.isAbsent
+                          ? isBn ? 'অনু.' : 'A'
+                          : ca.hasMarks
+                          ? isBn ? toBengaliNumber(ca.total) : ca.total
+                          : ''}
                       </td>
                       {settings.showHighestMarks && (
                         <td className="border border-slate-800 font-mono text-slate-600" style={cellStyle}>
@@ -863,10 +903,10 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
                         </td>
                       )}
                       <td className="border border-slate-800 font-mono font-bold" style={cellStyle}>
-                        {ca.hasMarks ? (isBn ? toBengaliNumber(ca.gp) : ca.gp) : '—'}
+                        {ca.hasMarks ? (isBn ? toBengaliNumber(ca.gp) : ca.gp) : ''}
                       </td>
                       <td className="border border-slate-800 font-mono font-bold" style={cellStyle}>
-                        {ca.hasMarks ? ca.grade : '—'}
+                        {ca.hasMarks ? ca.grade : ''}
                       </td>
                     </tr>
                   );
@@ -1128,6 +1168,9 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
     masterSubjects,
     academicGroups,
     staff,
+    academicClasses,
+    academicSections,
+    examRankingPolicy,
     marksheetSettings: rawSettings,
     updateMarksheetSettings,
     resetMarksheetSettings
@@ -1249,9 +1292,24 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
     );
   }, [students, subjects, examResults, exam.id, gradingRules, masterReligions, academicGroups]);
 
+  const activeRankingPolicy = exam.meritRankingPolicy || examRankingPolicy;
+
   const rankedStudents = useMemo(() => {
-    return calculateClassMeritList(summaries, rollsMap);
-  }, [summaries, rollsMap]);
+    return calculateClassMeritList(summaries, rollsMap, activeRankingPolicy);
+  }, [summaries, rollsMap, activeRankingPolicy]);
+
+  const localizedClassName = useMemo(
+    () => resolveLocalizedClassName(className, academicClasses || [], rptIsBn),
+    [className, academicClasses, rptIsBn]
+  );
+  const localizedGroupName = useMemo(
+    () => (groupName ? resolveLocalizedGroupName(groupName, academicGroups || [], rptIsBn) : ''),
+    [groupName, academicGroups, rptIsBn]
+  );
+  const localizedSectionName = useMemo(
+    () => (sectionName ? resolveLocalizedSectionName(sectionName, academicSections || [], rptIsBn) : ''),
+    [sectionName, academicSections, rptIsBn]
+  );
 
   const summaryByStudentId = useMemo(() => {
     const map = new Map<string, (typeof rankedStudents)[0]>();
@@ -1806,9 +1864,9 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                 studentSummary={currentSummary}
                 institution={institution}
                 exam={exam}
-                className={className}
-                sectionName={sectionName}
-                groupName={groupName}
+                className={localizedClassName}
+                sectionName={localizedSectionName}
+                groupName={localizedGroupName}
                 sessionName={sessionName}
                 gradingRules={gradingRules}
                 examResults={examResults}
@@ -2227,9 +2285,9 @@ export const StudentMarksheetCard: React.FC<StudentMarksheetCardProps> = ({
                   studentSummary={sum}
                   institution={institution}
                   exam={exam}
-                  className={className}
-                  sectionName={sectionName}
-                  groupName={groupName}
+                  className={localizedClassName}
+                  sectionName={localizedSectionName}
+                  groupName={localizedGroupName}
                   sessionName={sessionName}
                   gradingRules={gradingRules}
                   examResults={examResults}

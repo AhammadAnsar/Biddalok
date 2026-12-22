@@ -15,10 +15,12 @@ import {
   RotateCcw
 } from 'lucide-react';
 import { useAppStore } from '../../../store/useAppStore';
-import { ExamTerm, GradingRule } from '../../../types';
+import { ExamTerm, GradingRule, MeritTieBreakerKey } from '../../../types';
 import { isClassMatch, isSessionMatch } from '../../../utils/academicRelations';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
+import { DEFAULT_MERIT_RANKING_POLICY } from '../../../utils/examCalculations';
 import { OFFICIAL_SECONDARY_GOLDEN_CORPUS, verifyExamPolicyAgainstCorpus } from '../../../data/goldenExamFixtures';
+import toast from 'react-hot-toast';
 
 export const InternalExamSettings: React.FC = () => {
   const {
@@ -36,14 +38,17 @@ export const InternalExamSettings: React.FC = () => {
     examResults,
     gradingRules,
     updateGradingRule,
-    resetGradingRules
+    resetGradingRules,
+    examRankingPolicy,
+    updateExamRankingPolicy
   } = useAppStore();
 
   const isBn = language === 'bn';
+  const activeRankingPolicy = examRankingPolicy || DEFAULT_MERIT_RANKING_POLICY;
   const verificationResult = verifyExamPolicyAgainstCorpus(OFFICIAL_SECONDARY_GOLDEN_CORPUS);
 
-  // Active Policy Sub-View: 'none' (table only) | 'grade' | 'continuous' | 'other'
-  const [activePolicyTab, setActivePolicyTab] = useState<'none' | 'grade' | 'continuous' | 'other'>('none');
+  // Active Policy Sub-View: 'none' (table only) | 'grade' | 'ranking' | 'continuous' | 'other'
+  const [activePolicyTab, setActivePolicyTab] = useState<'none' | 'grade' | 'ranking' | 'continuous' | 'other'>('none');
 
   // Term Modal State
   const [isTermModalOpen, setIsTermModalOpen] = useState(false);
@@ -207,6 +212,19 @@ export const InternalExamSettings: React.FC = () => {
           >
             <Award className="w-3.5 h-3.5" />
             <span>{isBn ? 'গ্রেড পলিসি' : 'Grade Policy'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActivePolicyTab(activePolicyTab === 'ranking' ? 'none' : 'ranking')}
+            className={`px-3 py-1.5 rounded-md font-bold text-xs transition-all flex items-center gap-1.5 cursor-pointer ${
+              activePolicyTab === 'ranking'
+                ? 'bg-emerald-600 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{isBn ? 'মেধাক্রম নীতিমালা' : 'Merit Ranking Policy'}</span>
           </button>
 
           <button
@@ -563,6 +581,168 @@ export const InternalExamSettings: React.FC = () => {
                   <span>{isBn ? 'এনসিটিবি প্রমিত নীতিমালার সাথে ১০০% সামঞ্জস্যপূর্ণ ও ভেরিফাইড।' : '100% verified against NCTB grading corpus.'}</span>
                 </div>
               )}
+            </div>
+          </div>
+        )}
+
+        {/* Merit Ranking Policy Panel */}
+        {activePolicyTab === 'ranking' && (
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="shrink-0 px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-emerald-600" />
+                <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                  {isBn ? 'কেন্দ্রীয় মেধাক্রম নির্ধারণ নীতিমালা (Merit Ranking Policy)' : 'Centralized Merit Ranking Policy'}
+                </h4>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                {isBn ? 'সকল রিপোর্টে একক ইঞ্জিন প্রযোজ্য' : 'Single Engine Across All Reports'}
+              </span>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-auto p-4 space-y-4">
+              {/* Primary Ranking Method */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateExamRankingPolicy({
+                      basis: 'total_marks',
+                      tieBreakerOrder: ['gpa', 'failed_count', 'roll']
+                    });
+                    toast.success(isBn ? 'মেধাক্রম পদ্ধতি: মোট প্রাপ্ত নম্বর (সংরক্ষিত)' : 'Merit Ranking Basis set to Total Obtained Marks');
+                  }}
+                  className={`text-left p-4 rounded-xl border-2 transition-all cursor-pointer ${
+                    activeRankingPolicy.basis === 'total_marks'
+                      ? 'border-emerald-600 bg-emerald-50/60 shadow-2xs'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900">
+                      {isBn ? 'মোট প্রাপ্ত নম্বরের ভিত্তিতে (Total Obtained Marks)' : 'Total Obtained Marks Based'}
+                    </span>
+                    {activeRankingPolicy.basis === 'total_marks' && (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    {isBn
+                      ? 'উত্তীর্ণ শিক্ষার্থীদের মধ্যে মোট প্রাপ্ত নম্বরের অবরোহী ক্রমে মেধাক্রম নির্ধারিত হবে। সমান নম্বর হলে GPA ও শ্রেণি রোল অনুযায়ী টাই ব্রেক হবে।'
+                      : 'Ranks eligible students in descending order of Total Obtained Marks. Ties break deterministically via GPA and Class Roll.'}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateExamRankingPolicy({
+                      basis: 'gpa',
+                      tieBreakerOrder: ['total_marks', 'failed_count', 'roll']
+                    });
+                    toast.success(isBn ? 'মেধাক্রম পদ্ধতি: GPA-এর ভিত্তিতে (সংরক্ষিত)' : 'Merit Ranking Basis set to GPA Based');
+                  }}
+                  className={`text-left p-4 rounded-xl border-2 transition-all cursor-pointer ${
+                    activeRankingPolicy.basis === 'gpa'
+                      ? 'border-emerald-600 bg-emerald-50/60 shadow-2xs'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-xs sm:text-sm font-bold text-slate-900">
+                      {isBn ? 'GPA-এর ভিত্তিতে (GPA Based)' : 'GPA Based'}
+                    </span>
+                    {activeRankingPolicy.basis === 'gpa' && (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    {isBn
+                      ? 'উত্তীর্ণ শিক্ষার্থীদের মধ্যে অর্জিত GPA-এর অবরোহী ক্রমে মেধাক্রম নির্ধারিত হবে। সমান GPA হলে মোট নম্বর ও শ্রেণি রোল অনুযায়ী টাই ব্রেক হবে।'
+                      : 'Ranks eligible students in descending order of GPA. Ties break deterministically via Total Obtained Marks and Class Roll.'}
+                  </p>
+                </button>
+              </div>
+
+              {/* Mandatory Pass-First Hierarchy */}
+              <div className="p-3.5 rounded-xl bg-amber-50/80 border border-amber-200 flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-950 space-y-1">
+                  <p className="font-bold">
+                    {isBn
+                      ? 'বাধ্যতামূলক উত্তীর্ণ-অগ্রাধিকার নিয়ম (Pass-First Hierarchy — উভয় পদ্ধতিতে প্রযোজ্য)'
+                      : 'Mandatory Pass-First Hierarchy (Enforced for Both Policies)'}
+                  </p>
+                  <ol className="list-decimal list-inside text-[11px] text-amber-900 space-y-0.5">
+                    <li>
+                      {isBn
+                        ? 'সকল আবশ্যিক বিষয়ে উত্তীর্ণ শিক্ষার্থীরা সর্বদা অকৃতকার্য শিক্ষার্থীদের আগে অবস্থান করবে (যেমন: উত্তীর্ণ ৫১০ > অকৃতকার্য ৫২০)।'
+                        : 'Students who passed all compulsory subjects always rank ahead of failed students (e.g., Passed 510 > Failed 520).'}
+                    </li>
+                    <li>
+                      {isBn
+                        ? 'এক বা একাধিক বিষয়ে অকৃতকার্য শিক্ষার্থীরা উত্তীর্ণদের পরে নির্বাচিত মেধাক্রম পদ্ধতি অনুসারে অবস্থান করবে।'
+                        : 'Students who failed 1+ subjects rank after passed students in descending order of the selected policy.'}
+                    </li>
+                    <li>
+                      {isBn
+                        ? 'সম্পূর্ণ অনুপস্থিত, নম্বর অনেন্ট্রিকৃত বা স্থগিত (WH) শিক্ষার্থীরা মেধাতালিকায় ক্রম পাবে না।'
+                        : 'Completely absent, unentered, or withheld (WH) students are excluded from merit positions.'}
+                    </li>
+                  </ol>
+                </div>
+              </div>
+
+              {/* Deterministic Tie-Breaker Configuration */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-900">
+                    {isBn ? 'টাই-ব্রেকিং ক্রম (Deterministic Tie-Breaker Order)' : 'Deterministic Tie-Breaker Order'}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    {isBn ? 'সমান স্কোর হলে নিচের ক্রম অনুসারে নির্ধারিত হবে' : 'Applied sequentially when primary metric is tied'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(activeRankingPolicy.tieBreakerOrder || ['gpa', 'total_marks', 'failed_count', 'roll']).map(
+                    (tb: MeritTieBreakerKey, idx: number, arr: MeritTieBreakerKey[]) => {
+                      const labelMap: Record<MeritTieBreakerKey, string> = {
+                        gpa: isBn ? 'GPA (উচ্চতর)' : 'Higher GPA',
+                        total_marks: isBn ? 'মোট নম্বর (উচ্চতর)' : 'Higher Total Marks',
+                        failed_count: isBn ? 'অকৃতকার্য বিষয় (কম)' : 'Fewer Failed Subjects',
+                        roll: isBn ? 'শ্রেণি রোল (কম)' : 'Lower Class Roll'
+                      };
+                      const moveUp = () => {
+                        if (idx === 0) return;
+                        const nextOrder = [...arr];
+                        [nextOrder[idx - 1], nextOrder[idx]] = [nextOrder[idx], nextOrder[idx - 1]];
+                        updateExamRankingPolicy({ tieBreakerOrder: nextOrder });
+                      };
+                      return (
+                        <div
+                          key={tb}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-800"
+                        >
+                          <span className="w-4 h-4 rounded-full bg-indigo-100 text-indigo-700 text-[10px] font-bold inline-flex items-center justify-center">
+                            {isBn ? toBengaliNumber(idx + 1) : idx + 1}
+                          </span>
+                          <span>{labelMap[tb]}</span>
+                          {idx > 0 && (
+                            <button
+                              type="button"
+                              onClick={moveUp}
+                              title={isBn ? 'অগ্রাধিকার বাড়ান' : 'Move higher priority'}
+                              className="ml-1 text-[10px] px-1 py-0.5 rounded bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 cursor-pointer"
+                            >
+                              ↑
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         )}

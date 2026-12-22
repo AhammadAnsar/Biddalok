@@ -8,7 +8,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+---
+
+## [1.1.1] — 2026-12-22
+
 ### Added
+- **Assessment Configuration Versioning & Reconciliation (`src/utils/assessmentReconciliation.ts`, `src/components/exam/AssessmentReconciliationModal.tsx`, `src/components/curriculum/ClassSubjectsManager.tsx`):** Detects existing exam marks affected by Assessment Structure changes (e.g., removing MCQ and moving to CW/Prac/CT), versions subject mappings (`assessmentConfigVersion`, `assessmentSchemaSignature`), protects published/approved exams from silent mutation, and provides user-approved reconciliation strategies (`Clear Obsolete`, `Map & Merge` with max-marks clamping, `Reset for Re-entry` with recovery snapshot, or `Keep Untouched`).
+- **Subject-wise Bulk Marks Deletion with Undo Recovery (`src/components/exam/MarkEntryGrid.tsx`, `src/store/useAppStore.ts`):** Scoped strictly to `(Session, Exam, Class, Section, Subject)` with exact affected student count preview, RBAC permission check, published-exam super-admin guard, audit trail (`EXAM_MARKS_BULK_DELETED`, `EXAM_MARKS_RESTORED`), and 1-click Recovery Snapshot restore.
+- **Centralized Merit Ranking Policy with Mandatory Pass-First Hierarchy (`src/components/exam/internal/InternalExamSettings.tsx`, `src/utils/examCalculations.ts`):** Configurable `Total Obtained Marks Based` vs `GPA Based` ranking and deterministic tie-breaker order in Exam Settings, enforcing 3-tier Pass-First priority (All Compulsory Passed > Failed 1+ > Absent/Withheld/Unentered) uniformly across Merit List, Tabulation Sheet, Marksheet, Progress Report, Result Statement, Dashboard, PDF, and Excel exports.
+- **5-State Mark Distinction (`entered | zero | absent | not_entered | not_applicable`):** Eliminates silent coercion of unentered/absent marks to numeric `0` in both DB saves and evaluation; renders `not_entered` cells as blank (`''`), genuine `0` as `0`/`০`, and `absent` as `A`/`অনু.`.
+- **Offline Global Font Embedding for PDFs (`src/utils/fontLoader.ts`, `src/utils/pdfGenerator.ts`, `src/hooks/useSystemFontSync.ts`, `src/index.css`):** Language-aware `--font-active` typography stack and base64-inlined local `.woff2` `@font-face` embedding so System Admin → Font Settings apply identically across UI, Print Preview, and exported PDFs offline.
+- **Master Data Bilingual Localization Resolver (`src/utils/localizationResolver.ts`):** Fixes English Marksheets displaying Subject Code instead of Subject Name, resolves Subject/Class/Group/Section labels strictly from Academic Master Data by active report language, and adds translation completeness validation.
+- **Release Engineering (`v1.1.1`):** Unified canonical SemVer `1.1.1` from `package.json` → `src/version.ts` → `src/constants/version.ts`, `electron/main.cjs`, and `src/server/routes/api.ts`, decoupled from `CURRENT_SCHEMA_VERSION`.
+
+### Fixed
+- Obsolete legacy MCQ marks are no longer summed into Continuous Assessment totals or displayed as extra columns in Tabulation Sheets.
+- Unreconciled assessment mismatches now block final exam policy approval until resolved.
+- Updated `src/tests/examAndSystemFixes.test.ts` and added `src/tests/v111ReleaseEngineering.test.ts` covering all v1.1.1 requirements.
+
+### Added (Pre-1.1.1 Unreleased Rollup)
 - **Student Withdrawal & Transfer Certificate (TC) Module (Dexie v18, SQLite v7):** Office and public (`#/public/tc-apply`) TC intake, financial clearance & review workflow, atomic certificate sequence allocation, printable Transfer Certificate, Acknowledgement Receipt, Official Letter, paginated Distribution Register, delivery confirmation, certificate archive, and public QR verification (`#/verify/tc/:token`).
 - **Institutional Website Management & Dual-Mode Deployment:** Relational `websitePublicProjector.ts` with automated `verifyNoPrivateDataLeakage()` privacy gate, Mode A static HTML/CSS/JS ZIP & GitHub → Cloudflare Pages deployer (`websiteStaticBuilder.ts`, `websiteGithubDeployer.ts`), Mode B integrated Node.js public site (`#/site`, `/api/public/website`), and deployment guide (`docs/WEBSITE_DEPLOYMENT_GUIDE.md`).
 - **Relational Authority Logo Manager & HSP Stipend Enhancements:** Centralized `AuthorityLogoManager` (`src/constants/authorityLogos.ts`), HSP Parent NID Certificate issuance & modal, paginated HSP register engine, Bank/MFS resolver (`src/utils/bankMfsResolver.ts`), student PDF report exporter, and 5 new test suites (`43` test files, `298` tests passing).

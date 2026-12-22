@@ -328,7 +328,7 @@ function createWindow() {
           label: 'About Biddalok by SoftDows',
           click: () => {
             const { dialog } = require('electron');
-            let version = '1.1.0';
+            let version = app.getVersion();
             try {
               const pkg = require('../package.json');
               if (pkg && pkg.version) version = pkg.version;

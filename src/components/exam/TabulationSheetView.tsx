@@ -39,6 +39,13 @@ import {
   sortSubjectsByDisplayOrder
 } from '../../utils/examReportUtils';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
+import { detectExamUnreconciledConflicts } from '../../utils/assessmentReconciliation';
+import {
+  resolveLocalizedClassName,
+  resolveLocalizedGroupName,
+  resolveLocalizedSectionName,
+  resolveLocalizedSubjectName
+} from '../../utils/localizationResolver';
 import {
   downloadExamReportPDF,
   getPaperDimensions,
@@ -90,11 +97,22 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
   examResults,
   isBn
 }) => {
-  const { masterReligions, masterSubjects, academicGroups, staff, subCommittees, updateExamTerm } = useAppStore();
+  const {
+    masterReligions,
+    masterSubjects,
+    academicClasses,
+    academicGroups,
+    academicSections,
+    staff,
+    subCommittees,
+    examRankingPolicy,
+    updateExamTerm
+  } = useAppStore();
   const reportRef = useRef<HTMLDivElement>(null);
 
   const [reportLang, setReportLang, rptIsBn] = useReportLanguage(isBn);
-  const [rankingBasis, setRankingBasis] = useState<MeritRankingBasis>('total_marks');
+  const basePolicy = exam.meritRankingPolicy || examRankingPolicy;
+  const [rankingBasis, setRankingBasis] = useState<MeritRankingBasis>(basePolicy?.basis || 'total_marks');
   // Default paper size: Legal (8.5 x 14 in); alternatives: A3, A4
   const [paperFormat, setPaperFormat] = useState<PdfPaperFormat>('legal');
   // Auto Signature OFF by default
@@ -125,6 +143,14 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     return sortSubjectsByDisplayOrder(subjects, masterSubjects || []);
   }, [subjects, masterSubjects]);
 
+  const unreconciledConflicts = useMemo(() => {
+    return detectExamUnreconciledConflicts({
+      examId: exam.id,
+      subjects: orderedSubjects,
+      examResults: examResults || []
+    });
+  }, [exam.id, orderedSubjects, examResults]);
+
   const summaries = useMemo(() => {
     return students.map((st) =>
       calculateStudentExamSummary(
@@ -141,8 +167,16 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
   }, [students, orderedSubjects, examResults, exam.id, gradingRules, masterReligions, academicGroups]);
 
   const rankedSummaries = useMemo(() => {
-    return calculateClassMeritList(summaries, rollsMap, rankingBasis);
-  }, [summaries, rollsMap, rankingBasis]);
+    return calculateClassMeritList(summaries, rollsMap, {
+      ...(basePolicy || {
+        basis: rankingBasis,
+        requireAllCompulsoryPassFirst: true,
+        tieBreakerOrder: ['gpa', 'total_marks', 'failed_count', 'roll'],
+        incompletePolicy: 'exclude_from_merit'
+      }),
+      basis: rankingBasis
+    });
+  }, [summaries, rollsMap, basePolicy, rankingBasis]);
 
   const summaryByStudentId = useMemo(() => {
     const map = new Map<string, (typeof rankedSummaries)[0]>();
@@ -280,20 +314,14 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
       const masterSub = (masterSubjects || []).find(
         (ms) => ms.code === subCode || ms.id === subCode
       );
-      const shortBn = sub.shortNameBn || masterSub?.shortNameBn || sub.nameBn || sub.name;
-      const shortEn = sub.shortName || masterSub?.shortName || sub.name;
+      const resolvedFullBn = resolveLocalizedSubjectName(sub, masterSubjects || [], true);
+      const resolvedFullEn = resolveLocalizedSubjectName(sub, masterSubjects || [], false);
+      const shortBn = sub.shortNameBn || masterSub?.shortNameBn || resolvedFullBn;
+      const shortEn = sub.shortName || masterSub?.shortName || resolvedFullEn;
 
-      // For CA subjects, include MCQ column when subject has mcqMarks OR any student entered MCQ > 0;
-      // always include CW, Prac, CT, Total, GP
-      const anyStudentHasCaMcq =
-        isCA &&
-        ((sub.mcqMarks && sub.mcqMarks > 0) ||
-          students.some((st) => {
-            const raw =
-              rawResultMap.get(`${st.id}::${sub.id}`) ||
-              (subCode ? rawResultMap.get(`${st.id}::${subCode}`) : undefined);
-            return Boolean(raw && ((raw.mcqMarksObtained ?? raw.mcq ?? 0) > 0));
-          }));
+      // Strictly follow active Assessment Configuration: show CA MCQ ONLY when configured (mcqMarks > 0).
+      // Obsolete legacy MCQ marks never resurrect a removed column.
+      const anyStudentHasCaMcq = Boolean(isCA && sub.mcqMarks && sub.mcqMarks > 0);
 
       const subColsCount = isCA
         ? anyStudentHasCaMcq
@@ -480,18 +508,25 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
           row[`${subLabel}_Total`] = ca.hasMarks ? ca.total : '';
           row[`${subLabel}_GP`] = ca.hasMarks ? ca.gp : '';
         } else {
-          if (sub.cqMarks) row[`${subLabel}_CQ`] = rep?.hasMarks ? (rep.scores.cq ?? 0) : '';
-          if (sub.mcqMarks) row[`${subLabel}_MCQ`] = rep?.hasMarks ? (rep.scores.mcq ?? 0) : '';
+          if (sub.cqMarks)
+            row[`${subLabel}_CQ`] =
+              rep?.hasMarks && rep.scores.cq !== null && rep.scores.cq !== undefined ? rep.scores.cq : '';
+          if (sub.mcqMarks)
+            row[`${subLabel}_MCQ`] =
+              rep?.hasMarks && rep.scores.mcq !== null && rep.scores.mcq !== undefined ? rep.scores.mcq : '';
           if (sub.practicalMarks)
-            row[`${subLabel}_Prac`] = rep?.hasMarks ? (rep.scores.practical ?? 0) : '';
-          row[`${subLabel}_Total`] = rep?.hasMarks ? (rep.evaluation.total ?? 0) : '';
+            row[`${subLabel}_Prac`] =
+              rep?.hasMarks && rep.scores.practical !== null && rep.scores.practical !== undefined
+                ? rep.scores.practical
+                : '';
+          row[`${subLabel}_Total`] = rep?.hasMarks ? rep.evaluation.total : '';
           row[`${subLabel}_GP`] = rep?.hasMarks ? rep.evaluation.gpa.toFixed(2) : '';
         }
       });
 
-      row['Total'] = sum?.totalObtained ?? 0;
-      row['GPA'] = sum?.gpa.toFixed(2) ?? '0.00';
-      row['Grade'] = sum?.grade ?? '-';
+      row['Total'] = sum?.hasAnyMarks ? sum.totalObtained : '';
+      row['GPA'] = sum?.hasAnyMarks ? sum.gpa.toFixed(2) : '';
+      row['Grade'] = sum?.hasAnyMarks ? sum.grade : '';
       row[rptIsBn ? 'ফলাফল' : 'Status'] = formatStudentResultStatus(sum, rptIsBn, {
         excludeAbsentInFailLabel: true,
         compact: true
@@ -511,10 +546,17 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
   const examLine = rptIsBn
     ? `${exam.nameBn || exam.name} — ${toBengaliNumber(displayYear)}`
     : `${exam.name} — ${displayYear}`;
+  const localizedClass = resolveLocalizedClassName(className, academicClasses || [], rptIsBn);
+  const localizedGroup = groupName
+    ? resolveLocalizedGroupName(groupName, academicGroups || [], rptIsBn)
+    : '';
+  const localizedSection = sectionName
+    ? resolveLocalizedSectionName(sectionName, academicSections || [], rptIsBn)
+    : '';
   const classLine = [
-    `${rptIsBn ? 'শ্রেণি:' : 'Class:'} ${className}`,
-    groupName ? `${rptIsBn ? 'বিভাগ:' : 'Group:'} ${groupName}` : '',
-    sectionName ? `${rptIsBn ? 'শাখা:' : 'Section:'} ${sectionName}` : ''
+    `${rptIsBn ? 'শ্রেণি:' : 'Class:'} ${localizedClass}`,
+    localizedGroup ? `${rptIsBn ? 'বিভাগ:' : 'Group:'} ${localizedGroup}` : '',
+    localizedSection ? `${rptIsBn ? 'শাখা:' : 'Section:'} ${localizedSection}` : ''
   ]
     .filter(Boolean)
     .join(' • ');
@@ -528,8 +570,10 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
   const logoSrc = institution?.logoUrl || institution?.logo;
 
   const isPolicyApproved = exam.isPolicyApproved === true;
+  const hasUnreconciledConflicts = unreconciledConflicts.length > 0;
 
   const handleApproveExamPolicy = () => {
+    if (hasUnreconciledConflicts) return;
     updateExamTerm(exam.id, {
       isPolicyApproved: true,
       policyApprovedAt: new Date().toISOString(),
@@ -545,15 +589,24 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
             <span className="font-medium">
-              {isBn
+              {hasUnreconciledConflicts
+                ? isBn
+                  ? `অমীমাংসিত মূল্যায়ন কাঠামো (${toBengaliNumber(unreconciledConflicts.length)}টি বিষয়) — চূড়ান্ত অনুমোদনের আগে একাডেমিক কারিকুলাম থেকে পূর্বের নম্বর সমন্বয় করুন।`
+                  : `Unreconciled assessment data (${unreconciledConflicts.length} subject(s)) — reconcile legacy marks before finalizing results.`
+                : isBn
                 ? 'খসড়া ট্যাবুলেশন শীট — পরীক্ষা নীতিমালা এখনো চূড়ান্ত অনুমোদিত হয়নি।'
                 : 'Draft Tabulation Sheet — Examination policy is not finalized yet.'}
             </span>
           </div>
           <button
             type="button"
+            disabled={hasUnreconciledConflicts}
             onClick={handleApproveExamPolicy}
-            className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md text-[11px] font-bold transition-colors cursor-pointer shrink-0"
+            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-[11px] font-bold transition-colors shrink-0 ${
+              hasUnreconciledConflicts
+                ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+            }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>{isBn ? 'নীতিমালা চূড়ান্ত অনুমোদন করুন' : 'Approve Exam Policy'}</span>
@@ -1115,51 +1168,52 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                           className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15 whitespace-nowrap"
                                           style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                         >
-                                          {ca.hasMarks && ca.mcq !== null ? ca.mcq : '—'}
+                                          {rep?.isAbsent ? 'A' : ca.hasMarks && ca.mcq !== null ? ca.mcq : ''}
                                         </td>
                                       )}
                                       <td
                                         className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
-                                        {ca.hasMarks && ca.cw !== null ? ca.cw : '—'}
+                                        {rep?.isAbsent ? 'A' : ca.hasMarks && ca.cw !== null ? ca.cw : ''}
                                       </td>
                                       <td
                                         className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
-                                        {ca.hasMarks && ca.prac !== null ? ca.prac : '—'}
+                                        {rep?.isAbsent ? 'A' : ca.hasMarks && ca.prac !== null ? ca.prac : ''}
                                       </td>
                                       <td
                                         className="border border-slate-800 font-mono text-slate-700 bg-amber-50/15 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
-                                        {ca.hasMarks && ca.ct !== null ? ca.ct : '—'}
+                                        {rep?.isAbsent ? 'A' : ca.hasMarks && ca.ct !== null ? ca.ct : ''}
                                       </td>
                                       <td
                                         className="border border-slate-800 font-mono font-bold text-slate-900 bg-amber-50/35 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
-                                        {ca.hasMarks ? ca.total : '—'}
+                                        {rep?.isAbsent ? 'A' : ca.hasMarks ? ca.total : ''}
                                       </td>
                                       <td
                                         className="border border-slate-800 font-mono font-bold text-slate-900 bg-amber-50/15 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
-                                        {ca.hasMarks ? ca.gp : '—'}
+                                        {ca.hasMarks ? ca.gp : ''}
                                       </td>
                                     </React.Fragment>
                                   );
                                 }
 
                                 const scores = rep?.scores || {
-                                  cq: 0,
-                                  mcq: 0,
-                                  practical: 0,
-                                  continuous: 0
+                                  cq: null,
+                                  mcq: null,
+                                  practical: null,
+                                  continuous: null
                                 };
                                 const evalRes = rep?.evaluation;
                                 const hasMarks = rep?.hasMarks;
+                                const isAbsentCell = Boolean(rep?.isAbsent);
 
                                 return (
                                   <React.Fragment key={col.id}>
@@ -1168,7 +1222,11 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                         className="border border-slate-800 font-mono text-slate-700 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
-                                        {hasMarks ? scores.cq : '—'}
+                                        {isAbsentCell
+                                          ? 'A'
+                                          : hasMarks && scores.cq !== null && scores.cq !== undefined
+                                          ? scores.cq
+                                          : ''}
                                       </td>
                                     ) : null}
                                     {sub.mcqMarks ? (
@@ -1176,7 +1234,11 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                         className="border border-slate-800 font-mono text-slate-700 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
-                                        {hasMarks ? scores.mcq : '—'}
+                                        {isAbsentCell
+                                          ? 'A'
+                                          : hasMarks && scores.mcq !== null && scores.mcq !== undefined
+                                          ? scores.mcq
+                                          : ''}
                                       </td>
                                     ) : null}
                                     {sub.practicalMarks ? (
@@ -1184,14 +1246,18 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                         className="border border-slate-800 font-mono text-slate-700 whitespace-nowrap"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                       >
-                                        {hasMarks ? scores.practical || '—' : '—'}
+                                        {isAbsentCell
+                                          ? 'A'
+                                          : hasMarks && scores.practical !== null && scores.practical !== undefined
+                                          ? scores.practical
+                                          : ''}
                                       </td>
                                     ) : null}
                                     <td
                                       className="border border-slate-800 font-mono font-bold text-slate-900 bg-slate-50/50 whitespace-nowrap"
                                       style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                     >
-                                      {hasMarks ? evalRes?.total : '—'}
+                                      {isAbsentCell ? 'A' : hasMarks ? evalRes?.total : ''}
                                     </td>
                                     <td
                                       className={`border border-slate-800 font-mono font-bold whitespace-nowrap ${
@@ -1203,7 +1269,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                       }`}
                                       style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
                                     >
-                                      {hasMarks ? evalRes?.gpa.toFixed(1) ?? '0.0' : '—'}
+                                      {hasMarks ? evalRes?.gpa.toFixed(1) ?? '0.0' : ''}
                                     </td>
                                   </React.Fragment>
                                 );

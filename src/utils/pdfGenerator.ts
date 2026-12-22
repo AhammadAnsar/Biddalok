@@ -1,5 +1,6 @@
 import jsPDF from 'jspdf';
 import { toJpeg } from 'html-to-image';
+import { buildEmbeddedFontCssForPdf, getActiveSystemFontFamilies } from './fontLoader';
 
 /**
  * Triggers safe browser download of a generated jsPDF object
@@ -572,6 +573,9 @@ export async function downloadExamReportPDF(
     }
   }
 
+  const embeddedFontCss = await buildEmbeddedFontCssForPdf();
+  const activeFontStack = getActiveSystemFontFamilies().cssFontStack;
+
   // Check if the element contains explicit pre-paginated sheet nodes (.pdf-page-sheet)
   const explicitSheets = Array.from(element.querySelectorAll('.pdf-page-sheet')) as HTMLElement[];
   if (explicitSheets.length > 0) {
@@ -587,6 +591,7 @@ export async function downloadExamReportPDF(
     staging.style.pointerEvents = 'none';
     staging.style.overflow = 'visible';
     staging.style.background = '#ffffff';
+    staging.style.fontFamily = activeFontStack;
     document.body.appendChild(staging);
 
     try {
@@ -612,6 +617,7 @@ export async function downloadExamReportPDF(
         const isExactSheet = sourceSheet.dataset.exactSheet === 'true';
         const clone = sourceSheet.cloneNode(true) as HTMLElement;
         prepareCloneForPdfCapture(clone, targetW, isExactSheet);
+        clone.style.fontFamily = activeFontStack;
         if (isExactSheet) {
           clone.style.display = 'flex';
           clone.style.flexDirection = 'column';
@@ -631,8 +637,8 @@ export async function downloadExamReportPDF(
           pixelRatio,
           backgroundColor: '#ffffff',
           cacheBust: true,
-          skipFonts: true,
-          fontEmbedCSS: '',
+          skipFonts: !embeddedFontCss,
+          fontEmbedCSS: embeddedFontCss,
           width: targetW,
           height: capturedHeight,
         });
@@ -667,12 +673,14 @@ export async function downloadExamReportPDF(
   staging.style.pointerEvents = 'none';
   staging.style.overflow = 'visible';
   staging.style.background = '#ffffff';
+  staging.style.fontFamily = activeFontStack;
   document.body.appendChild(staging);
 
   try {
     const isExactSheet = element.dataset.exactSheet === 'true';
     const clone = element.cloneNode(true) as HTMLElement;
     prepareCloneForPdfCapture(clone, targetW, isExactSheet);
+    clone.style.fontFamily = activeFontStack;
     staging.appendChild(clone);
 
     await new Promise((r) => setTimeout(r, 60));
@@ -685,8 +693,8 @@ export async function downloadExamReportPDF(
       pixelRatio,
       backgroundColor: '#ffffff',
       cacheBust: true,
-      skipFonts: true,
-      fontEmbedCSS: '',
+      skipFonts: !embeddedFontCss,
+      fontEmbedCSS: embeddedFontCss,
       width: targetW,
       height: contentHeight,
     });

@@ -14,6 +14,8 @@ import {
   paginateRows
 } from '../../../utils/examReportUtils';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
+import { resolveLocalizedSubjectName } from '../../../utils/localizationResolver';
+import { useAppStore } from '../../../store/useAppStore';
 import { downloadExamReportPDF } from '../../../utils/pdfGenerator';
 import { ExamLetterhead } from './ExamLetterhead';
 import { ReportLanguageToggle, useReportLanguage } from './ReportLanguageToggle';
@@ -52,6 +54,7 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
   students,
   isBn
 }) => {
+  const { masterSubjects } = useAppStore();
   const [reportLang, setReportLang, rptIsBn] = useReportLanguage(isBn);
   const [scope, setScope] = useState<'single' | 'all'>('single');
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
@@ -267,7 +270,7 @@ export const BlankMarksEntrySheet: React.FC<BlankMarksEntrySheetProps> = ({
         {pages.map((page) => {
           const sub = page.subject;
           const subCode = getSubjectCode(sub);
-          const subTitle = rptIsBn ? sub.nameBn || sub.name : sub.name;
+          const subTitle = resolveLocalizedSubjectName(sub, masterSubjects || [], rptIsBn);
           const cols = getColumnsForSubject(sub);
 
           return (

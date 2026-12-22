@@ -167,18 +167,19 @@ describe('Exam Calculation, Curriculum Isolation, YYCCRRR ID & Backup Crypto Sui
     );
     const rolls = { st1: 1, st2: 2, st3: 3, st4: 4 };
 
-    // Default rankingBasis: 'total_marks'
+    // Default rankingBasis: 'total_marks' with mandatory Pass-First hierarchy:
+    // Passed student st1 (180) ALWAYS ranks ahead of failed st3 (205) and st2
     const byMarks = calculateClassMeritList(sums, rolls, 'total_marks');
-    expect(byMarks[0].studentId).toBe('st3');
+    expect(byMarks[0].studentId).toBe('st1');
     expect(byMarks[0].rank).toBe(1);
-    expect(byMarks[1].studentId).toBe('st1');
+    expect(byMarks[1].studentId).toBe('st3');
     expect(byMarks[1].rank).toBe(2);
     expect(byMarks[2].studentId).toBe('st2');
     expect(byMarks[2].rank).toBe(3);
     expect(byMarks[3].studentId).toBe('st4');
     expect(byMarks[3].rank).toBe(0); // Completely absent excluded from merit rank
 
-    // GPA rankingBasis: 'gpa' -> Passed student st1 ranks 1st
+    // GPA rankingBasis: 'gpa' -> Passed student st1 also ranks 1st
     const byGpa = calculateClassMeritList(sums, rolls, 'gpa');
     expect(byGpa[0].studentId).toBe('st1');
     expect(byGpa[0].rank).toBe(1);
