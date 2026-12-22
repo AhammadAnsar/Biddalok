@@ -455,6 +455,20 @@ export interface Student {
  documentRegistrationCard?: string;
  documentTc?: string;
  optionalSubjectId?: string;
+ subjectSelection?: StudentSubjectSelection;
+}
+
+export interface StudentSubjectSelection {
+ curriculumId?: string;
+ /** Selected alternative compulsory or group elective subject codes (e.g. '138' vs '126', '141' vs '140', HSC Humanities electives) */
+ electiveSubjectCodes?: string[];
+ /** Selected Class 6-8 continuous-assessment subject code (select 1) */
+ continuousAssessmentCode?: string;
+ /** Selected 4th / optional subject code (kept synchronized with legacy optionalSubjectId) */
+ fourthSubjectCode?: string;
+ /** Optional explicit religion subject code override (otherwise derived from student.religion) */
+ religionSubjectCode?: string;
+ updatedAt?: string;
 }
 
 export interface AcademicSession {

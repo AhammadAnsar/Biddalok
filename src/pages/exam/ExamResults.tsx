@@ -26,7 +26,8 @@ import {
   isSessionMatch,
   findClass,
   isReligionSubject,
-  doesStudentMatchReligionSubject
+  doesStudentMatchReligionSubject,
+  filterSubjectsForStudent
 } from '../../utils/academicRelations';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
 
@@ -237,14 +238,25 @@ export const ExamResults: React.FC<ExamResultsProps> = ({
       });
   }, [students, selectedClass, selectedSection, selectedGroup, selectedSession, academicClasses, academicSections, academicGroups, academicSessions]);
 
-  // Students filtered specifically for Mark Entry of the active subject (Religion & Group mapping)
+  // Students filtered specifically for Mark Entry of the active subject (Religion, Group, and Student Subject Selection)
   const markEntryStudents = useMemo<Student[]>(() => {
     if (!activeSubject) return cohortStudents;
+    const activeCode = String((activeSubject as any).subjectCode || (activeSubject as any).code || '').trim();
+    const isSelectiveOrOptional =
+      Boolean(activeSubject.isOptional) ||
+      (activeSubject as any).subjectType === 'optional_4th' ||
+      (activeSubject as any).subjectType === 'elective_group' ||
+      (activeSubject as any).electiveGroupId === 'continuous_elective_6_8' ||
+      ['138', '126', '141', '140'].includes(activeCode);
+
     return cohortStudents.filter(st => {
       // 1. If a Religion subject is selected (111 Islam, 112 Hindu, 113 Buddhist, 114 Christian),
-      // only show students whose religion in the student database matches that religion subject!
+      // only show students whose religion/explicit selection matches that religion subject!
       if (isReligionSubject(activeSubject)) {
-        if (!doesStudentMatchReligionSubject(st, activeSubject, masterReligions)) {
+        const explicitRel = st.subjectSelection?.religionSubjectCode;
+        if (explicitRel) {
+          if (explicitRel !== activeCode && explicitRel !== activeSubject.id) return false;
+        } else if (!doesStudentMatchReligionSubject(st, activeSubject, masterReligions)) {
           return false;
         }
       }
@@ -254,6 +266,7 @@ export const ExamResults: React.FC<ExamResultsProps> = ({
         selectedGroup === 'all' &&
         activeSubject.groupName &&
         activeSubject.groupName !== 'General' &&
+        activeSubject.groupName !== 'Common' &&
         activeSubject.groupName !== 'সাধারণ'
       ) {
         const stuGrp = st.group || st.groupId;
@@ -263,9 +276,30 @@ export const ExamResults: React.FC<ExamResultsProps> = ({
           }
         }
       }
+      // 3. Respect explicit student-wise subject selection (4th subject, Class 6-8 CA elective, alternative compulsory)
+      //    while never hiding students who already have entered marks for this subject in this exam
+      if (isSelectiveOrOptional && (st.subjectSelection || st.optionalSubjectId)) {
+        const studentRes = (examResults || []).filter(r => r.studentId === st.id && r.examId === selectedExamId);
+        const alreadyHasMark = studentRes.some(
+          r => r.subjectId === activeSubject.id || (activeCode && (r.subjectCode === activeCode || r.subjectId === activeCode || String(r.subjectId || '').endsWith(`_${activeCode}`)))
+        );
+        if (!alreadyHasMark) {
+          const assigned = filterSubjectsForStudent(
+            availableSubjects,
+            st,
+            studentRes,
+            masterReligions,
+            academicGroups
+          );
+          const isAssigned = assigned.some(
+            s => s.id === activeSubject.id || (activeCode && String((s as any).subjectCode || (s as any).code || '').trim() === activeCode)
+          );
+          if (!isAssigned) return false;
+        }
+      }
       return true;
     });
-  }, [cohortStudents, activeSubject, masterReligions, selectedGroup, academicGroups]);
+  }, [cohortStudents, activeSubject, availableSubjects, examResults, selectedExamId, masterReligions, selectedGroup, academicGroups]);
 
   // Auto-Save Handler
   const handleAutoSave = (entries: ExamResultEntry[]) => {

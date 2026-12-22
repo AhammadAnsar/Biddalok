@@ -83,6 +83,8 @@ interface TabulationColumn {
   isContinuousAssessment: boolean;
   showCaMcq: boolean;
   subColsCount: number;
+  slotKind?: 'regular' | 'religion' | 'alternative_compulsory' | 'fourth_subject' | 'ca_elective';
+  slotSubjectCodes?: string[];
 }
 
 export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
@@ -262,13 +264,64 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
   }, [students.length, rankedSummaries]);
 
   // Build Tabulation Columns:
-  // 1. All regular & optional subjects first (consolidating religion subjects into 1 column)
-  // 2. All Continuous Assessment subjects strictly AFTER regular subjects
+  // 1. All regular & optional subjects first (consolidating religion, multi-choice alternative compulsory, and multi-choice 4th subjects into shared logical slots)
+  // 2. All Continuous Assessment subjects strictly AFTER regular subjects (consolidating multi-choice Class 6-8 CA electives into 1 logical slot)
   const tabulationColumns = useMemo<TabulationColumn[]>(() => {
     const regularCols: TabulationColumn[] = [];
     const caCols: TabulationColumn[] = [];
     let religionAdded = false;
+    let fourthSlotAdded = false;
+    let caElectiveSlotAdded = false;
+    const altSlotAdded = new Set<string>();
+
     const religionSubs = orderedSubjects.filter((s) => isReligionSubject(s));
+
+    const isAssignedToAnyStudent = (sub: SubjectItem | CurriculumSubjectMapping, requireOptional?: boolean) => {
+      const code = getSubjectCode(sub);
+      return summaries.some((sum) =>
+        sum.subjectReports.some((r) => {
+          const matches = r.subject.id === sub.id || (code && getSubjectCode(r.subject) === code);
+          if (!matches) return false;
+          if (requireOptional === true) return isOptionalFourthSubject(r.subject);
+          if (requireOptional === false) return !isOptionalFourthSubject(r.subject);
+          return true;
+        })
+      );
+    };
+
+    const activeFourthSubs = orderedSubjects.filter(
+      (s) => !isContinuousAssessmentSubject(s) && isOptionalFourthSubject(s) && isAssignedToAnyStudent(s, true)
+    );
+    const activeCaElectiveSubs = orderedSubjects.filter(
+      (s) =>
+        isContinuousAssessmentSubject(s) &&
+        (s as CurriculumSubjectMapping).electiveGroupId === 'continuous_elective_6_8' &&
+        isAssignedToAnyStudent(s)
+    );
+    const ALT_PAIRS: { key: string; codes: [string, string] }[] = [
+      { key: 'alt_sci_138_126', codes: ['138', '126'] },
+      { key: 'alt_hum_141_140', codes: ['141', '140'] },
+    ];
+    const activeAltPairByCode = new Map<string, { key: string; subs: (SubjectItem | CurriculumSubjectMapping)[] }>();
+    for (const pair of ALT_PAIRS) {
+      const present = orderedSubjects.filter(
+        (s) =>
+          !isOptionalFourthSubject(s) &&
+          !isContinuousAssessmentSubject(s) &&
+          pair.codes.includes(getSubjectCode(s)) &&
+          isAssignedToAnyStudent(s, false)
+      );
+      if (present.length > 1) {
+        present.forEach((s) => activeAltPairByCode.set(getSubjectCode(s), { key: pair.key, subs: present }));
+      }
+    }
+
+    const mergeSlotSubjectTemplate = (subs: (SubjectItem | CurriculumSubjectMapping)[]) => ({
+      ...subs[0],
+      cqMarks: Math.max(...subs.map((s) => Number(s.cqMarks || 0))),
+      mcqMarks: Math.max(...subs.map((s) => Number(s.mcqMarks || 0))),
+      practicalMarks: Math.max(...subs.map((s) => Number(s.practicalMarks || 0))),
+    });
 
     orderedSubjects.forEach((sub) => {
       const subCode = getSubjectCode(sub);
@@ -294,7 +347,94 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
             isConsolidatedReligion: true,
             isContinuousAssessment: false,
             showCaMcq: false,
-            subColsCount
+            subColsCount,
+            slotKind: 'religion',
+            slotSubjectCodes: codes
+          });
+        }
+        return;
+      }
+
+      // Shared logical slot for mutually exclusive alternative compulsory subjects (e.g. Biology 138 / Higher Math 126)
+      if (!isCA && !isOptionalFourthSubject(sub) && activeAltPairByCode.has(subCode)) {
+        const pairInfo = activeAltPairByCode.get(subCode)!;
+        if (!altSlotAdded.has(pairInfo.key)) {
+          altSlotAdded.add(pairInfo.key);
+          const tpl = mergeSlotSubjectTemplate(pairInfo.subs);
+          const codes = pairInfo.subs.map((s) => getSubjectCode(s)).filter(Boolean);
+          const subColsCount =
+            2 + (tpl.cqMarks ? 1 : 0) + (tpl.mcqMarks ? 1 : 0) + (tpl.practicalMarks ? 1 : 0);
+          regularCols.push({
+            id: `col_${pairInfo.key}`,
+            subject: tpl,
+            displayNameBn: 'বিভাগীয় ঐচ্ছিক',
+            displayNameEn: 'Choice Sub',
+            fullNameBn: 'বিভাগীয় বিকল্প আবশ্যিক বিষয়',
+            fullNameEn: 'Alternative Compulsory Subject',
+            codeLabel: codes.join('/'),
+            isConsolidatedReligion: false,
+            isContinuousAssessment: false,
+            showCaMcq: false,
+            subColsCount,
+            slotKind: 'alternative_compulsory',
+            slotSubjectCodes: codes
+          });
+        }
+        return;
+      }
+
+      // Shared logical slot for 4th / Optional subjects when students in the same cohort take different 4th subjects
+      if (!isCA && isOptionalFourthSubject(sub) && activeFourthSubs.length > 1) {
+        if (!fourthSlotAdded) {
+          fourthSlotAdded = true;
+          const tpl = mergeSlotSubjectTemplate(activeFourthSubs);
+          const codes = activeFourthSubs.map((s) => getSubjectCode(s)).filter(Boolean);
+          const subColsCount =
+            2 + (tpl.cqMarks ? 1 : 0) + (tpl.mcqMarks ? 1 : 0) + (tpl.practicalMarks ? 1 : 0);
+          regularCols.push({
+            id: 'col_fourth_subject_slot',
+            subject: tpl,
+            displayNameBn: '৪র্থ বিষয়',
+            displayNameEn: '4th Sub',
+            fullNameBn: 'চতুর্থ (ঐচ্ছিক) বিষয়',
+            fullNameEn: 'Fourth (Optional) Subject',
+            codeLabel: codes.join('/'),
+            isConsolidatedReligion: false,
+            isContinuousAssessment: false,
+            showCaMcq: false,
+            subColsCount,
+            slotKind: 'fourth_subject',
+            slotSubjectCodes: codes
+          });
+        }
+        return;
+      }
+
+      // Shared logical slot for Class 6-8 selective CA subjects when students take different CA electives
+      if (
+        isCA &&
+        (sub as CurriculumSubjectMapping).electiveGroupId === 'continuous_elective_6_8' &&
+        activeCaElectiveSubs.length > 1
+      ) {
+        if (!caElectiveSlotAdded) {
+          caElectiveSlotAdded = true;
+          const tpl = mergeSlotSubjectTemplate(activeCaElectiveSubs);
+          const codes = activeCaElectiveSubs.map((s) => getSubjectCode(s)).filter(Boolean);
+          const showCaMcq = Boolean(tpl.mcqMarks && tpl.mcqMarks > 0);
+          caCols.push({
+            id: 'col_ca_elective_slot',
+            subject: tpl,
+            displayNameBn: 'ঐচ্ছিক ধারাবাহিক',
+            displayNameEn: 'Selective CA',
+            fullNameBn: 'ঐচ্ছিক ধারাবাহিক মূল্যায়ন বিষয়',
+            fullNameEn: 'Selective Continuous Assessment',
+            codeLabel: codes.join('/'),
+            isConsolidatedReligion: false,
+            isContinuousAssessment: true,
+            showCaMcq,
+            subColsCount: showCaMcq ? 6 : 5,
+            slotKind: 'ca_elective',
+            slotSubjectCodes: codes
           });
         }
         return;
@@ -305,12 +445,7 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
         sub.isOptional ||
         (sub as CurriculumSubjectMapping).subjectType === 'optional_4th'
       ) {
-        const anyStudentHasIt = summaries.some((sum) =>
-          sum.subjectReports.some(
-            (r) => r.subject.id === sub.id || (subCode && getSubjectCode(r.subject) === subCode)
-          )
-        );
-        if (!anyStudentHasIt) return;
+        if (!isAssignedToAnyStudent(sub)) return;
       }
 
       const masterSub = (masterSubjects || []).find(
@@ -345,7 +480,8 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
         isConsolidatedReligion: false,
         isContinuousAssessment: isCA,
         showCaMcq: Boolean(anyStudentHasCaMcq),
-        subColsCount
+        subColsCount,
+        slotKind: 'regular'
       };
 
       if (isCA) caCols.push(colObj);
@@ -353,7 +489,47 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
     });
 
     return [...regularCols, ...caCols];
-  }, [orderedSubjects, summaries, masterSubjects, students, rawResultMap]);
+  }, [orderedSubjects, summaries, masterSubjects]);
+
+  // Shared resolver for both Excel export and HTML/PDF tabulation rows
+  const resolveColumnReport = (
+    col: TabulationColumn,
+    sum: (typeof rankedSummaries)[0] | undefined
+  ) => {
+    if (!sum) return undefined;
+    if (col.isConsolidatedReligion || col.slotKind === 'religion') {
+      return sum.subjectReports.find((r) => isReligionSubject(r.subject));
+    }
+    if (col.slotSubjectCodes && col.slotSubjectCodes.length > 1) {
+      return sum.subjectReports.find((r) => {
+        const code = getSubjectCode(r.subject);
+        if (!col.slotSubjectCodes!.includes(code)) return false;
+        if (col.slotKind === 'fourth_subject') return isOptionalFourthSubject(r.subject);
+        if (col.slotKind === 'alternative_compulsory') return !isOptionalFourthSubject(r.subject);
+        if (col.slotKind === 'ca_elective') return isContinuousAssessmentSubject(r.subject);
+        return true;
+      });
+    }
+    const subCode = getSubjectCode(col.subject);
+    return sum.subjectReports.find(
+      (r) => r.subject.id === col.subject.id || (subCode && getSubjectCode(r.subject) === subCode)
+    );
+  };
+
+  const getShortCodeBadge = (
+    col: TabulationColumn,
+    rep: ReturnType<typeof resolveColumnReport>
+  ): string => {
+    if (!rep || !col.slotSubjectCodes || col.slotSubjectCodes.length <= 1 || col.isConsolidatedReligion) {
+      return '';
+    }
+    const code = getSubjectCode(rep.subject);
+    const ms = (masterSubjects || []).find((m) => m.code === code || m.id === code);
+    const shortLabel = rptIsBn
+      ? rep.subject.shortNameBn || ms?.shortNameBn || code
+      : rep.subject.shortName || ms?.shortName || code;
+    return shortLabel || code || '';
+  };
 
   // Dynamic Policy Note for Center Header (derived strictly from actual CA & 4th subjects)
   const tabulationPolicyNote = useMemo(() => {
@@ -520,18 +696,19 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
 
       tabulationColumns.forEach((col) => {
         const sub = col.subject;
-        const subCode = getSubjectCode(sub);
-        const rep = col.isConsolidatedReligion
-          ? sum?.subjectReports.find((r) => isReligionSubject(r.subject))
-          : sum?.subjectReports.find(
-              (r) => r.subject.id === sub.id || (subCode && getSubjectCode(r.subject) === subCode)
-            );
+        const rep = resolveColumnReport(col, sum);
+        const actualSub = rep?.subject || col.subject;
+        const actualSubCode = getSubjectCode(actualSub);
         const subLabel = rptIsBn ? col.displayNameBn : col.displayNameEn;
+        const slotBadge = getShortCodeBadge(col, rep);
+        if (slotBadge) {
+          row[`${subLabel}_Sub`] = slotBadge;
+        }
 
         if (col.isContinuousAssessment) {
           const raw =
-            rawResultMap.get(`${st.id}::${sub.id}`) ||
-            (subCode ? rawResultMap.get(`${st.id}::${subCode}`) : undefined);
+            rawResultMap.get(`${st.id}::${actualSub.id}`) ||
+            (actualSubCode ? rawResultMap.get(`${st.id}::${actualSubCode}`) : undefined);
           const ca = extractContinuousAssessmentBreakdown(rep, raw);
           if (col.showCaMcq) row[`${subLabel}_MCQ`] = ca.hasMarks && ca.mcq !== null ? ca.mcq : '';
           row[`${subLabel}_CW`] = ca.hasMarks && ca.cw !== null ? ca.cw : '';
@@ -1196,20 +1373,16 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
 
                               {tabulationColumns.map((col) => {
                                 const sub = col.subject;
-                                const subCode = getSubjectCode(sub);
-                                const rep = col.isConsolidatedReligion
-                                  ? sum?.subjectReports.find((r) => isReligionSubject(r.subject))
-                                  : sum?.subjectReports.find(
-                                      (r) =>
-                                        r.subject.id === sub.id ||
-                                        (subCode && getSubjectCode(r.subject) === subCode)
-                                    );
+                                const rep = resolveColumnReport(col, sum);
+                                const actualSub = rep?.subject || sub;
+                                const actualSubCode = getSubjectCode(actualSub);
+                                const slotBadge = getShortCodeBadge(col, rep);
 
                                 if (col.isContinuousAssessment) {
                                   const raw =
-                                    rawResultMap.get(`${st.id}::${sub.id}`) ||
-                                    (subCode
-                                      ? rawResultMap.get(`${st.id}::${subCode}`)
+                                    rawResultMap.get(`${st.id}::${actualSub.id}`) ||
+                                    (actualSubCode
+                                      ? rawResultMap.get(`${st.id}::${actualSubCode}`)
                                       : undefined);
                                   const ca = extractContinuousAssessmentBreakdown(rep, raw);
                                   return (
@@ -1243,8 +1416,12 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                       <td
                                         className="border border-slate-800 font-bold text-slate-900 bg-amber-50/35 whitespace-nowrap overflow-hidden"
                                         style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
+                                        title={slotBadge ? `${slotBadge} (${actualSubCode})` : undefined}
                                       >
                                         {rep?.isAbsent ? 'A' : ca.hasMarks ? ca.total : ''}
+                                        {slotBadge && (ca.hasMarks || rep?.isAbsent) ? (
+                                          <span className="ml-0.5 text-[7px] font-semibold text-teal-800">({slotBadge})</span>
+                                        ) : null}
                                       </td>
                                       <td
                                         className="border border-slate-800 font-bold text-slate-900 bg-amber-50/15 whitespace-nowrap overflow-hidden"
@@ -1307,8 +1484,12 @@ export const TabulationSheetView: React.FC<TabulationSheetViewProps> = ({
                                     <td
                                       className="border border-slate-800 font-bold text-slate-900 bg-slate-50/50 whitespace-nowrap overflow-hidden"
                                       style={{ padding: `${layoutMetrics.cellPadY}px ${layoutMetrics.cellPadX}px` }}
+                                      title={slotBadge ? `${slotBadge} (${actualSubCode})` : undefined}
                                     >
                                       {isAbsentCell ? 'A' : hasMarks ? evalRes?.total : ''}
+                                      {slotBadge && (hasMarks || isAbsentCell) ? (
+                                        <span className="ml-0.5 text-[7px] font-semibold text-teal-800">({slotBadge})</span>
+                                      ) : null}
                                     </td>
                                     <td
                                       className={`border border-slate-800 font-bold whitespace-nowrap overflow-hidden ${

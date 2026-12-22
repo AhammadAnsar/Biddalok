@@ -389,4 +389,111 @@ describe('Institution-specific Curriculum & Subject Management', () => {
       }
     }
   });
+
+  it('supports different student-wise subject selections in the same class/group with mutual exclusion and never counts unassigned subjects as failed/absent', async () => {
+    const { filterSubjectsForStudent } = await import('../utils/academicRelations');
+    const { calculateStudentExamSummary } = await import('../utils/examCalculations');
+    const { defaultGradingRules } = await import('../data/defaultExamData');
+
+    const profile = getInstitutionProfile('secondary', 'mpo');
+    const activated = buildAutomaticCurriculumActivation({
+      profile,
+      academicClasses: SAMPLE_CLASSES,
+      academicGroups: SAMPLE_GROUPS,
+      existingCurriculums: ALL_CURRICULUM_DEFINITIONS,
+      existingMasterSubjects: COMPLETE_MASTER_SUBJECT_DIRECTORY,
+      existingMappings: [],
+    });
+
+    const class9SciencePool = activated.curriculumMappings.filter(
+      (m) => m.curriculumId === 'curr_nctb_2012' && m.classId === 'cls_9'
+    );
+
+    const stuA: any = {
+      id: 'stu_sci_a',
+      studentId: 'S-101',
+      name: 'Student A',
+      class: 'Class 9',
+      classId: 'cls_9',
+      group: 'Science',
+      groupId: 'grp_sci',
+      religion: 'Islam',
+      optionalSubjectId: '126',
+      subjectSelection: {
+        electiveSubjectCodes: ['138'], // Biology compulsory
+        fourthSubjectCode: '126',      // Higher Math 4th
+      },
+    };
+
+    const stuB: any = {
+      id: 'stu_sci_b',
+      studentId: 'S-102',
+      name: 'Student B',
+      class: 'Class 9',
+      classId: 'cls_9',
+      group: 'Science',
+      groupId: 'grp_sci',
+      religion: 'Islam',
+      optionalSubjectId: '134',
+      subjectSelection: {
+        electiveSubjectCodes: ['126'], // Higher Math compulsory
+        fourthSubjectCode: '134',      // Agriculture 4th
+      },
+    };
+
+    const subsA = filterSubjectsForStudent(class9SciencePool, stuA, [], undefined, SAMPLE_GROUPS);
+    const subsB = filterSubjectsForStudent(class9SciencePool, stuB, [], undefined, SAMPLE_GROUPS);
+
+    // Student A: 138 compulsory, 126 4th, NO 134, NO duplicate codes
+    expect(subsA.some((s) => s.subjectCode === '138' && !s.isOptional)).toBe(true);
+    expect(subsA.some((s) => s.subjectCode === '126' && (s.isOptional || s.subjectType === 'optional_4th'))).toBe(true);
+    expect(subsA.some((s) => s.subjectCode === '134')).toBe(false);
+
+    // Student B: 126 compulsory (or non-duplicate), 134 4th, NO 138 compulsory
+    expect(subsB.some((s) => s.subjectCode === '134' && (s.isOptional || s.subjectType === 'optional_4th'))).toBe(true);
+    expect(subsB.some((s) => s.subjectCode === '138' && !s.isOptional)).toBe(false);
+
+    // Verify Result Engine uses Student A's exact assigned subjects and does NOT count unassigned 134 as absent/failed
+    const examResultsA = subsA.map((s) => ({
+      id: `res_${stuA.id}_${s.subjectCode}`,
+      examId: 'exam_test_1',
+      studentId: stuA.id,
+      subjectId: s.id,
+      subjectCode: s.subjectCode,
+      cqMarksObtained: s.cqMarks ? Math.min(s.cqMarks, 60) : 0,
+      mcqMarksObtained: s.mcqMarks ? Math.min(s.mcqMarks, 25) : 0,
+      practicalMarksObtained: s.practicalMarks ? Math.min(s.practicalMarks, 22) : 0,
+      cwMarksObtained: s.subjectType === 'continuous_assessment' ? 18 : 0,
+      ctMarksObtained: s.subjectType === 'continuous_assessment' ? 18 : 0,
+      isAbsent: false,
+    }));
+
+    const summaryA = calculateStudentExamSummary(
+      stuA.id,
+      class9SciencePool,
+      examResultsA as any,
+      'exam_test_1',
+      defaultGradingRules,
+      stuA,
+      undefined,
+      SAMPLE_GROUPS
+    );
+
+    expect(summaryA.isPassed).toBe(true);
+    expect(summaryA.failedSubjectCount).toBe(0);
+    expect(summaryA.subjectReports.some((r) => ((r.subject as any).subjectCode || (r.subject as any).code) === '134')).toBe(false);
+
+    // Class 7 CA select-1 isolation: Student C = Agriculture (134), Student D = Home Science (151)
+    const class7Pool = activated.curriculumMappings.filter(
+      (m) => m.curriculumId === 'curr_nctb_2012' && m.classId === 'cls_7'
+    );
+    const stuC: any = { id: 'stu_7c', class: 'Class 7', classId: 'cls_7', religion: 'Islam', subjectSelection: { continuousAssessmentCode: '134' } };
+    const stuD: any = { id: 'stu_7d', class: 'Class 7', classId: 'cls_7', religion: 'Islam', subjectSelection: { continuousAssessmentCode: '151' } };
+
+    const subsC = filterSubjectsForStudent(class7Pool, stuC, [], undefined, SAMPLE_GROUPS);
+    const subsD = filterSubjectsForStudent(class7Pool, stuD, [], undefined, SAMPLE_GROUPS);
+
+    expect(subsC.filter((s) => s.electiveGroupId === 'continuous_elective_6_8').map((s) => s.subjectCode)).toEqual(['134']);
+    expect(subsD.filter((s) => s.electiveGroupId === 'continuous_elective_6_8').map((s) => s.subjectCode)).toEqual(['151']);
+  });
 });
