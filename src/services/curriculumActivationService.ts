@@ -20,7 +20,7 @@ import {
   SPECIALIZED_HSC_GROUPS,
   SpecializedHscGroupId,
 } from '../data/curriculumCatalogMaster';
-import { defaultCurriculumMappings, deduplicateCurriculumMappings } from '../data/defaultCurriculumData';
+import { defaultCurriculumMappings, deduplicateCurriculumMappings, computeCanonicalCurriculumMappingKey } from '../data/defaultCurriculumData';
 import { findClass, linkSubjectIds } from '../utils/academicRelations';
 import { resolveEffectiveLevels } from './masterActivationService';
 
@@ -399,6 +399,7 @@ export function buildAutomaticCurriculumActivation(params: {
   existingCurriculums: CurriculumDefinition[];
   existingMasterSubjects: MasterSubject[];
   existingMappings: CurriculumSubjectMapping[];
+  deletedTombstones?: Set<string>;
 }): {
   activeCurriculumIds: string[];
   curriculums: CurriculumDefinition[];
@@ -507,7 +508,16 @@ export function buildAutomaticCurriculumActivation(params: {
 
   const existingKeys = new Set<string>();
   const mergedMappings: CurriculumSubjectMapping[] = [];
+  const tombstones = params.deletedTombstones || new Set<string>();
+  const isTombstoned = (m: CurriculumSubjectMapping): boolean => {
+    if (tombstones.size === 0) return false;
+    if (m.id && tombstones.has(m.id)) return true;
+    const canon = computeCanonicalCurriculumMappingKey(m);
+    return Boolean(canon && tombstones.has(canon));
+  };
+
   for (const raw of existingMappings || []) {
+    if (isTombstoned(raw)) continue;
     const bound = bindCanonicalClass(raw);
     const k = keyOf(bound);
     if (!existingKeys.has(k)) {
@@ -517,6 +527,7 @@ export function buildAutomaticCurriculumActivation(params: {
   }
   for (const rawGen of generated) {
     const bound = bindCanonicalClass(rawGen);
+    if (isTombstoned(bound) || isTombstoned(rawGen)) continue;
     const k = keyOf(bound);
     if (!existingKeys.has(k)) {
       existingKeys.add(k);
@@ -526,8 +537,10 @@ export function buildAutomaticCurriculumActivation(params: {
 
   const { deduplicated } = deduplicateCurriculumMappings(mergedMappings);
 
-  // 5. Sync active curriculum mappings to relational `subjects[]` (Single Source of Truth for Exams/Results/Reports)
-  const activeMappings = deduplicated.filter((m) => activeCurriculumIds.includes(m.curriculumId));
+  // 5. Sync active curriculum mappings (isActive !== false) to relational `subjects[]` (Single Source of Truth for Exams/Results/Reports)
+  const activeMappings = deduplicated.filter(
+    (m) => activeCurriculumIds.includes(m.curriculumId) && m.isActive !== false
+  );
   const subjects = projectMappingsToSubjects(activeMappings, academicClasses, academicGroups);
 
   return {

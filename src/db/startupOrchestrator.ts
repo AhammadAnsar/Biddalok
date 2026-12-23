@@ -24,6 +24,7 @@ import {
   syncAdmissionYearsToDexie,
   syncCurriculumsToDexie,
   syncCurriculumMappingsToDexie,
+  getCurriculumMappingTombstones,
   syncMasterSubjectsToDexie,
   migrateZustandToDexie 
 } from './database';
@@ -364,13 +365,14 @@ class Orchestrator {
         if (dexieData.issuedTestimonials && dexieData.issuedTestimonials.length > 0) patch.issuedTestimonials = dexieData.issuedTestimonials;
         if (dexieData.curriculums && dexieData.curriculums.length > 0) patch.curriculums = dexieData.curriculums;
         {
+          const curriculumTombstones = await getCurriculumMappingTombstones();
           const rawMappings = (dexieData.curriculumMappings && dexieData.curriculumMappings.length > 0)
             ? dexieData.curriculumMappings
             : currentStore.curriculumMappings;
           const rawMasterSubs = (dexieData.masterSubjects && dexieData.masterSubjects.length > 0)
             ? dexieData.masterSubjects
             : currentStore.masterSubjects;
-          const currCheck = ensureNctb2025CurriculumSeed(rawMappings, rawMasterSubs);
+          const currCheck = ensureNctb2025CurriculumSeed(rawMappings, rawMasterSubs, curriculumTombstones);
 
           const effectiveInst = patch.institution || currentStore.institution;
           if (effectiveInst?.institutionType && effectiveInst?.institutionSubtype) {
@@ -384,6 +386,7 @@ class Orchestrator {
               existingCurriculums: patch.curriculums || currentStore.curriculums || ALL_CURRICULUM_DEFINITIONS,
               existingMasterSubjects: currCheck.masterSubjects,
               existingMappings: currCheck.curriculumMappings,
+              deletedTombstones: curriculumTombstones,
             });
             patch.curriculums = repaired.curriculums;
             patch.masterSubjects = repaired.masterSubjects;

@@ -3477,13 +3477,21 @@ export const defaultCurriculumMappings: CurriculumSubjectMapping[] = [
  */
 export function ensureNctb2025CurriculumSeed(
   existingMappings: CurriculumSubjectMapping[] | undefined,
-  existingMasterSubjects: MasterSubject[] | undefined
+  existingMasterSubjects: MasterSubject[] | undefined,
+  deletedTombstones?: Set<string>
 ): {
   curriculumMappings: CurriculumSubjectMapping[];
   masterSubjects: MasterSubject[];
   didUpgrade: boolean;
 } {
   let didUpgrade = false;
+  const tombstones = deletedTombstones || new Set<string>();
+  const isTombstoned = (m: CurriculumSubjectMapping): boolean => {
+    if (tombstones.size === 0) return false;
+    if (m.id && tombstones.has(m.id)) return true;
+    const key = computeCanonicalCurriculumMappingKey(m);
+    return Boolean(key && tombstones.has(key));
+  };
 
   // 1. Upgrade Master Subjects
   const masterMap = new Map<string, MasterSubject>();
@@ -3516,19 +3524,21 @@ export function ensureNctb2025CurriculumSeed(
   });
   const masterSubjects = Array.from(masterMap.values());
 
-  // 2. Initialize when empty
+  // 2. Initialize when empty (respecting any deletion tombstones)
   if (!existingMappings || existingMappings.length === 0) {
-    const initialMappings = defaultCurriculumMappings.map(m => {
-      const ms = masterMap.get(m.subjectCode);
-      const shortInfo = ms?.shortName && ms?.shortNameBn
-        ? { shortName: ms.shortName, shortNameBn: ms.shortNameBn }
-        : getSubjectShortNames(m.subjectCode, m.name, m.nameBn);
-      return normalizeContinuousAssessmentMapping({
-        ...m,
-        shortName: m.shortName || shortInfo.shortName,
-        shortNameBn: m.shortNameBn || shortInfo.shortNameBn
+    const initialMappings = defaultCurriculumMappings
+      .filter(m => !isTombstoned(m))
+      .map(m => {
+        const ms = masterMap.get(m.subjectCode);
+        const shortInfo = ms?.shortName && ms?.shortNameBn
+          ? { shortName: ms.shortName, shortNameBn: ms.shortNameBn }
+          : getSubjectShortNames(m.subjectCode, m.name, m.nameBn);
+        return normalizeContinuousAssessmentMapping({
+          ...m,
+          shortName: m.shortName || shortInfo.shortName,
+          shortNameBn: m.shortNameBn || shortInfo.shortNameBn
+        });
       });
-    });
     return {
       curriculumMappings: initialMappings,
       masterSubjects,
@@ -3536,18 +3546,28 @@ export function ensureNctb2025CurriculumSeed(
     };
   }
 
-  const hasLegacyIds = existingMappings.some(m => m.id.startsWith('csm_nctb2012_class'));
-  const hasCareerEdu = existingMappings.some(m => m.curriculumId === defaultCurriculumId && m.subjectCode === '156');
-  const hasSciBgs = existingMappings.some(m => m.curriculumId === defaultCurriculumId && m.groupName === 'Science' && m.subjectCode === '150');
-  const hasMadrasahSeed = existingMappings.some(m => m.curriculumId === madrasahCurriculumId);
+  const aliveExisting = existingMappings.filter(m => !isTombstoned(m));
+  if (aliveExisting.length !== existingMappings.length) {
+    didUpgrade = true;
+  }
 
-  let rawMappings = (hasLegacyIds || !hasCareerEdu || !hasSciBgs)
-    ? [...defaultCurriculumMappings, ...existingMappings.filter(m => !m.id.startsWith('csm_nctb2012_class'))]
-    : [...existingMappings];
+  const hasLegacyIds = aliveExisting.some(m => m.id.startsWith('csm_nctb2012_class'));
+  const hasMadrasahSeed = aliveExisting.some(m => m.curriculumId === madrasahCurriculumId);
+
+  // Only upgrade legacy IDs — NEVER re-inject defaults just because the user intentionally deleted a subject!
+  let rawMappings = hasLegacyIds
+    ? [
+        ...defaultCurriculumMappings.filter(m => !isTombstoned(m)),
+        ...aliveExisting.filter(m => !m.id.startsWith('csm_nctb2012_class'))
+      ]
+    : [...aliveExisting];
 
   if (!hasMadrasahSeed) {
-    rawMappings = [...rawMappings, ...defaultMadrasahCurriculumMappings];
-    didUpgrade = true;
+    const allowedMadrasah = defaultMadrasahCurriculumMappings.filter(m => !isTombstoned(m));
+    if (allowedMadrasah.length > 0) {
+      rawMappings = [...rawMappings, ...allowedMadrasah];
+      didUpgrade = true;
+    }
   }
 
   const enriched = rawMappings.map(m => {

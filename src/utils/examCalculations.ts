@@ -150,7 +150,26 @@ export function isCombinedPaperSubjectConfig(subject: Partial<SubjectItem | Curr
   if (!subject) return false;
   const s = subject as any;
   if (s.paperPassType === 'separate') return false;
-  return s.paperPassType === 'combined' || s.passLogic === 'gross_combined';
+  if (s.paperPassType === 'combined') return true;
+  return s.passLogic === 'gross_combined';
+}
+
+/**
+ * Single Source of Truth for CQ/MCQ pass mode across Mark Entry, Tabulation Sheet,
+ * Marksheet, Progress Report, Merit List, and Combined-Paper Evaluation.
+ * Explicit `cqMcqPassType` ('combined' | 'separate') ALWAYS takes precedence over legacy `passLogic`.
+ */
+export function resolveCqMcqPassMode(
+  subject: Partial<SubjectItem | CurriculumSubjectMapping> | undefined
+): 'combined' | 'separate' {
+  if (!subject) return 'combined';
+  const s = subject as any;
+  if (s.cqMcqPassType === 'combined') return 'combined';
+  if (s.cqMcqPassType === 'separate') return 'separate';
+  if (s.passLogic === 'individual_separator' || s.passLogic === 'component_33') {
+    return 'separate';
+  }
+  return 'combined';
 }
 
 /**
@@ -230,10 +249,7 @@ export function evaluateSubjectMarks(
   let ctPassed = true;
   let isMissingRequired = false;
 
-  const isSeparatePass =
-    subject?.passLogic === 'individual_separator' ||
-    subject?.passLogic === 'component_33' ||
-    subject?.cqMcqPassType === 'separate';
+  const isSeparatePass = resolveCqMcqPassMode(subject) === 'separate';
 
   if (isContinuousType) {
     if (!hasDetailedCaEntered && isComponentMissing(scores.continuous)) {
@@ -519,15 +535,18 @@ export function calculateStudentExamSummary(
           ((sub.passMarks || 33) + (pairedReport.subject.passMarks || 33));
         const combinedCq = Number(rep.scores.cq || 0) + Number(pairedReport.scores.cq || 0);
         const combinedMcq = Number(rep.scores.mcq || 0) + Number(pairedReport.scores.mcq || 0);
-        const minCombinedCq = Number((sub as any).combinedCqPass || (pairedReport.subject as any).combinedCqPass || 0);
         const isSeparateComp =
-          (sub as any).cqMcqPassType === 'separate' || (sub as any).passLogic === 'individual_separator';
+          resolveCqMcqPassMode(sub) === 'separate' ||
+          resolveCqMcqPassMode(pairedReport.subject) === 'separate';
+        const minCombinedCq = isSeparateComp
+          ? Number((sub as any).combinedCqPass || (pairedReport.subject as any).combinedCqPass || 0)
+          : 0;
         const minCombinedMcq = isSeparateComp
           ? (((sub as any).mcqPassMarks || 0) + ((pairedReport.subject as any).mcqPassMarks || 0))
-          : Number((sub as any).combinedMcqPass || (pairedReport.subject as any).combinedMcqPass || 0);
+          : 0;
 
-        const cqOk = minCombinedCq > 0 ? Math.round(combinedCq) >= minCombinedCq : true;
-        const mcqOk = minCombinedMcq > 0 ? Math.round(combinedMcq) >= minCombinedMcq : true;
+        const cqOk = !isSeparateComp || minCombinedCq <= 0 || Math.round(combinedCq) >= minCombinedCq;
+        const mcqOk = !isSeparateComp || minCombinedMcq <= 0 || Math.round(combinedMcq) >= minCombinedMcq;
 
         if (Math.round(combinedTotal) >= combinedPass && cqOk && mcqOk) {
           if (!rep.evaluation.isPassed && rep.evaluation.grade !== 'Incomplete' && rep.evaluation.grade !== 'WH') {
@@ -636,18 +655,18 @@ export function calculateStudentExamSummary(
 
       const combinedCq = Number(rep.scores.cq || 0) + Number(partnerRep.scores.cq || 0);
       const combinedMcq = Number(rep.scores.mcq || 0) + Number(partnerRep.scores.mcq || 0);
-      const minCombinedCq = Number((sub as any).combinedCqPass || (partnerRep.subject as any).combinedCqPass || 0);
       const isSeparateComp =
-        (sub as any).cqMcqPassType === 'separate' ||
-        (partnerRep.subject as any).cqMcqPassType === 'separate' ||
-        (sub as any).passLogic === 'individual_separator' ||
-        (partnerRep.subject as any).passLogic === 'individual_separator';
+        resolveCqMcqPassMode(sub) === 'separate' ||
+        resolveCqMcqPassMode(partnerRep.subject) === 'separate';
+      const minCombinedCq = isSeparateComp
+        ? Number((sub as any).combinedCqPass || (partnerRep.subject as any).combinedCqPass || 0)
+        : 0;
       const minCombinedMcq = isSeparateComp
         ? (((sub as any).mcqPassMarks || 0) + ((partnerRep.subject as any).mcqPassMarks || 0))
-        : Number((sub as any).combinedMcqPass || (partnerRep.subject as any).combinedMcqPass || 0);
+        : 0;
 
-      const cqOk = minCombinedCq > 0 ? Math.round(combinedCq) >= minCombinedCq : true;
-      const mcqOk = minCombinedMcq > 0 ? Math.round(combinedMcq) >= minCombinedMcq : true;
+      const cqOk = !isSeparateComp || minCombinedCq <= 0 || Math.round(combinedCq) >= minCombinedCq;
+      const mcqOk = !isSeparateComp || minCombinedMcq <= 0 || Math.round(combinedMcq) >= minCombinedMcq;
       const unitPassed =
         !isWithheld &&
         !isAbsent &&

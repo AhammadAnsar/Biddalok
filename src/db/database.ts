@@ -1301,6 +1301,113 @@ export async function syncCurriculumsToDexie(curriculums: CurriculumDefinition[]
   }
 }
 
+const CURRICULUM_TOMBSTONE_KEY = 'curriculumMappingTombstones';
+const CURRICULUM_TOMBSTONE_LS_KEY = 'biddalok_curriculum_mapping_tombstones_v1';
+
+function readLocalCurriculumTombstones(): Record<string, string> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(CURRICULUM_TOMBSTONE_LS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalCurriculumTombstones(map: Record<string, string>): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(CURRICULUM_TOMBSTONE_LS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+/**
+ * Returns the set of tombstoned curriculum mapping IDs & canonical keys so startup seeding
+ * NEVER resurrects subjects explicitly deleted by the user.
+ */
+export async function getCurriculumMappingTombstones(): Promise<Set<string>> {
+  const combined: Record<string, string> = { ...readLocalCurriculumTombstones() };
+  try {
+    const { DatabaseProvider } = await import('./DatabaseProvider');
+    const persisted = await DatabaseProvider.getSettings(CURRICULUM_TOMBSTONE_KEY);
+    if (persisted && typeof persisted === 'object' && !Array.isArray(persisted)) {
+      Object.assign(combined, persisted);
+    }
+  } catch {
+    // fallback to localStorage tombstones
+  }
+  return new Set(Object.keys(combined));
+}
+
+export async function recordCurriculumMappingTombstones(keys: string[]): Promise<void> {
+  const cleanKeys = Array.from(new Set((keys || []).filter(Boolean)));
+  if (cleanKeys.length === 0) return;
+  const now = new Date().toISOString();
+  const map = readLocalCurriculumTombstones();
+  for (const key of cleanKeys) {
+    map[key] = now;
+  }
+  writeLocalCurriculumTombstones(map);
+  try {
+    const { DatabaseProvider } = await import('./DatabaseProvider');
+    const existing = await DatabaseProvider.getSettings(CURRICULUM_TOMBSTONE_KEY);
+    const merged: Record<string, string> = {
+      ...(existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {}),
+      ...map
+    };
+    await DatabaseProvider.saveSettings(CURRICULUM_TOMBSTONE_KEY, merged);
+  } catch {
+    // localStorage tombstone remains intact
+  }
+}
+
+export async function clearCurriculumMappingTombstones(keys: string[]): Promise<void> {
+  const cleanKeys = Array.from(new Set((keys || []).filter(Boolean)));
+  if (cleanKeys.length === 0) return;
+  const map = readLocalCurriculumTombstones();
+  let changed = false;
+  for (const key of cleanKeys) {
+    if (key in map) {
+      delete map[key];
+      changed = true;
+    }
+  }
+  if (changed) writeLocalCurriculumTombstones(map);
+  try {
+    const { DatabaseProvider } = await import('./DatabaseProvider');
+    const existing = await DatabaseProvider.getSettings(CURRICULUM_TOMBSTONE_KEY);
+    if (existing && typeof existing === 'object' && !Array.isArray(existing)) {
+      let dbChanged = false;
+      const next = { ...existing };
+      for (const key of cleanKeys) {
+        if (key in next) {
+          delete next[key];
+          dbChanged = true;
+        }
+      }
+      if (dbChanged) {
+        await DatabaseProvider.saveSettings(CURRICULUM_TOMBSTONE_KEY, next);
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+export async function deleteCurriculumMappingFromDexie(id: string, canonicalKey?: string): Promise<void> {
+  const tombKeys = [id, canonicalKey].filter(Boolean) as string[];
+  await recordCurriculumMappingTombstones(tombKeys).catch(() => {});
+  try {
+    await db.curriculumMappings.delete(id);
+  } catch (err) {
+    console.warn('[DexieSync] Failed to delete curriculum mapping:', err);
+  }
+}
+
 export async function syncCurriculumMappingsToDexie(mappings: CurriculumSubjectMapping[]): Promise<void> {
   if (!mappings || mappings.length === 0) return;
   try {

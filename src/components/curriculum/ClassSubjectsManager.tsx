@@ -31,6 +31,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  addCurriculumMapping, 
  updateCurriculumMapping, 
  deleteCurriculumMapping, 
+ setClassActiveContinuousSubjects,
  cloneCurriculumClassMappings,
  syncCurriculumToExamSubjects,
  setDefaultCurriculum,
@@ -706,6 +707,103 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  </div>
  </div>
 
+ {/* User-Controlled Class-wise Continuous Assessment (CA) Subject Selector */}
+ {(() => {
+   const caSubjectsInClass = allMappingsInSelectedClass.filter(
+     m => m.subjectType === 'continuous_assessment' || m.passLogic === 'continuous_non_gpa' || m.category === 'continuous_assessment'
+   );
+   if (caSubjectsInClass.length < 2) return null;
+   const activeCaIds = caSubjectsInClass.filter(m => m.isActive !== false).map(m => m.id);
+   const selectedClsObj = classList.find(c => c.id === selectedClass);
+   const targetClassName = selectedClsObj?.labelEn || selectedClass;
+
+   const toggleCaSubject = (id: string) => {
+     const nextActive = activeCaIds.includes(id)
+       ? activeCaIds.filter(x => x !== id)
+       : [...activeCaIds, id];
+     setClassActiveContinuousSubjects(effectiveCurriculumIdForClass, targetClassName, nextActive);
+     setSyncNotice(
+       isBanglaView
+         ? `ধারাবাহিক মূল্যায়ন সক্রিয় বিষয় আপডেট হয়েছে (${nextActive.length}টি সক্রিয়, ${caSubjectsInClass.length - nextActive.length}টি নিষ্ক্রিয়)।`
+         : `Active Continuous Assessment subjects updated (${nextActive.length} active, ${caSubjectsInClass.length - nextActive.length} inactive).`
+     );
+   };
+
+   const keepOnlyOneCa = (id: string) => {
+     setClassActiveContinuousSubjects(effectiveCurriculumIdForClass, targetClassName, [id]);
+     const kept = caSubjectsInClass.find(m => m.id === id);
+     setSyncNotice(
+       isBanglaView
+         ? `"${kept?.nameBn || kept?.name}" সক্রিয় রাখা হয়েছে এবং বাকি ${caSubjectsInClass.length - 1}টি ধারাবাহিক মূল্যায়ন বিষয় নিষ্ক্রিয় করা হয়েছে — ট্যাবুলেশন, মার্কশীট ও প্রগ্রেস রিপোর্টে শুধু সক্রিয় বিষয় প্রদর্শিত হবে।`
+         : `Kept "${kept?.name}" active and deactivated ${caSubjectsInClass.length - 1} other CA subject(s) — only active subjects will appear in Tabulation, Marksheet & Progress Report.`
+     );
+   };
+
+   return (
+     <div
+       data-testid="class-ca-selector-panel"
+       className="px-4 py-3 bg-amber-50/70 border-b border-amber-200/80 space-y-2"
+     >
+       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+         <div>
+           <p className="text-xs font-bold text-amber-950">
+             {isBanglaView
+               ? 'ধারাবাহিক মূল্যায়ন (CA) সক্রিয় বিষয় নির্বাচন করুন'
+               : 'Select Active Continuous Assessment (CA) Subject(s) for This Class'}
+           </p>
+           <p className="text-[11px] text-amber-900/80">
+             {isBanglaView
+               ? 'আপনার প্রতিষ্ঠানে এই শ্রেণিতে যে ধারাবাহিক মূল্যায়ন বিষয়টি পড়ানো হয় সেটি সক্রিয় রাখুন; বাকিগুলো নিষ্ক্রিয় হয়ে যাবে এবং ট্যাবুলেশন শীট, মার্কশীট ও প্রগ্রেস রিপোর্টে আর দেখাবে না।'
+               : 'Keep only the Continuous Assessment subject(s) taught in this class active; inactive subjects are cleanly excluded from Mark Entry, Tabulation Sheet, Marksheet & Progress Report.'}
+           </p>
+         </div>
+         <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 self-start sm:self-center shrink-0">
+           {isBanglaView
+             ? `সক্রিয়: ${activeCaIds.length}/${caSubjectsInClass.length}`
+             : `Active: ${activeCaIds.length}/${caSubjectsInClass.length}`}
+         </span>
+       </div>
+       <div className="flex flex-wrap gap-2">
+         {caSubjectsInClass.map(ca => {
+           const isOn = ca.isActive !== false;
+           return (
+             <div
+               key={ca.id}
+               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all ${
+                 isOn
+                   ? 'bg-white border-teal-500 text-teal-900 shadow-2xs'
+                   : 'bg-slate-100/80 border-slate-200 text-slate-500'
+               }`}
+             >
+               <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                 <input
+                   type="checkbox"
+                   checked={isOn}
+                   onChange={() => toggleCaSubject(ca.id)}
+                   className="rounded border-slate-300 text-teal-600 focus:ring-teal-500 cursor-pointer"
+                 />
+                 <span>
+                   [{ca.subjectCode}] {isBanglaView ? ca.nameBn : ca.name}
+                 </span>
+               </label>
+               {activeCaIds.length !== 1 || !isOn ? (
+                 <button
+                   type="button"
+                   onClick={() => keepOnlyOneCa(ca.id)}
+                   title={isBanglaView ? 'শুধু এই বিষয়টি রাখুন, বাকিগুলো নিষ্ক্রিয় করুন' : 'Keep only this CA subject active'}
+                   className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold cursor-pointer"
+                 >
+                   {isBanglaView ? 'শুধু এটি রাখুন' : 'Only This'}
+                 </button>
+               ) : null}
+             </div>
+           );
+         })}
+       </div>
+     </div>
+   );
+ })()}
+
  {/* Group Selector for Class 9 & 10 */}
  {isSeniorClass && (
  <div className="px-4 py-2 bg-slate-50/30 border-b border-slate-100 flex items-center gap-1.5">
@@ -777,7 +875,7 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  }
 
  return (
- <tr key={m.id} className="hover:bg-slate-50/60 transition-colors">
+ <tr key={m.id} className={`transition-colors ${m.isActive === false ? 'bg-slate-50/80 opacity-65' : 'hover:bg-slate-50/60'}`}>
  {/* Code */}
  <td className="py-3 px-3 text-center">
  <span className="font-mono font-bold px-2 py-0.5 bg-slate-100 text-slate-800 rounded text-xs border border-slate-200">
@@ -788,7 +886,17 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  {/* Subject Name & Tags */}
  <td className="py-3 px-3">
  <div className="flex items-center gap-2 flex-wrap">
- <span className="font-bold text-slate-900 text-sm">{displayName}</span>
+ <span className={`font-bold text-sm ${m.isActive === false ? 'line-through text-slate-500' : 'text-slate-900'}`}>{displayName}</span>
+ {m.isActive === false && (
+ <button
+   type="button"
+   onClick={() => updateCurriculumMapping(m.id, { isActive: true })}
+   className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-200 hover:bg-teal-100 text-slate-700 hover:text-teal-800 border border-slate-300 cursor-pointer"
+   title={isBanglaView ? 'পুনরায় সক্রিয় করতে ক্লিক করুন' : 'Click to reactivate'}
+ >
+   {isBanglaView ? 'নিষ্ক্রিয় (সক্রিয় করুন)' : 'Inactive (Activate)'}
+ </button>
+ )}
  {m.groupName && m.groupName !== 'General' && m.groupName !== 'Common' && (
  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/60">
  {m.groupName === 'Science' ? (isBanglaView ? 'বিজ্ঞান শাখা' : 'Science') :
@@ -1313,7 +1421,13 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <input
  type="radio"
  checked={formData.cqMcqPassType !== 'separate'}
- onChange={() => setFormData({ ...formData, cqMcqPassType: 'combined', passLogic: 'overall_simple' })}
+ onChange={() => setFormData({
+   ...formData,
+   cqMcqPassType: 'combined',
+   passLogic: formData.combinedWithSubjectCode && formData.paperPassType !== 'separate'
+     ? 'gross_combined'
+     : 'overall_simple'
+ })}
  className="text-teal-600"
  />
  <span className="text-xs font-bold text-slate-700">{isBanglaView ? 'সম্মিলিত পাস (একত্রে)' : 'Combined Pass'}</span>
@@ -1322,7 +1436,13 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <input
  type="radio"
  checked={formData.cqMcqPassType === 'separate'}
- onChange={() => setFormData({ ...formData, cqMcqPassType: 'separate', passLogic: 'individual_separator' })}
+ onChange={() => setFormData({
+   ...formData,
+   cqMcqPassType: 'separate',
+   passLogic: formData.combinedWithSubjectCode && formData.paperPassType !== 'separate'
+     ? 'gross_combined'
+     : 'individual_separator'
+ })}
  className="text-teal-600"
  />
  <span className="text-xs font-bold text-slate-700">{isBanglaView ? 'আলাদা পাস (পৃথক)' : 'Separate Pass'}</span>
@@ -1343,16 +1463,18 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  ...formData,
  combinedWithSubjectCode: formData.combinedWithSubjectCode || '',
  paperPassType: formData.paperPassType || 'combined',
- passLogic: 'gross_combined'
+ passLogic: (formData.paperPassType || 'combined') === 'separate'
+   ? (formData.cqMcqPassType === 'separate' ? 'individual_separator' : 'overall_simple')
+   : 'gross_combined'
  });
  } else {
  setFormData({
  ...formData,
  combinedWithSubjectCode: undefined,
  paperPassType: 'separate',
- passLogic: (formData.mcqMarks || 0) > 0 && formData.cqMcqPassType !== 'combined'
- ? 'component_33'
- : 'gross_33'
+ passLogic: formData.cqMcqPassType === 'separate'
+   ? 'individual_separator'
+   : 'overall_simple'
  });
  }
  }}
@@ -1376,7 +1498,11 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  setFormData({
  ...formData,
  combinedWithSubjectCode: code,
- passLogic: code && formData.paperPassType !== 'separate' ? 'gross_combined' : formData.passLogic
+ passLogic: code && formData.paperPassType !== 'separate'
+   ? 'gross_combined'
+   : formData.cqMcqPassType === 'separate'
+   ? 'individual_separator'
+   : 'overall_simple'
  });
  }}
  className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700 focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500"
@@ -1423,7 +1549,11 @@ export const ClassSubjectsManager: React.FC<Props> = ({ selectedCurriculumId }) 
  <input
  type="radio"
  checked={formData.paperPassType === 'separate'}
- onChange={() => setFormData({ ...formData, paperPassType: 'separate' })}
+ onChange={() => setFormData({
+   ...formData,
+   paperPassType: 'separate',
+   passLogic: formData.cqMcqPassType === 'separate' ? 'individual_separator' : 'overall_simple'
+ })}
  className="text-teal-600"
  />
  <span className="text-xs font-bold text-slate-700">{isBanglaView ? 'আলাদা পাস (পৃথক)' : 'Separate Pass'}</span>

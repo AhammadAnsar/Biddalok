@@ -207,9 +207,12 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
             (highestMarksMap[nextRep.subject.id] || nextRep.evaluation.total);
           const fullSum = (sub.fullMarks || 100) + (nextRep.subject.fullMarks || 100);
           const combinedPct = fullSum > 0 ? (combinedTotal / fullSum) * 100 : 0;
-          const matchedRule = gradingRules.find(
-            (r) => Math.round(combinedPct) >= r.minMarks && Math.round(combinedPct) <= r.maxMarks
-          );
+          const combinedPassed = Boolean(rep.evaluation.isPassed && nextRep.evaluation.isPassed);
+          const matchedRule = combinedPassed
+            ? gradingRules.find(
+                (r) => Math.round(combinedPct) >= r.minMarks && Math.round(combinedPct) <= r.maxMarks
+              )
+            : undefined;
 
           const subNameBnResolved = resolveLocalizedSubjectName(sub, masterSubjects, true);
           const subNameEnResolved = resolveLocalizedSubjectName(sub, masterSubjects, false);
@@ -225,8 +228,8 @@ const MarksheetDocumentSheet: React.FC<MarksheetSheetProps> = ({
               practical: totalPrac,
               total: combinedTotal,
               highest: combinedHighest,
-              gpa: matchedRule ? matchedRule.gpa : combinedPct >= 33 ? 1.0 : 0.0,
-              grade: matchedRule ? matchedRule.grade : combinedPct >= 33 ? 'D' : 'F'
+              gpa: !combinedPassed ? 0.0 : matchedRule ? matchedRule.gpa : 1.0,
+              grade: !combinedPassed ? 'F' : matchedRule ? matchedRule.grade : 'D'
             }
           });
         }

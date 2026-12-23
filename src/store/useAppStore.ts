@@ -178,6 +178,8 @@ import {
  deleteTestimonialFromDexie,
  syncCurriculumsToDexie,
  syncCurriculumMappingsToDexie,
+ deleteCurriculumMappingFromDexie,
+ clearCurriculumMappingTombstones,
  syncMasterSubjectsToDexie,
  syncExamRoutinesToDexie,
  syncClassTeacherAssignmentsToDexie,
@@ -225,7 +227,8 @@ import {
  linkStudentIds, 
  linkSubjectIds, 
  linkExamRoutineIds, 
- linkExamResultIds 
+ linkExamResultIds,
+ isClassMatch
 } from '../utils/academicRelations';
 
 import { encryptBackupData, decryptBackupData } from '../utils/security';
@@ -566,6 +569,7 @@ export interface AppState {
  addCurriculumMapping: (mapping: CurriculumSubjectMapping) => void;
  updateCurriculumMapping: (id: string, mapping: Partial<CurriculumSubjectMapping>) => void;
  deleteCurriculumMapping: (id: string) => void;
+ setClassActiveContinuousSubjects: (curriculumId: string, className: string, activeMappingIds: string[]) => void;
  bulkAddCurriculumMappings: (mappings: CurriculumSubjectMapping[]) => void;
  cloneCurriculumClassMappings: (sourceClassId: string, targetClassId: string, curriculumId: string) => void;
  resetCurriculumToDefault: () => void;
@@ -1162,7 +1166,9 @@ function mapCurriculumMappingsToSubjects(
   classes?: AcademicClass[],
   groups?: AcademicGroup[]
 ): SubjectItem[] {
-  return mappings.map(m =>
+  return mappings
+    .filter(m => m.isActive !== false)
+    .map(m =>
     linkSubjectIds(
       {
         id: m.id,
@@ -1187,11 +1193,11 @@ function mapCurriculumMappingsToSubjects(
         subjectType: m.subjectType,
         electiveGroupId: m.electiveGroupId,
         isOptional: m.isOptional || m.subjectType === 'optional_4th',
-        isActive: true,
+        isActive: m.isActive !== false,
         groupName: m.groupName,
         passLogic: m.passLogic || 'individual_separator',
-        cqMcqPassType: m.cqMcqPassType || (m.passLogic === 'individual_separator' ? 'separate' : 'combined'),
-        paperPassType: m.paperPassType || ((m.combinedWithSubjectCode || m.combinedWithCode) ? 'combined' : undefined),
+        cqMcqPassType: m.cqMcqPassType ?? (m.passLogic === 'individual_separator' || m.passLogic === 'component_33' ? 'separate' : 'combined'),
+        paperPassType: m.paperPassType ?? ((m.combinedWithSubjectCode || m.combinedWithCode) ? 'combined' : undefined),
         combinedWithSubjectCode: m.combinedWithSubjectCode || m.combinedWithCode,
         combinedWithCode: m.combinedWithCode || m.combinedWithSubjectCode,
         combinedTotalMarks: m.combinedTotalMarks,
@@ -4526,11 +4532,12 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const list = state.curriculumMappings || defaultCurriculumMappings;
  const incomingKey = computeCanonicalCurriculumMappingKey(mapping);
+ safePersist('curriculums', 'clearTombstone', clearCurriculumMappingTombstones([mapping.id, incomingKey]));
  const existingItem = list.find(
    m => m.id === mapping.id || computeCanonicalCurriculumMappingKey(m) === incomingKey
  );
  const effectiveId = existingItem ? existingItem.id : mapping.id;
- const normalizedIncoming = { ...mapping, id: effectiveId };
+ const normalizedIncoming = { ...mapping, id: effectiveId, isActive: mapping.isActive ?? true };
  const oldPartnerCode = existingItem ? (existingItem.combinedWithSubjectCode || existingItem.combinedWithCode) : undefined;
  const rawNext = existingItem
    ? list.map(m => m.id === effectiveId ? { ...m, ...normalizedIncoming } : m)
@@ -4570,6 +4577,7 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const list = state.curriculumMappings || defaultCurriculumMappings;
  const deletedItem = list.find(m => m.id === id);
+ const deletedCanonicalKey = deletedItem ? computeCanonicalCurriculumMappingKey(deletedItem) : undefined;
  let next = list.filter((m) => m.id !== id);
  if (deletedItem) {
    const partnerCode = (deletedItem.combinedWithSubjectCode || deletedItem.combinedWithCode || '').trim();
@@ -4598,7 +4606,8 @@ export const useAppStore = create<AppState>()(
      });
    }
  }
- safePersist('general', 'delete', db.curriculumMappings.delete(id));
+ // Persist durable deletion tombstone (id + canonical key) so deleted subject NEVER resurrects on restart
+ safePersist('curriculums', 'delete', deleteCurriculumMappingFromDexie(id, deletedCanonicalKey));
  safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
  
  const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
@@ -4607,8 +4616,39 @@ export const useAppStore = create<AppState>()(
 
  return { curriculumMappings: next, subjects: syncedSubjects };
  }),
+ setClassActiveContinuousSubjects: (curriculumId, className, activeMappingIds) =>
+ set((state) => {
+ const list = state.curriculumMappings || defaultCurriculumMappings;
+ const activeSet = new Set(activeMappingIds);
+ const isCaMapping = (m: CurriculumSubjectMapping) =>
+   m.subjectType === 'continuous_assessment' ||
+   m.passLogic === 'continuous_non_gpa' ||
+   m.category === 'continuous_assessment';
+
+ const next = list.map(m => {
+   if (m.curriculumId !== curriculumId) return m;
+   const sameClass = isClassMatch({ class: m.className, classId: m.classId }, className, state.academicClasses);
+   if (!sameClass || !isCaMapping(m)) return m;
+   return {
+     ...m,
+     isActive: activeSet.has(m.id)
+   };
+ });
+
+ safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
+
+ const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
+ const relevantMappings = next.filter(m => m.curriculumId === activeCurr);
+ const syncedSubjects = mapCurriculumMappingsToSubjects(relevantMappings, state.academicClasses, state.academicGroups);
+
+ return { curriculumMappings: next, subjects: syncedSubjects };
+ }),
  bulkAddCurriculumMappings: (mappings) =>
  set((state) => {
+ const clearKeys = mappings.flatMap(m => [m.id, computeCanonicalCurriculumMappingKey(m)]).filter(Boolean);
+ if (clearKeys.length > 0) {
+   safePersist('curriculums', 'clearTombstone', clearCurriculumMappingTombstones(clearKeys));
+ }
  const current = state.curriculumMappings || defaultCurriculumMappings;
  const combined = [...current, ...mappings];
  const { deduplicated: next } = deduplicateCurriculumMappings(combined);

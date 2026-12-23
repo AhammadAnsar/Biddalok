@@ -100,6 +100,7 @@ export function resolveClassCurriculumSubjects(params: {
   );
 
   const matched = curriculumMappings.filter(cm => {
+    if (cm.isActive === false) return false;
     const cmCurr = cm.curriculumId || 'curr_nctb_2012';
     if (hasAnyForActiveCurr && cmCurr !== activeCurriculumId) return false;
     if (!isClassMatch({ class: cm.className, classId: cm.classId }, targetClass, academicClasses)) return false;

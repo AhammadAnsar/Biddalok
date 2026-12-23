@@ -1660,6 +1660,7 @@ export interface CurriculumSubjectMapping {
  electiveGroupNameBn?: string;
   groupName?: string; // For classes 9-10: 'Science' | 'Humanities' | 'Business' | 'Common'
   isOptional?: boolean;
+  isActive?: boolean; // Defaults to true; false hides subject from Mark Entry, Tabulation, Marksheet & Progress Report
   displayOrder?: number;
   assessmentConfigVersion?: number;
   assessmentSchemaSignature?: string;
