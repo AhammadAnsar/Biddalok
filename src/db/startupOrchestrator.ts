@@ -48,8 +48,17 @@ export type StartupStage = 'open' | 'migrate' | 'reconcile' | 'hydrate' | 'ready
 
 class Orchestrator {
   private stage: StartupStage = 'open';
+  private startupPromise: Promise<void> | null = null;
 
-  public async runStartupSequence() {
+  public runStartupSequence(): Promise<void> {
+    if (this.startupPromise) return this.startupPromise;
+    this.startupPromise = this.executeStartupSequence().finally(() => {
+      this.startupPromise = null;
+    });
+    return this.startupPromise;
+  }
+
+  private async executeStartupSequence() {
     try {
       this.setStage('open');
 
@@ -631,6 +640,15 @@ class Orchestrator {
    */
   public async hydrateAuthenticatedDesktopData(): Promise<void> {
     if (!isDesktopApp()) return;
+    // Guarantee pre-login startup hydration finishes first so stale Dexie patches
+    // can NEVER overwrite post-login reconciled SQLite/canonical state.
+    if (this.startupPromise) {
+      try {
+        await this.startupPromise;
+      } catch {
+        // non-fatal
+      }
+    }
     try {
       const currentStore = useAppStore.getState();
       const patch: Record<string, any> = {};

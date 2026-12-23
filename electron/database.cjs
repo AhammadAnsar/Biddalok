@@ -392,10 +392,26 @@ function upsertSqliteTableRecords(dbInstance, tableName, items, mode, tableInfoC
 
   const nowIso = new Date().toISOString();
 
+  // Identify nullable foreign-key columns so empty strings ("") from legacy/JSON backups
+  // are normalized to SQL NULL instead of failing FOREIGN KEY constraints.
+  const fkCols = new Set();
+  try {
+    const fkRows = dbInstance.prepare(`PRAGMA foreign_key_list("${tableName}")`).all();
+    for (const fk of fkRows) {
+      if (fk && fk.from) fkCols.add(fk.from);
+    }
+  } catch {}
+
   let affected = 0;
   for (const item of items) {
     if (!item || typeof item !== 'object' || !item.id) continue;
-    const bindValues = cols.map((colInfo) => resolveEntityColumnValue(tableName, colInfo, item, nowIso));
+    const bindValues = cols.map((colInfo) => {
+      const v = resolveEntityColumnValue(tableName, colInfo, item, nowIso);
+      if (fkCols.has(colInfo.name) && colInfo.notnull === 0 && typeof v === 'string' && v.trim() === '') {
+        return null;
+      }
+      return v;
+    });
     try {
       const res = stmt.run(...bindValues);
       affected += res.changes || 0;
@@ -1491,9 +1507,12 @@ function initDatabase(mainWindow) {
       const restoredCounts = {};
       let totalUpserted = 0;
 
+      // SQLite ignores PRAGMA foreign_keys inside a transaction; disable BEFORE BEGIN so
+      // legacy/cross-table restores with historical orphan references or unordered tables
+      // never fail at COMMIT with FOREIGN KEY constraint failed. Re-enabled in finally.
+      db.pragma('foreign_keys = OFF');
       db.exec('BEGIN EXCLUSIVE TRANSACTION');
       try {
-        db.pragma('defer_foreign_keys = ON');
         const tableInfoCache = new Map();
         const handledTables = new Set();
 
@@ -1680,6 +1699,10 @@ function initDatabase(mainWindow) {
           if (db && db.inTransaction) db.exec('ROLLBACK');
         } catch {}
         throw txErr;
+      } finally {
+        try {
+          if (db) db.pragma('foreign_keys = ON');
+        } catch {}
       }
     }
 
@@ -1932,8 +1955,8 @@ function initDatabase(mainWindow) {
         const user = validateSession(token);
         if (!user || user.role !== 'super_admin') return { success: false, error: 'Unauthorized' };
 
+        db.pragma('foreign_keys = OFF');
         db.exec('BEGIN EXCLUSIVE TRANSACTION');
-        db.pragma('defer_foreign_keys = ON');
 
         const tablesToClear = new Set([
           ...SQLITE_DOMAIN_TABLE_MAP.map((m) => m.tableName),
@@ -1966,6 +1989,10 @@ function initDatabase(mainWindow) {
           if (db && db.inTransaction) db.exec('ROLLBACK');
         } catch {}
         return { success: false, error: e.message };
+      } finally {
+        try {
+          if (db) db.pragma('foreign_keys = ON');
+        } catch {}
       }
     });
 

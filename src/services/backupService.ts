@@ -43,6 +43,7 @@ import {
   normalizeStudentForDexie,
   normalizeExamResultForDexie,
 } from '../db/database';
+import { runCanonicalUpgradeReconciliation } from '../db/upgradeReconciliationService';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { APP_VERSION, CURRENT_SCHEMA_VERSION as CANONICAL_SCHEMA_VERSION } from '../version';
 import { generateSalt, hashPassword } from '../utils/security';
@@ -1294,11 +1295,20 @@ async function synchronizePostRestoreStores(
     return;
   }
 
-  // Re-project active subjects[] strictly from restored curriculumMappings (excluding inactive/deleted)
+  // Reconcile restored legacy curriculum mappings, passLogic conflicts, tombstones,
+  // and re-project active subjects[] strictly from reconciled curriculumMappings
   try {
-    useAppStore.getState().syncCurriculumToExamSubjects();
+    await runCanonicalUpgradeReconciliation({
+      getState: () => useAppStore.getState(),
+      setState: (p) => useAppStore.setState(p),
+      force: true,
+    });
   } catch {
-    // non-fatal
+    try {
+      useAppStore.getState().syncCurriculumToExamSubjects();
+    } catch {
+      // non-fatal
+    }
   }
 
   const updatedStoreState = useAppStore.getState() as any;

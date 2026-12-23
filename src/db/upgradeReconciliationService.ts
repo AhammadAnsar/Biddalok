@@ -31,7 +31,7 @@ import { DatabaseProvider } from './DatabaseProvider';
  * Increments whenever upgraded installations need deterministic, idempotent data reconciliation
  * even when the user-facing SemVer release version remains unchanged.
  */
-export const DATA_RECONCILIATION_REVISION = 2026122301;
+export const DATA_RECONCILIATION_REVISION = 2026122302;
 const LEDGER_SETTINGS_KEY = 'dataMigrationLedger';
 
 export interface DataMigrationLedgerEntry {

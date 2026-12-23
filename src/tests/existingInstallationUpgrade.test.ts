@@ -460,6 +460,7 @@ describe('Existing-Installation In-Place Upgrade & Data Preservation', () => {
     const electronMain = fs.readFileSync(path.join(rootDir, 'electron', 'main.cjs'), 'utf8');
     const electronDb = fs.readFileSync(path.join(rootDir, 'electron', 'database.cjs'), 'utf8');
     const startupOrch = fs.readFileSync(path.join(rootDir, 'src', 'db', 'startupOrchestrator.ts'), 'utf8');
+    const backupSvc = fs.readFileSync(path.join(rootDir, 'src', 'services', 'backupService.ts'), 'utf8');
 
     // Electron clears Chromium HTTP disk cache on launch so upgraded renderer bundles always load
     expect(electronMain).toContain('session.defaultSession.clearCache()');
@@ -467,7 +468,15 @@ describe('Existing-Installation In-Place Upgrade & Data Preservation', () => {
     expect(electronDb).toContain("if (action === 'createPreUpgradeBackup')");
     expect(electronDb).toContain('VACUUM INTO');
     expect(electronDb).toContain('pre_upgrade_backups');
-    // Post-login desktop hydration executes canonical upgrade reconciliation with authenticated SQLite access
+    // SQLite backup restore & reset disable foreign_keys OUTSIDE transaction and re-enable in finally
+    expect(electronDb).toContain("db.pragma('foreign_keys = OFF')");
+    expect(electronDb).toContain("db.pragma('foreign_keys = ON')");
+    expect(electronDb).toContain('PRAGMA foreign_key_list');
+    // Post-restore always reconciles legacy backups
+    expect(backupSvc).toContain('runCanonicalUpgradeReconciliation');
+    expect(backupSvc).toContain('force: true');
+    // Post-login desktop hydration serializes behind startupPromise and executes canonical reconciliation
+    expect(startupOrch).toContain('await this.startupPromise');
     expect(startupOrch).toContain('runCanonicalUpgradeReconciliation');
     expect(startupOrch).toContain("'curriculumMappings'");
   });
