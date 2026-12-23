@@ -1,46 +1,51 @@
-# Bidyalok (বিদ্যালোক) — System Architecture, Business Logic & Agent Context
+# Biddalok (বিদ্যালোক) — System Architecture, Business Logic & Agent Context
 
-This file is automatically loaded by the AI Studio Agent to ensure 100% architectural continuity, relational data consistency, and exact module understanding across Remixes, branches, and new sessions.
+This file is automatically loaded at the start of every new session to guarantee 100% architectural continuity, relational data consistency, and exact module understanding across fresh module-focused conversations.
+
+> **Deep Historical Context & Module File Map:** See [`docs/PROJECT_MEMORY.md`](./docs/PROJECT_MEMORY.md) for the full consolidated history across all development sessions, module-by-module file maps, and open follow-ups.
 
 ---
 
 ## 1. Project Overview & Core Philosophy
-- **Application Name**: বিদ্যালোক (Bidyalok) Education Management Software
-- **Tech Stack**: React 18 (TypeScript), Vite, Tailwind CSS, Zustand, Lucide React, QRCodeSVG.
+- **Application Name**: বিদ্যালোক (Biddalok) Education Management Software (`v1.1.1`, `Apache-2.0`, by SoftDows)
+- **Tech Stack**: React 19 (TypeScript), Vite, Tailwind CSS, Zustand, React Router v7, Dexie (IndexedDB), Electron + `better-sqlite3`, Express (`server.ts`), Lucide React, QRCodeSVG, `@fontsource/noto-serif-bengali`, `jspdf`.
 - **Core Directives & Non-Negotiable Rules**:
-  1. **Strict No-Dummy Policy**: Never generate dummy placeholder data or simulated non-functional UI modules. Everything must be connected to real state and relational models.
-  2. **Relational Mapping**: Student records, classes, sections, shifts, groups, staff, and designations must always be relationally mapped using their unique IDs (e.g., `classId`, `sectionId`, `groupId`, `designationId`).
-  3. **Localization & Number Formatting**: Native support for Bengali script and numerals using `toBengaliNumber()` helper, dual language labels (Bengali & English), and Bangladesh education board conventions (EIIN, MPO, Board Roll, Registration).
-  4. **Strict Physical Dimensions**: Print cards (Student ID, Admit Cards) adhere strictly to standard CR-80 physical dimensions (`54mm` x `85.6mm`, `3.18mm` corner radius).
+  1. **Strict No-Dummy / No-AI-Slop Policy**: Never generate dummy placeholder data, hardcoded subject/student lists, or simulated non-functional UI modules. Everything must connect to real Zustand + database state and relational models.
+  2. **Relational Mapping**: Student records, classes, sections, shifts, groups, subjects, addresses, staff, and designations must always be relationally mapped using their unique IDs (e.g., `classId`, `sectionId`, `groupId`, `designationId`).
+  3. **Localization & Number Formatting**: Native support for Bengali script and numerals using `toBengaliNumber()` helper, natural Bengali & English labels, and Bangladesh education board conventions (EIIN, MPO, Board Roll, Registration).
+  4. **Unified Bengali PDF Engine**: All printable documents (Exam, Committee, CCAM, Admission Register, TC, Scholarships) must reuse the project's existing PDF/letterhead architecture with **`Noto Serif Bengali`** so Bengali conjuncts render crisply without breaking.
+  5. **Strict Physical Dimensions**: Print cards (Student ID, Admit Cards) adhere strictly to standard CR-80 physical dimensions (`54mm` x `85.6mm`, `3.18mm` corner radius).
+  6. **Backward Compatibility**: All database/state migrations must be additive and non-breaking so existing users never lose data or get forced to re-onboard.
 
 ---
 
-## 2. Directory Structure & Key Files
-- `/src/types/index.ts`: Global TypeScript models and types:
-  - `Student`, `StaffMember`, `Institution`, `AcademicClass`, `Section`, `Group`, `Session`.
-  - `StudentIdCardSettings`: Complete granular settings for Format-1 ID cards (dimensions, fonts, offsets, themes, contrast modes, photo shapes, back-side layout).
-- `/src/store/useAppStore.ts`: Central Zustand store containing:
-  - State slices: `students`, `staff`, `classes`, `sections`, `groups`, `institution`, `studentIdCardSettings`.
-  - Relational lookup selectors: `getClassById`, `getSectionById`, `getGroupById`, `getStaffByDesignation`.
-  - Mutation methods: update, insert, delete, reset.
-- `/src/components/idcard/Format1StudentCard.tsx`: Master renderer for CR-80 Format-1 Student Identity Card:
-  - Front side: Institute header, fixed separator bar, pill badge with independent top/bottom margins, student photo with shape & frame styling, student ID, student name, 2-column academic or parent details with custom font sizes (DOB, mobile, etc.), dynamic top header graphics with automatic text contrast, and HR-mapped principal signature with crisp white contrast box.
-  - Back side: Customizable logo size, adjustable header line height and spacing, EIIN/MPO code font sizes, customizable divider bar (solid, double, gradient, dashed, wave) with vertical offset, 2-column academic info sticker, dynamic emergency contact (defaults to institution phone), and QR code with customizable instruction font size.
-- `/src/components/idcard/StudentIdCardSettingsPanel.tsx`: A modern, scrollbar-free tabbed configuration panel for real-time live preview adjustments.
-- `/src/components/idcard/Format1IdCardPrintView.tsx`: High-resolution print engine with A4 multi-card grid support.
+## 2. Directory Structure & Key Subsystems
+- `/src/types/index.ts`: Global TypeScript models (`Student`, `StaffMember`, `Institution`, `AcademicClass`, `Section`, `Group`, `Session`, `StudentIdCardSettings`, Exam/TC/Backup/CCAM models).
+- `/src/store/useAppStore.ts`: Central Zustand store with relational lookup selectors (`getClassById`, `getSectionById`, `getGroupById`, `getStaffByDesignation`) and persistence mutations.
+- `/src/db/`: Dual offline-first persistence layer (`database.ts`, `DatabaseProvider.ts`, `startupOrchestrator.ts`, `repositories.ts`, `resetService.ts`) paired with desktop SQLite in `/electron/database.cjs`.
+- `/src/services/`: Domain services — `backupService.ts` (`.bdlk` Web + Electron + recursive `biddalok_media`), `curriculumActivationService.ts` (7-tier institution-specific auto-curriculum), `withdrawalService.ts` (TC & public verification), `hspStipendService.ts`, `ccaService.ts`, `committeeElectionService.ts`, `financeService.ts`, `hrService.ts`, `payrollService.ts`, `testimonialService.ts`.
+- `/src/pages/`: All modules are **live** (zero planned modules remain in `src/data/capabilityRegistry.ts`) — including Onboarding/Login, Academic & Curriculum, Exam (Internal/Public/Other), Students (Enrollment, ID Cards, Follow-up, Promotion, Internal Transfer, Discipline, Alumni, Withdrawal/TC), Scholarships (Revenue & HSP/PMEAT), Committee Hub, CCAM, Address Management, Hostel, HR, Finance, Reports, Website, and System Admin.
+- `/src/components/idcard/Format1StudentCard.tsx`, `StudentIdCardSettingsPanel.tsx`, `Format1IdCardPrintView.tsx`: Master CR-80 Format-1 Student ID Card renderer, scrollbar-free settings panel, and A4 multi-card print engine.
 
 ---
 
-## 3. Relational Mapping Rules
-1. **Academic Class & Section Mapping**:
+## 3. Relational Mapping & Domain Rules
+1. **Academic Class, Section & Curriculum Mapping**:
    - `student.classId` -> resolves `className` / `classNameBn` from `classes[]`.
    - `student.sectionId` -> resolves `sectionName` / `sectionNameBn` from `sections[]`.
    - `student.groupId` -> resolves `groupName` from `groups[]`.
+   - Subjects are 100% database-driven per institution type/tier with student-wise optional/4th-subject selection and mutual exclusion rules.
 2. **Principal / Headmaster Signature**:
    - Resolved relationally from `staff[]` where `designationId === 'des_head_teacher'` or `designation === 'Head Teacher'` or `designationBn === 'প্রধান শিক্ষক'`.
-   - If found and `signaturePhoto` exists, it takes precedence. Otherwise, it gracefully falls back to `institution.headmasterSignature`.
+   - If found and `signaturePhoto` exists, it takes precedence. Otherwise, gracefully falls back to `institution.headmasterSignature`.
 3. **Emergency Contact**:
    - Uses `settings.emergencyContactNumber` if specified by the user. If left empty, relationally defaults to `institution.mobile`.
+4. **Address & Location Hierarchy**:
+   - Complete Bangladesh master dataset (**8 Divisions, 64 Districts, 494 Upazilas, 4,540 Unions**) linked relationally across Enrollment, Institution, and Staff forms.
+5. **Exam Result Engine Integrity**:
+   - Merit ranking sorts failed students by `failedSubjectCount ASC` before `totalObtained DESC`.
+   - Absent subjects are tracked distinctly from written failures in both draft and final modes.
+   - Clearing marks writes durable `examResultTombstones` across Zustand, Dexie, and SQLite so deleted marks never resurrect on reload.
 
 ---
 
@@ -55,9 +60,11 @@ This file is automatically loaded by the AI Studio Agent to ensure 100% architec
 
 ---
 
-## 5. Development Guidelines for Future Turns & Remixed Apps
-- Always inspect `/src/types/index.ts` and `/src/store/useAppStore.ts` before modifying state.
-- Keep UI components responsive, clean, accessible, and free of unnecessary scrollbars.
+## 5. Development, UI & Verification Guidelines
+- Always inspect `/src/types/index.ts`, `/src/store/useAppStore.ts`, and the relevant module section in `docs/PROJECT_MEMORY.md` before modifying state.
+- Keep UI components responsive, clean, accessible, and free of unnecessary scrollbars. Preserve the mobile uniform single-line button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px` in `src/index.css`).
+- Preserve canonical `package.json` version (`1.1.1`) unless explicitly instructed to bump.
+- Never commit secrets or secret-like literals in code or docs (Gitleaks must remain at 0 leaks).
 - Always run `npm run typecheck`, `npm run lint`, and `npm test` to verify zero errors before concluding a turn.
 
 ---
