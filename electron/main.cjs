@@ -93,13 +93,15 @@ if (!gotTheLock) {
   }
   
   app.whenReady().then(async () => {
-    // Clear stale desktop Service Workers / CacheStorage only (strictly preserves IndexedDB, localStorage, and SQLite DB)
+    // Clear stale desktop Service Workers, CacheStorage, and HTTP disk cache only
+    // (strictly preserves IndexedDB, localStorage, and SQLite DB)
     try {
       await session.defaultSession.clearStorageData({
         storages: ['serviceworkers', 'cachestorage']
       });
+      await session.defaultSession.clearCache();
     } catch (e) {
-      console.warn('ServiceWorker cache cleanup note:', e && e.message ? e.message : e);
+      console.warn('ServiceWorker/HTTP cache cleanup note:', e && e.message ? e.message : e);
     }
 
     createWindow();

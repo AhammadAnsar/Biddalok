@@ -39,5 +39,15 @@ export const DatabaseProvider = {
 
   async bulkDelete(tableName: string, ids: string[]): Promise<void> {
     await executeCommand('bulkDelete', tableName, { ids });
+  },
+
+  async createPreUpgradeBackup(revision: number): Promise<{ backedUp: boolean; path?: string; sizeBytes?: number; mode?: string }> {
+    try {
+      const res = await executeCommand<any>('createPreUpgradeBackup', 'system_settings', { revision });
+      if (res && typeof res === 'object') return res;
+      return { backedUp: false, mode: 'web' };
+    } catch {
+      return { backedUp: false, mode: 'web' };
+    }
   }
 };

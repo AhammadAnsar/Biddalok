@@ -31,6 +31,7 @@ import {
 import { migratePhase09Finance } from './migrations/phase09FinanceMigration';
 import { runCcaPhase1MigrationAndSeed } from './migrations/ccaSchemaMigration';
 import { runHspStipendMigration } from './migrations/hspStipendMigration';
+import { runCanonicalUpgradeReconciliation } from './upgradeReconciliationService';
 import { ensureNctb2025CurriculumSeed } from '../data/defaultCurriculumData';
 import { getInstitutionProfile } from '../constants/institutionProfiles';
 import { ALL_CURRICULUM_DEFINITIONS } from '../data/curriculumCatalogMaster';
@@ -581,6 +582,18 @@ class Orchestrator {
           useAppStore.getState().syncCurriculumToExamSubjects();
         }
 
+        // On Web/PWA (no pre-login SQLite write restriction), run canonical upgrade reconciliation immediately
+        if (!isDesktop) {
+          try {
+            await runCanonicalUpgradeReconciliation({
+              getState: () => useAppStore.getState(),
+              setState: (p) => useAppStore.setState(p),
+            });
+          } catch (err) {
+            console.warn('[Startup] Web upgrade reconciliation note:', err);
+          }
+        }
+
         const isInstitutionConfigured = !!(
           patch.institution?.name?.trim() || 
           useAppStore.getState().institution?.name?.trim()
@@ -611,10 +624,10 @@ class Orchestrator {
 
   /**
    * Runs immediately after user authentication in Desktop (Electron) mode.
-   * Because pre-login IPC calls to `students`, `staff`, and `examResults` are denied
-   * by default-deny session security, this post-login pass guarantees that crash-safe
-   * SQLite data is always hydrated into Zustand & Dexie — even if IndexedDB was wiped
-   * by a sudden power loss.
+   * Because pre-login IPC calls to `students`, `staff`, `examResults`, and `system_settings` writes
+   * are denied by default-deny session security on existing installations (`auth_users > 0`),
+   * this post-login pass guarantees crash-safe SQLite hydration AND runs the canonical
+   * pre-upgrade WAL backup + data reconciliation ledger when writes are authorized.
    */
   public async hydrateAuthenticatedDesktopData(): Promise<void> {
     if (!isDesktopApp()) return;
@@ -686,13 +699,14 @@ class Orchestrator {
         console.warn('[PostLoginHydrate] examResults read skipped:', e);
       }
 
-      // 4. Durable Exam Settings from SQLite system_settings
+      // 4. Durable Exam & Curriculum Settings from SQLite system_settings
       const settingsKeys = [
         'examTerms',
         'gradingRules',
         'examRankingPolicy',
         'admitCardSettings',
-        'marksheetSettings'
+        'marksheetSettings',
+        'curriculumMappings'
       ] as const;
       for (const key of settingsKeys) {
         try {
@@ -712,6 +726,13 @@ class Orchestrator {
       if (Object.keys(patch).length > 0) {
         useAppStore.setState(patch);
       }
+
+      // 5. Run canonical, idempotent Upgrade Reconciliation (WAL backup -> reconcile -> persist -> ledger)
+      // Now that the desktop session is authenticated, SQLite writes succeed cleanly on existing PCs!
+      await runCanonicalUpgradeReconciliation({
+        getState: () => useAppStore.getState(),
+        setState: (p) => useAppStore.setState(p),
+      });
     } catch (err) {
       console.warn('[PostLoginHydrate] Failed:', err);
     }

@@ -180,6 +180,8 @@ import {
  syncCurriculumMappingsToDexie,
  deleteCurriculumMappingFromDexie,
  clearCurriculumMappingTombstones,
+ readLocalCurriculumTombstonesSync,
+ readLocalExamResultTombstonesSync,
  syncMasterSubjectsToDexie,
  syncExamRoutinesToDexie,
  syncClassTeacherAssignmentsToDexie,
@@ -6456,14 +6458,13 @@ export const useAppStore = create<AppState>()(
  state.curriculums = defaultCurriculums;
  }
  const activeCurrId = (state.curriculums || defaultCurriculums).find((c) => c.isDefault)?.id || defaultCurriculumId;
- const currCheck = ensureNctb2025CurriculumSeed(state.curriculumMappings, state.masterSubjects);
+ const localCurrTombstones = readLocalCurriculumTombstonesSync();
+ const currCheck = ensureNctb2025CurriculumSeed(state.curriculumMappings, state.masterSubjects, localCurrTombstones);
  state.masterSubjects = currCheck.masterSubjects;
  state.curriculumMappings = currCheck.curriculumMappings;
  if (currCheck.didUpgrade) {
  safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(currCheck.masterSubjects));
  safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(currCheck.curriculumMappings));
- const activeMappings = currCheck.curriculumMappings.filter((m) => m.curriculumId === activeCurrId);
- state.subjects = mapCurriculumMappingsToSubjects(activeMappings, classes, groups);
  }
 
  if (!state.gradingRules || state.gradingRules.length === 0) {
@@ -6474,12 +6475,12 @@ export const useAppStore = create<AppState>()(
  state.examTerms = defaultExamTerms;
  }
 
- if (!state.subjects || state.subjects.length === 0) {
- const activeMappings = (state.curriculumMappings || defaultCurriculumMappings).filter((m) => m.curriculumId === activeCurrId);
- state.subjects = mapCurriculumMappingsToSubjects(activeMappings, classes, groups);
- } else {
- state.subjects = state.subjects.map((sub) => linkSubjectIds(sub, { classes, groups }));
- }
+ // Always project subjects[] strictly from active curriculumMappings (isActive !== false)
+ // so stale legacy subjects from older persisted Zustand blobs never survive an upgrade.
+ const activeMappingsForProjection = (state.curriculumMappings || defaultCurriculumMappings).filter(
+   (m) => m.curriculumId === activeCurrId && m.isActive !== false
+ );
+ state.subjects = mapCurriculumMappingsToSubjects(activeMappingsForProjection, classes, groups);
 
  if (!state.admitCardSettings || !state.admitCardSettings.instructions || state.admitCardSettings.instructions.length === 0) {
  state.admitCardSettings = defaultAdmitCardSettings;
@@ -6500,7 +6501,10 @@ export const useAppStore = create<AppState>()(
  }
 
  if (state.examResults && state.examResults.length > 0) {
- state.examResults = state.examResults.map((res) => linkExamResultIds(res, { classes, groups, sessions }));
+ const localResTombstones = readLocalExamResultTombstonesSync();
+ state.examResults = state.examResults
+   .filter((res) => !(res?.id && localResTombstones.has(res.id)))
+   .map((res) => linkExamResultIds(res, { classes, groups, sessions }));
  }
 
     if (!state.financialTransactions) {

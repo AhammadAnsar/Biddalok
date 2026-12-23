@@ -3280,13 +3280,48 @@ export function ensureNctb2025CurriculumSeed(
   const hasLegacyIds = aliveExisting.some(m => m.id.startsWith('csm_nctb2012_class'));
   const hasMadrasahSeed = aliveExisting.some(m => m.curriculumId === madrasahCurriculumId);
 
-  // Only upgrade legacy IDs — NEVER re-inject defaults just because the user intentionally deleted a subject!
-  let rawMappings = hasLegacyIds
-    ? [
-        ...defaultCurriculumMappings.filter(m => !isTombstoned(m)),
-        ...aliveExisting.filter(m => !m.id.startsWith('csm_nctb2012_class'))
-      ]
-    : [...aliveExisting];
+  // Non-destructively upgrade legacy csm_nctb2012_class* IDs: preserve custom marks, pass settings,
+  // inactive flags, and legacy CA selections instead of dropping them.
+  let rawMappings: CurriculumSubjectMapping[];
+  if (hasLegacyIds) {
+    const legacyByKey = new Map<string, CurriculumSubjectMapping>();
+    const nonLegacy: CurriculumSubjectMapping[] = [];
+    for (const m of aliveExisting) {
+      if (m.id.startsWith('csm_nctb2012_class')) {
+        const key = computeCanonicalCurriculumMappingKey(m);
+        if (key) legacyByKey.set(key, m);
+      } else {
+        nonLegacy.push(m);
+      }
+    }
+    const upgradedDefaults = defaultCurriculumMappings
+      .filter(m => !isTombstoned(m))
+      .map(def => {
+        const key = computeCanonicalCurriculumMappingKey(def);
+        const leg = key ? legacyByKey.get(key) : undefined;
+        if (!leg) return def;
+        legacyByKey.delete(key);
+        return {
+          ...def,
+          fullMarks: leg.fullMarks ?? def.fullMarks,
+          passMarks: leg.passMarks ?? def.passMarks,
+          cqMarks: leg.cqMarks ?? def.cqMarks,
+          mcqMarks: leg.mcqMarks ?? def.mcqMarks,
+          practicalMarks: leg.practicalMarks ?? def.practicalMarks,
+          continuousMarks: leg.continuousMarks ?? def.continuousMarks,
+          cqMcqPassType: leg.cqMcqPassType ?? def.cqMcqPassType,
+          paperPassType: leg.paperPassType ?? def.paperPassType,
+          passLogic: leg.passLogic ?? def.passLogic,
+          isActive: leg.isActive ?? def.isActive,
+        };
+      });
+    // Retain any remaining legacy mappings not present in defaultCurriculumMappings (e.g. legacy CA selections)
+    const remainingLegacy = Array.from(legacyByKey.values());
+    rawMappings = [...upgradedDefaults, ...remainingLegacy, ...nonLegacy];
+    didUpgrade = true;
+  } else {
+    rawMappings = [...aliveExisting];
+  }
 
   if (!hasMadrasahSeed) {
     const allowedMadrasah = defaultMadrasahCurriculumMappings.filter(m => !isTombstoned(m));

@@ -2436,6 +2436,33 @@ function initDatabase(mainWindow) {
         return { success: true, count: ids.length };
       }
 
+      if (action === 'createPreUpgradeBackup') {
+        const rev = Number(payload?.revision || 0);
+        const activeDbPath = getActiveDbPath();
+        const backupDir = path.join(path.dirname(activeDbPath), 'pre_upgrade_backups');
+        if (!fs.existsSync(backupDir)) {
+          fs.mkdirSync(backupDir, { recursive: true });
+        }
+        const ts = new Date().toISOString().replace(/[:.]/g, '-');
+        const backupPath = path.join(backupDir, `biddalok_pre_upgrade_r${rev}_${ts}.sqlite`);
+        checkpointDatabase(db);
+        try {
+          const escaped = backupPath.replace(/'/g, "''");
+          db.exec(`VACUUM INTO '${escaped}'`);
+        } catch {
+          if (fs.existsSync(activeDbPath)) {
+            fs.copyFileSync(activeDbPath, backupPath);
+          }
+        }
+        const stat = fs.existsSync(backupPath) ? fs.statSync(backupPath) : null;
+        if (!stat || stat.size <= 0) {
+          throw new Error('Pre-upgrade safety backup verification failed (0 bytes).');
+        }
+        db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
+          .run('SUCCESS', action, domain, userId, 'PENDING');
+        return { success: true, data: { backedUp: true, path: backupPath, sizeBytes: stat.size, mode: 'sqlite' } };
+      }
+
       throw new Error(`Unsupported action ${action}`);
     } catch (e) {
       return { success: false, error: e.message };

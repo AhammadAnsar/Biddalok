@@ -932,6 +932,10 @@ function readLocalTombstones(): Record<string, string> {
   }
 }
 
+export function readLocalExamResultTombstonesSync(): Set<string> {
+  return new Set(Object.keys(readLocalTombstones()));
+}
+
 function writeLocalTombstones(map: Record<string, string>): void {
   if (typeof localStorage === 'undefined') return;
   try {
@@ -1314,6 +1318,10 @@ function readLocalCurriculumTombstones(): Record<string, string> {
   } catch {
     return {};
   }
+}
+
+export function readLocalCurriculumTombstonesSync(): Set<string> {
+  return new Set(Object.keys(readLocalCurriculumTombstones()));
 }
 
 function writeLocalCurriculumTombstones(map: Record<string, string>): void {
