@@ -1015,39 +1015,70 @@ export async function clearExamResultTombstones(ids: string[]): Promise<void> {
   }
 }
 
-/**
- * Fast bulk sync of exam results (Dual-Write: Dexie IndexedDB + Crash-Safe Electron SQLite)
- */
-export async function syncExamResultsToDexie(results: ExamResult[]): Promise<void> {
-  if (!results || results.length === 0) return;
-  const normalized = results.map(normalizeExamResultForDexie);
+// Serialized write queue for examResults so rapid autosaves, subject switches, and deletions
+// execute strictly in order without out-of-order stale overwrites.
+let examResultWriteQueue: Promise<void> = Promise.resolve();
 
-  // If a previously deleted mark is explicitly re-entered, clear its tombstone
-  const reenteredIds = normalized.map(r => r.id).filter(Boolean);
-  if (reenteredIds.length > 0) {
-    await clearExamResultTombstones(reenteredIds).catch(() => {});
-  }
-
-  try {
-    await db.examResults.bulkPut(normalized);
-  } catch (err) {
-    console.warn('[DexieSync] Failed to bulk put exam results:', err);
-  }
-
-  // Crash-safe durable mirror to Electron SQLite (journal_mode=WAL, synchronous=FULL)
-  try {
-    const { isDesktopApp } = await import('../store/sqliteBridge');
-    if (isDesktopApp()) {
-      const { DatabaseProvider } = await import('./DatabaseProvider');
-      await DatabaseProvider.bulkInsertOrReplace('examResults', normalized);
-    }
-  } catch (err) {
-    console.warn('[SQLiteSync] Failed to mirror exam results to SQLite:', err);
-  }
+function enqueueExamResultWrite(op: () => Promise<void>): Promise<void> {
+  const next = examResultWriteQueue.then(op, op);
+  examResultWriteQueue = next.catch(() => {});
+  return next;
 }
 
 /**
- * Fast bulk delete of exam results (Dual-Write: Tombstone + Dexie IndexedDB + Electron SQLite)
+ * Serialized, authoritative-first bulk sync of exam results.
+ * - Desktop: SQLite is authoritative (WAL + FULL sync), then mirrored to Dexie cache.
+ * - Browser/PWA: Dexie IndexedDB is authoritative.
+ */
+export async function syncExamResultsToDexie(
+  results: ExamResult[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
+  if (!results || results.length === 0) return;
+  const normalized = results.map(normalizeExamResultForDexie);
+
+  return enqueueExamResultWrite(async () => {
+    // If a previously deleted mark is explicitly re-entered, clear its tombstone first
+    const reenteredIds = normalized.map(r => r.id).filter(Boolean);
+    if (reenteredIds.length > 0) {
+      await clearExamResultTombstones(reenteredIds).catch((err) => {
+        if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
+      });
+    }
+
+    const { isDesktopApp } = await import('../store/sqliteBridge');
+    const desktop = isDesktopApp();
+
+    if (desktop) {
+      // Desktop authoritative write: SQLite first
+      try {
+        const { DatabaseProvider } = await import('./DatabaseProvider');
+        await DatabaseProvider.bulkInsertOrReplace('examResults', normalized);
+      } catch (err) {
+        console.warn('[SQLiteSync] Failed to write exam results to authoritative SQLite:', err);
+        if (options?.throwOnError) throw err;
+      }
+      // Best-effort mirror to Dexie local cache
+      try {
+        await db.examResults.bulkPut(normalized);
+      } catch (err) {
+        console.warn('[DexieSync] Failed to mirror exam results to Dexie cache:', err);
+      }
+      return;
+    }
+
+    // Browser/PWA authoritative write: Dexie IndexedDB
+    try {
+      await db.examResults.bulkPut(normalized);
+    } catch (err) {
+      console.warn('[DexieSync] Failed to bulk put exam results:', err);
+      if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
+    }
+  });
+}
+
+/**
+ * Serialized, authoritative-first bulk delete of exam results (Tombstone + Authoritative Store).
  */
 export async function deleteExamResultsFromDexie(
   ids: string[],
@@ -1057,28 +1088,38 @@ export async function deleteExamResultsFromDexie(
   const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
   if (uniqueIds.length === 0) return;
 
-  // Record deletion tombstones first so interrupted sync/hydration never resurrects cleared marks
-  await recordExamResultTombstones(uniqueIds).catch((err) => {
-    if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
-  });
+  return enqueueExamResultWrite(async () => {
+    // Record deletion tombstones first so interrupted sync/hydration never resurrects cleared marks
+    await recordExamResultTombstones(uniqueIds).catch((err) => {
+      if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
+    });
 
-  try {
-    await db.examResults.bulkDelete(uniqueIds);
-  } catch (err) {
-    console.warn('[DexieSync] Failed to bulk delete exam results:', err);
-    if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
-  }
-
-  try {
     const { isDesktopApp } = await import('../store/sqliteBridge');
-    if (isDesktopApp()) {
-      const { DatabaseProvider } = await import('./DatabaseProvider');
-      await DatabaseProvider.bulkDelete('examResults', uniqueIds);
+    const desktop = isDesktopApp();
+
+    if (desktop) {
+      try {
+        const { DatabaseProvider } = await import('./DatabaseProvider');
+        await DatabaseProvider.bulkDelete('examResults', uniqueIds);
+      } catch (err) {
+        console.warn('[SQLiteSync] Failed to delete exam results from authoritative SQLite:', err);
+        if (options?.throwOnError) throw err;
+      }
+      try {
+        await db.examResults.bulkDelete(uniqueIds);
+      } catch (err) {
+        console.warn('[DexieSync] Failed to mirror exam result deletion to Dexie cache:', err);
+      }
+      return;
     }
-  } catch (err) {
-    console.warn('[SQLiteSync] Failed to mirror exam result deletion to SQLite:', err);
-    if (options?.throwOnError) throw err;
-  }
+
+    try {
+      await db.examResults.bulkDelete(uniqueIds);
+    } catch (err) {
+      console.warn('[DexieSync] Failed to bulk delete exam results:', err);
+      if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
+    }
+  });
 }
 
 /**

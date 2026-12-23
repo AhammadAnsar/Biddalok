@@ -664,43 +664,47 @@ class Orchestrator {
         console.warn('[PostLoginHydrate] staff read skipped:', e);
       }
 
-      // 3. Exam Results from SQLite (tombstone-aware merge so deleted marks NEVER resurrect)
+      // 3. Exam Results from SQLite (SQLite is strictly authoritative on Desktop; deduplicated by logical key)
       try {
         const tombstones = await getExamResultTombstones();
         const sqliteResults = await DatabaseProvider.getAll<any>('examResults');
-        const dexieData = await hydrateAllDexieData();
-        const mergedMap = new Map<string, any>();
-        const staleTombstonedIds: string[] = [];
-
-        const registerIfAlive = (r: any) => {
-          if (!r?.id) return;
-          if (tombstones.has(r.id)) {
-            staleTombstonedIds.push(r.id);
-            return;
-          }
-          mergedMap.set(r.id, r);
-        };
-
-        for (const r of dexieData.examResults || []) registerIfAlive(r);
-        for (const r of currentStore.examResults || []) registerIfAlive(r);
-        // SQLite is authoritative for any overlapping non-tombstoned ID
-        for (const r of Array.isArray(sqliteResults) ? sqliteResults : []) registerIfAlive(r);
+        const liveSqlite = (Array.isArray(sqliteResults) ? sqliteResults : []).filter(
+          (r) => r?.id && !tombstones.has(r.id)
+        );
+        const staleTombstonedIds = (Array.isArray(sqliteResults) ? sqliteResults : [])
+          .filter((r) => r?.id && tombstones.has(r.id))
+          .map((r) => r.id);
 
         if (staleTombstonedIds.length > 0) {
           await deleteExamResultsFromDexie(staleTombstonedIds).catch(() => {});
         }
 
-        const merged = Array.from(mergedMap.values());
-        patch.examResults = merged;
-        if (merged.length > 0) {
-          // Backfill any unmirrored live rows to SQLite & Dexie so both stores stay 100% in sync
-          const liveSqliteCount = (Array.isArray(sqliteResults) ? sqliteResults : []).filter(
-            r => r?.id && !tombstones.has(r.id)
-          ).length;
-          if (merged.length > liveSqliteCount) {
-            await DatabaseProvider.bulkInsertOrReplace('examResults', merged).catch(() => {});
+        const logicalKey = (r: any) => `${r.examId || ''}::${r.studentId || ''}::${r.subjectId || r.subjectCode || ''}`;
+        const canonicalByKey = new Map<string, any>();
+
+        // Authoritative SQLite rows always win
+        for (const r of liveSqlite) {
+          canonicalByKey.set(logicalKey(r), r);
+        }
+
+        // Only backfill from Dexie if SQLite had ZERO rows at all (legacy upgrade migration before first SQLite sync)
+        if (liveSqlite.length === 0) {
+          const dexieData = await hydrateAllDexieData();
+          for (const r of dexieData.examResults || []) {
+            if (!r?.id || tombstones.has(r.id)) continue;
+            const k = logicalKey(r);
+            if (!canonicalByKey.has(k)) canonicalByKey.set(k, r);
           }
-          await syncExamResultsToDexie(merged).catch(() => {});
+          const migrated = Array.from(canonicalByKey.values());
+          if (migrated.length > 0) {
+            await DatabaseProvider.bulkInsertOrReplace('examResults', migrated).catch(() => {});
+          }
+        }
+
+        const authoritative = Array.from(canonicalByKey.values());
+        patch.examResults = authoritative;
+        if (authoritative.length > 0) {
+          await syncExamResultsToDexie(authoritative).catch(() => {});
         }
       } catch (e) {
         console.warn('[PostLoginHydrate] examResults read skipped:', e);

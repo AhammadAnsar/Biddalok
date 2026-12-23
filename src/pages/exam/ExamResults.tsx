@@ -301,9 +301,9 @@ export const ExamResults: React.FC<ExamResultsProps> = ({
     });
   }, [cohortStudents, activeSubject, availableSubjects, examResults, selectedExamId, masterReligions, selectedGroup, academicGroups]);
 
-  // Auto-Save Handler
-  const handleAutoSave = (entries: ExamResultEntry[]) => {
-    saveExamResults(entries);
+  // Auto-Save Handler (forwards clearedIds consistently and returns durable commit Promise)
+  const handleAutoSave = (entries: ExamResultEntry[], clearedIds?: string[]) => {
+    return saveExamResults(entries, clearedIds);
   };
 
   return (

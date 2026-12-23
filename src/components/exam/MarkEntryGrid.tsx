@@ -38,11 +38,60 @@ interface MarkEntryGridProps {
   students: Student[];
   gradingRules: GradingRule[];
   existingResults: ExamResultEntry[];
-  onAutoSave: (entries: ExamResultEntry[], clearedIds?: string[]) => void;
+  onAutoSave: (
+    entries: ExamResultEntry[],
+    clearedIds?: string[]
+  ) => void | Promise<{ success?: boolean; error?: string } | void>;
   isBn: boolean;
 }
 
 type ScoreField = 'cq' | 'mcq' | 'practical' | 'continuous' | 'cw' | 'ct';
+
+const BN_TO_EN_DIGITS: Record<string, string> = {
+  '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
+  '৫': '5', '৬': '6', '৭': '7', '৮': '8', '৯': '9'
+};
+
+/**
+ * Strictly validates an imported/pasted mark cell without silent clamping or coercing invalid text to 0.
+ * - Blank / null / undefined -> valid null (not_entered, NEVER 0)
+ * - 'A' / 'অনু' -> valid 'A' (absent)
+ * - 'W' -> valid 'W' (withheld)
+ * - Finite number in [0, maxAllowed] -> valid number (including genuine 0 and 2/10)
+ * - Negative, overflow (> maxAllowed), or non-numeric -> rejected with diagnostic error
+ */
+export function parseImportedMarkCell(
+  rawVal: unknown,
+  maxAllowed: number
+): { valid: boolean; value: number | 'A' | 'W' | null; error?: string } {
+  if (rawVal === null || rawVal === undefined) {
+    return { valid: true, value: null };
+  }
+  const str = String(rawVal)
+    .trim()
+    .replace(/[০-৯]/g, (d) => BN_TO_EN_DIGITS[d] || d);
+  if (str === '' || str === '-' || str === '—') {
+    return { valid: true, value: null };
+  }
+  const upper = str.toUpperCase();
+  if (upper === 'A' || upper === 'AB' || upper === 'ABSENT' || str.includes('অনু')) {
+    return { valid: true, value: 'A' };
+  }
+  if (upper === 'W' || upper === 'WH' || upper === 'WITHHELD') {
+    return { valid: true, value: 'W' };
+  }
+  const num = Number(str);
+  if (!Number.isFinite(num)) {
+    return { valid: false, value: null, error: `Invalid mark "${str}"` };
+  }
+  if (num < 0) {
+    return { valid: false, value: null, error: `Negative mark (${num}) is not allowed` };
+  }
+  if (num > maxAllowed) {
+    return { valid: false, value: null, error: `Mark (${num}) exceeds maximum (${maxAllowed})` };
+  }
+  return { valid: true, value: num };
+}
 
 const emptyScores = (): SubjectScoreBreakdown => ({
   cq: null,
@@ -81,29 +130,18 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
   const isContinuousSub = isContinuousAssessmentSubject(subject);
   const activeSchema = useMemo(() => getActiveAssessmentSchema(subject), [subject]);
 
-  // Determine active score fields based on subject configuration:
-  // Continuous Assessment subjects use structured CW (20), Prac (10), CT (20) columns
-  // (and MCQ only when explicitly configured with mcqMarks > 0).
+  // Derive active score fields strictly from the single canonical activeSchema (zero hardcoded drift)
   const activeFields = useMemo<ScoreField[]>(() => {
-    if (isContinuousSub) {
-      const caFields: ScoreField[] = [];
-      if (subject.mcqMarks && subject.mcqMarks > 0) caFields.push('mcq');
-      caFields.push('cw', 'practical', 'ct');
-      return caFields;
-    }
-    const fields: ScoreField[] = [];
-    if (subject.cqMarks && subject.cqMarks > 0) fields.push('cq');
-    if (subject.mcqMarks && subject.mcqMarks > 0) fields.push('mcq');
-    if (subject.practicalMarks && subject.practicalMarks > 0) fields.push('practical');
-    if ((subject as SubjectItem).continuousMarks && (subject as SubjectItem).continuousMarks! > 0) {
-      fields.push('continuous');
-    }
-    if (fields.length === 0) fields.push('cq');
+    const order: ScoreField[] = isContinuousSub
+      ? ['mcq', 'cw', 'practical', 'ct']
+      : ['cq', 'mcq', 'practical', 'continuous'];
+    const fields = order.filter((k) => (activeSchema.components[k] ?? 0) > 0);
+    if (fields.length === 0) return [isContinuousSub ? 'cw' : 'cq'];
     return fields;
-  }, [subject, isContinuousSub]);
+  }, [activeSchema, isContinuousSub]);
 
   const [scoresState, setScoresState] = useState<Record<string, SubjectScoreBreakdown>>({});
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'idle'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error' | 'idle'>('saved');
   const [lastSavedTime, setLastSavedTime] = useState<string>('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isBulkDeleteModalOpen, setIsBulkDeleteModalOpen] = useState(false);
@@ -149,26 +187,11 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
 
   const getMaxMark = useCallback(
     (field: ScoreField): number => {
-      const mapping = subject as CurriculumSubjectMapping;
-      const fullMarks = Number(subject.fullMarks) || 100;
-      if (isContinuousSub) {
-        if (field === 'mcq') return subject.mcqMarks && subject.mcqMarks > 0 ? subject.mcqMarks : 0;
-        if (field === 'cw') return mapping.classWorkMarks ?? 20;
-        if (field === 'practical') {
-          return subject.practicalMarks && subject.practicalMarks > 0
-            ? subject.practicalMarks
-            : mapping.assignmentProjectMarks ?? 10;
-        }
-        if (field === 'ct') return mapping.classTestMarks ?? 20;
-        return fullMarks;
-      }
-      if (field === 'cq') return subject.cqMarks || fullMarks;
-      if (field === 'mcq') return subject.mcqMarks || fullMarks;
-      if (field === 'practical') return subject.practicalMarks || fullMarks;
-      if (field === 'continuous') return (subject as SubjectItem).continuousMarks || fullMarks;
-      return fullMarks;
+      const configured = activeSchema.components[field];
+      if (configured !== undefined && configured > 0) return configured;
+      return activeSchema.fullMarks;
     },
-    [subject, isContinuousSub]
+    [activeSchema]
   );
 
   // Populate scoresState when exam, subject, or student cohort changes
@@ -230,12 +253,13 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
 
   // Execute Auto Save (handles both upserts and explicit deletions when a student's marks are cleared)
   const triggerAutoSave = useCallback(
-    (updatedState: Record<string, SubjectScoreBreakdown>) => {
+    async (updatedState: Record<string, SubjectScoreBreakdown>) => {
       setSaveStatus('saving');
 
       const entries: ExamResultEntry[] = [];
       const clearedIds: string[] = [];
       const normCode = String(subCode || '').trim();
+      const activeFieldSet = new Set<ScoreField>(activeFields);
 
       students.forEach(st => {
         const isSystemAbsent = isStudentAbsentInExam(examId, st.id, subject.id || subCode);
@@ -263,7 +287,14 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
 
         const isAbsent = isSystemAbsent || activeFields.some(f => scores[f] === 'A');
         const isWithheld = !isSystemAbsent && activeFields.some(f => scores[f] === 'W');
-        const evalRes = evaluateSubjectMarks(scores, subject, gradingRules);
+
+        // Build active-only score breakdown so hidden/inactive legacy fields NEVER leak into evaluation or persistence
+        const activeOnlyScores: SubjectScoreBreakdown = emptyScores();
+        activeFields.forEach(f => {
+          activeOnlyScores[f] = scores[f];
+        });
+
+        const evalRes = evaluateSubjectMarks(activeOnlyScores, subject, gradingRules);
 
         const parseNum = (v: number | string | null | undefined): number | undefined => {
           if (typeof v === 'number') return v;
@@ -274,17 +305,20 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
           return undefined;
         };
 
-        const cqNum = parseNum(scores.cq);
-        const mcqNum = parseNum(scores.mcq);
-        const pracNum = parseNum(scores.practical);
-        const cwNum = parseNum(scores.cw);
-        const ctNum = parseNum(scores.ct);
-        const hasAnyCaComponent = cwNum !== undefined || pracNum !== undefined || ctNum !== undefined;
+        const cqNum = activeFieldSet.has('cq') ? parseNum(scores.cq) : undefined;
+        const mcqNum = activeFieldSet.has('mcq') ? parseNum(scores.mcq) : undefined;
+        const pracNum = activeFieldSet.has('practical') ? parseNum(scores.practical) : undefined;
+        const cwNum = activeFieldSet.has('cw') ? parseNum(scores.cw) : undefined;
+        const ctNum = activeFieldSet.has('ct') ? parseNum(scores.ct) : undefined;
+        const hasAnyCaComponent =
+          cwNum !== undefined || pracNum !== undefined || ctNum !== undefined || (isContinuousSub && mcqNum !== undefined);
         const contNum = isContinuousSub
           ? hasAnyCaComponent
-            ? (cwNum ?? 0) + (pracNum ?? 0) + (ctNum ?? 0)
+            ? (mcqNum ?? 0) + (cwNum ?? 0) + (pracNum ?? 0) + (ctNum ?? 0)
             : undefined
-          : parseNum(scores.continuous);
+          : activeFieldSet.has('continuous')
+          ? parseNum(scores.continuous)
+          : undefined;
 
         entries.push({
           id: `res_${examId}_${st.id}_${subject.id}`,
@@ -321,9 +355,29 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
         });
       });
 
-      onAutoSave(entries, clearedIds);
-      setSaveStatus('saved');
-      setLastSavedTime(new Date().toLocaleTimeString('en-US', { hour12: true }));
+      try {
+        const res = await Promise.resolve(onAutoSave(entries, clearedIds));
+        if (res && typeof res === 'object' && res.success === false) {
+          setSaveStatus('error');
+          setToastMessage(
+            res.error ||
+              (isBn
+                ? 'ডাটাবেজে নম্বর সংরক্ষণ ব্যর্থ হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।'
+                : 'Failed to save marks to database. Draft preserved — please retry.')
+          );
+          return;
+        }
+        setSaveStatus('saved');
+        setLastSavedTime(new Date().toLocaleTimeString('en-US', { hour12: true }));
+      } catch (err: any) {
+        setSaveStatus('error');
+        setToastMessage(
+          err?.message ||
+            (isBn
+              ? 'ডাটাবেজে নম্বর সংরক্ষণ ব্যর্থ হয়েছে। অনুগ্রহ করে পুনরায় চেষ্টা করুন।'
+              : 'Failed to save marks to database. Draft preserved — please retry.')
+        );
+      }
     },
     [
       students,
@@ -340,7 +394,8 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
       isStudentAbsentInExam,
       isContinuousSub,
       activeSchema.signature,
-      existingResults
+      existingResults,
+      isBn
     ]
   );
 
@@ -567,6 +622,7 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
       setScoresState(prev => {
         const nextState = { ...prev };
         let modifiedCount = 0;
+        let rejectedCount = 0;
 
         rows.forEach((rowText, rOffset) => {
           const targetRow = startRowIndex + rOffset;
@@ -582,23 +638,33 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
 
             const field = activeFields[targetCol];
             const maxVal = getMaxMark(field);
-            const parsedNum = Math.max(0, Math.min(maxVal, Number(valStr.trim()) || 0));
+            const parsed = parseImportedMarkCell(valStr, maxVal);
+            if (!parsed.valid) {
+              rejectedCount++;
+              return;
+            }
 
             nextState[student.id] = {
               ...(nextState[student.id] || emptyScores()),
-              [field]: parsedNum
+              [field]: parsed.value
             };
             modifiedCount++;
           });
         });
 
-        triggerAutoSave(nextState);
+        if (modifiedCount > 0) {
+          triggerAutoSave(nextState);
+        }
         setToastMessage(
-          isBn
+          rejectedCount > 0
+            ? isBn
+              ? `${toBengaliNumber(modifiedCount)}টি বৈধ ঘর সংরক্ষিত; ${toBengaliNumber(rejectedCount)}টি অবৈধ/অতিরিক্ত ঘর প্রত্যাখ্যাত হয়েছে`
+              : `Saved ${modifiedCount} valid cell(s); rejected ${rejectedCount} invalid/overflow cell(s)`
+            : isBn
             ? `${toBengaliNumber(modifiedCount)}টি ঘরের নম্বর পেস্ট ও সংরক্ষণ করা হয়েছে`
             : `Pasted and saved ${modifiedCount} cells`
         );
-        setTimeout(() => setToastMessage(null), 3500);
+        setTimeout(() => setToastMessage(null), 4000);
         return nextState;
       });
     }
@@ -690,6 +756,7 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
           setScoresState(prev => {
             const nextState = { ...prev };
             let count = 0;
+            let rejectedCells = 0;
             rows.forEach(row => {
               const rowRoll = String(row['রোল'] ?? row['Roll'] ?? '').trim();
               const rowId = String(row['আইডি'] ?? row['Student ID'] ?? '').trim();
@@ -701,6 +768,7 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
 
               if (student && !isStudentAbsentInExam(examId, student.id, subject.id || subCode)) {
                 const currentScores = { ...(nextState[student.id] || emptyScores()) };
+                let rowUpdated = false;
                 activeFields.forEach(f => {
                   const keyHint = getFieldLabel(f).toLowerCase();
                   const colKey = Object.keys(row).find(
@@ -708,21 +776,35 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
                   );
                   if (colKey && row[colKey] !== undefined) {
                     const maxVal = getMaxMark(f);
-                    currentScores[f] = Math.max(0, Math.min(maxVal, Number(row[colKey]) || 0));
+                    const parsed = parseImportedMarkCell(row[colKey], maxVal);
+                    if (!parsed.valid) {
+                      rejectedCells++;
+                      return;
+                    }
+                    currentScores[f] = parsed.value;
+                    rowUpdated = true;
                   }
                 });
-                nextState[student.id] = currentScores;
-                count++;
+                if (rowUpdated) {
+                  nextState[student.id] = currentScores;
+                  count++;
+                }
               }
             });
 
-            triggerAutoSave(nextState);
+            if (count > 0) {
+              triggerAutoSave(nextState);
+            }
             setToastMessage(
-              isBn
+              rejectedCells > 0
+                ? isBn
+                  ? `${toBengaliNumber(count)} জন শিক্ষার্থীর বৈধ নম্বর ইমপোর্ট; ${toBengaliNumber(rejectedCells)}টি অবৈধ/অতিরিক্ত ঘর প্রত্যাখ্যাত`
+                  : `Imported valid marks for ${count} student(s); rejected ${rejectedCells} invalid/overflow cell(s)`
+                : isBn
                 ? `${toBengaliNumber(count)} জন শিক্ষার্থীর নম্বর ইমপোর্ট হয়েছে`
                 : `Imported marks for ${count} students`
             );
-            setTimeout(() => setToastMessage(null), 3500);
+            setTimeout(() => setToastMessage(null), 4000);
             return nextState;
           });
         }
@@ -815,24 +897,36 @@ export const MarkEntryGrid: React.FC<MarkEntryGridProps> = ({
 
         {/* Stable Right Action Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <div className="inline-flex items-center justify-center gap-1.5 w-32 px-2 py-1 rounded-lg border text-[11px] font-semibold bg-emerald-50 text-emerald-800 border-emerald-200 shrink-0 select-none tabular-nums">
-            {saveStatus === 'saving' ? (
-              <>
-                <RefreshCw className="w-3 h-3 text-emerald-600 animate-spin shrink-0" />
-                <span>{isBn ? 'সংরক্ষণ...' : 'Saving...'}</span>
-              </>
-            ) : (
-              <>
-                <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
-                <span>{isBn ? 'সংরক্ষিত' : 'Saved'}</span>
-                {lastSavedTime && (
-                  <span className="text-[9px] text-emerald-700 font-mono font-normal hidden sm:inline">
-                    {lastSavedTime.replace(/\s?[AP]M/i, '')}
-                  </span>
-                )}
-              </>
-            )}
-          </div>
+          {saveStatus === 'error' ? (
+            <button
+              type="button"
+              onClick={() => triggerAutoSave(scoresState)}
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100 shrink-0 cursor-pointer"
+              title={isBn ? 'পুনরায় সংরক্ষণ করুন' : 'Retry saving draft to database'}
+            >
+              <AlertCircle className="w-3 h-3 text-rose-600 shrink-0" />
+              <span>{isBn ? 'পুনরায় সংরক্ষণ' : 'Retry Save'}</span>
+            </button>
+          ) : (
+            <div className="inline-flex items-center justify-center gap-1.5 w-32 px-2 py-1 rounded-lg border text-[11px] font-semibold bg-emerald-50 text-emerald-800 border-emerald-200 shrink-0 select-none tabular-nums">
+              {saveStatus === 'saving' ? (
+                <>
+                  <RefreshCw className="w-3 h-3 text-emerald-600 animate-spin shrink-0" />
+                  <span>{isBn ? 'সংরক্ষণ...' : 'Saving...'}</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                  <span>{isBn ? 'সংরক্ষিত' : 'Saved'}</span>
+                  {lastSavedTime && (
+                    <span className="text-[9px] text-emerald-700 font-mono font-normal hidden sm:inline">
+                      {lastSavedTime.replace(/\s?[AP]M/i, '')}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           <button
             type="button"

@@ -348,7 +348,7 @@ export const InternalResultProcessing: React.FC<InternalResultProcessingProps> =
   ]);
 
   const handleAutoSave = (newEntries: ExamResultEntry[], clearedIds?: string[]) => {
-    saveExamResults(newEntries, clearedIds);
+    return saveExamResults(newEntries, clearedIds);
   };
 
   const selectedGroupLabel = useMemo(() => {
@@ -523,12 +523,18 @@ export const InternalResultProcessing: React.FC<InternalResultProcessingProps> =
           <AssessmentConflictActionBar
             examId={selectedExamId}
             classId={currentClassObj?.id}
+            className={selectedClass}
+            studentIds={cohortStudents.map((s) => s.id)}
             subjects={calculationSubjects}
             conflicts={detectExamUnreconciledConflicts({
               examId: selectedExamId,
               subjects: calculationSubjects,
               examResults: examResults || [],
-              masterSubjects: masterSubjects || []
+              masterSubjects: masterSubjects || [],
+              classId: currentClassObj?.id,
+              className: selectedClass,
+              academicClasses: academicClasses || [],
+              studentIds: cohortStudents.map((s) => s.id)
             })}
             isBn={isBn}
             onSelectSubject={(subId) => setSelectedSubjectId(subId)}

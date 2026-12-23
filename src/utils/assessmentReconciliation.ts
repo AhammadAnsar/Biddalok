@@ -44,12 +44,19 @@ export interface AssessmentReconciliationReport {
 }
 
 export type ReconciliationStrategy =
+  | 'lossless_only'
   | 'map_and_merge'
   | 'clear_obsolete'
   | 'reset_for_reentry'
   | 'keep_untouched';
 
 export type ComponentMigrationMap = Partial<Record<AssessmentComponentKey, AssessmentComponentKey | 'discard'>>;
+
+export interface AssessmentSchemaValidationResult {
+  valid: boolean;
+  errors: string[];
+  schema: ActiveAssessmentSchema;
+}
 
 function isContinuousLike(sub: Partial<SubjectItem | CurriculumSubjectMapping> | undefined): boolean {
   if (!sub) return false;
@@ -63,30 +70,46 @@ function isContinuousLike(sub: Partial<SubjectItem | CurriculumSubjectMapping> |
 
 /**
  * Computes the canonical active Assessment Structure & deterministic schema signature
- * for a subject mapping. Used to detect schema drift and version marks safely.
+ * for a subject mapping. Includes all result-affecting rules (components, fullMarks,
+ * passMarks, passLogic, cqMcqPassType, paperPassType, component pass marks, pairing, optional).
  */
 export function getActiveAssessmentSchema(
   sub: Partial<SubjectItem | CurriculumSubjectMapping> | undefined
 ): ActiveAssessmentSchema {
   const isContinuous = isContinuousLike(sub);
-  const fullMarks = Number(sub?.fullMarks) || (isContinuous ? 50 : 100);
-  const passMarks = sub?.passMarks !== undefined ? Number(sub.passMarks) : Math.ceil(fullMarks * 0.33);
+  const fullMarks = Number(sub?.fullMarks) > 0 ? Number(sub!.fullMarks) : isContinuous ? 50 : 100;
+  const passMarks = sub?.passMarks !== undefined && sub?.passMarks !== null ? Number(sub.passMarks) : Math.ceil(fullMarks * 0.33);
   const components: Partial<Record<AssessmentComponentKey, number>> = {};
 
   if (isContinuous) {
     const m = sub as Partial<CurriculumSubjectMapping> | undefined;
     if ((sub?.mcqMarks ?? 0) > 0) components.mcq = Number(sub!.mcqMarks);
-    const cw = m?.classWorkMarks !== undefined ? Number(m.classWorkMarks) : 20;
-    const prac =
-      (sub?.practicalMarks ?? 0) > 0
-        ? Number(sub!.practicalMarks)
-        : m?.assignmentProjectMarks !== undefined
-        ? Number(m.assignmentProjectMarks)
-        : 10;
-    const ct = m?.classTestMarks !== undefined ? Number(m.classTestMarks) : 20;
-    if (cw > 0) components.cw = cw;
-    if (prac > 0) components.practical = prac;
-    if (ct > 0) components.ct = ct;
+
+    const hasExplicitCaSplit =
+      m?.classWorkMarks !== undefined ||
+      m?.assignmentProjectMarks !== undefined ||
+      m?.classTestMarks !== undefined ||
+      (sub?.practicalMarks ?? 0) > 0;
+
+    if (hasExplicitCaSplit) {
+      const cw = Number(m?.classWorkMarks ?? 0);
+      const prac =
+        (sub?.practicalMarks ?? 0) > 0
+          ? Number(sub!.practicalMarks)
+          : Number(m?.assignmentProjectMarks ?? 0);
+      const ct = Number(m?.classTestMarks ?? 0);
+      if (cw > 0) components.cw = cw;
+      if (prac > 0) components.practical = prac;
+      if (ct > 0) components.ct = ct;
+    } else {
+      // Proportional fallback only when NO CA component breakdown was configured
+      const cw = Math.round(fullMarks * 0.4);
+      const prac = Math.round(fullMarks * 0.2);
+      const ct = Math.max(0, fullMarks - cw - prac);
+      if (cw > 0) components.cw = cw;
+      if (prac > 0) components.practical = prac;
+      if (ct > 0) components.ct = ct;
+    }
   } else {
     if ((sub?.cqMarks ?? 0) > 0) components.cq = Number(sub!.cqMarks);
     if ((sub?.mcqMarks ?? 0) > 0) components.mcq = Number(sub!.mcqMarks);
@@ -102,9 +125,75 @@ export function getActiveAssessmentSchema(
   const parts = orderedKeys
     .filter((k) => (components[k] ?? 0) > 0)
     .map((k) => `${k}:${components[k]}`);
-  const signature = `${isContinuous ? 'ca' : 'std'}|fm:${fullMarks}|${parts.join(',')}`;
+
+  const s = (sub || {}) as Record<string, unknown>;
+  const ruleTokens = [
+    `pm:${passMarks}`,
+    s.passLogic ? `pl:${String(s.passLogic)}` : '',
+    s.cqMcqPassType ? `cm:${String(s.cqMcqPassType)}` : '',
+    s.paperPassType ? `pp:${String(s.paperPassType)}` : '',
+    s.cqPassMarks !== undefined ? `cqp:${Number(s.cqPassMarks)}` : '',
+    s.mcqPassMarks !== undefined ? `mcqp:${Number(s.mcqPassMarks)}` : '',
+    s.practicalPassMarks !== undefined ? `prp:${Number(s.practicalPassMarks)}` : '',
+    s.combinedWithSubjectCode || s.combinedWithCode
+      ? `pair:${String(s.combinedWithSubjectCode || s.combinedWithCode)}`
+      : '',
+    s.isOptional ? 'opt:1' : ''
+  ].filter(Boolean);
+
+  const signature = `${isContinuous ? 'ca' : 'std'}|fm:${fullMarks}|${parts.join(',')}|${ruleTokens.join('|')}`;
 
   return { isContinuous, fullMarks, passMarks, components, signature };
+}
+
+/**
+ * Validates any configured assessment structure: component totals, pass marks, and required bounds.
+ */
+export function validateAssessmentSchema(
+  sub: Partial<SubjectItem | CurriculumSubjectMapping> | undefined
+): AssessmentSchemaValidationResult {
+  const schema = getActiveAssessmentSchema(sub);
+  const errors: string[] = [];
+
+  if (!Number.isFinite(schema.fullMarks) || schema.fullMarks <= 0) {
+    errors.push('Full marks must be a positive number.');
+  }
+  if (!Number.isFinite(schema.passMarks) || schema.passMarks < 0 || schema.passMarks > schema.fullMarks) {
+    errors.push(`Pass marks (${schema.passMarks}) must be between 0 and full marks (${schema.fullMarks}).`);
+  }
+
+  const compEntries = Object.entries(schema.components).filter(([, v]) => (v ?? 0) > 0) as [
+    AssessmentComponentKey,
+    number
+  ][];
+  if (compEntries.length === 0) {
+    errors.push('At least one active assessment component with max marks > 0 is required.');
+  }
+  const compSum = compEntries.reduce((acc, [, v]) => acc + Number(v || 0), 0);
+  if (compSum > 0 && compSum !== schema.fullMarks) {
+    errors.push(
+      `Sum of active assessment components (${compSum}) does not match configured full marks (${schema.fullMarks}).`
+    );
+  }
+
+  const s = (sub || {}) as Record<string, unknown>;
+  if (s.cqPassMarks !== undefined && schema.components.cq !== undefined && Number(s.cqPassMarks) > schema.components.cq) {
+    errors.push(`CQ pass marks (${s.cqPassMarks}) exceed CQ max marks (${schema.components.cq}).`);
+  }
+  if (s.mcqPassMarks !== undefined && schema.components.mcq !== undefined && Number(s.mcqPassMarks) > schema.components.mcq) {
+    errors.push(`MCQ pass marks (${s.mcqPassMarks}) exceed MCQ max marks (${schema.components.mcq}).`);
+  }
+  if (
+    s.practicalPassMarks !== undefined &&
+    schema.components.practical !== undefined &&
+    Number(s.practicalPassMarks) > schema.components.practical
+  ) {
+    errors.push(
+      `Practical pass marks (${s.practicalPassMarks}) exceed Practical max marks (${schema.components.practical}).`
+    );
+  }
+
+  return { valid: errors.length === 0, errors, schema };
 }
 
 function getResultComponentValue(r: ExamResult, key: AssessmentComponentKey): number | undefined {
@@ -155,32 +244,87 @@ function setResultComponentValue(r: ExamResult, key: AssessmentComponentKey, val
   return next;
 }
 
+/**
+ * Strictly scoped academic result matcher.
+ * - Exact canonical `subjectId === mapping.id` match is primary (still verified against class scope when present).
+ * - Legacy code/suffix fallback is ONLY permitted when class scope or cohort studentIds strictly match,
+ *   permanently preventing cross-class conflicts (e.g., Class 6 Agri 134 vs Class 9 Agri 134).
+ */
+export function matchesScopedExamResult(params: {
+  result: ExamResult;
+  subject: Partial<CurriculumSubjectMapping | SubjectItem>;
+  classId?: string;
+  className?: string;
+  academicClasses?: AcademicClass[];
+  studentIds?: ReadonlySet<string>;
+}): boolean {
+  const { result: r, subject, classId, className, academicClasses = [], studentIds } = params;
+
+  if (studentIds && studentIds.size > 0 && !studentIds.has(r.studentId)) {
+    return false;
+  }
+
+  const targetClassRef =
+    classId ||
+    (subject as CurriculumSubjectMapping).classId ||
+    className ||
+    (subject as CurriculumSubjectMapping).className ||
+    '';
+
+  const resultClassRef = r.classId || r.className || '';
+  if (targetClassRef && resultClassRef) {
+    const classMatches = isClassMatch(
+      { class: r.className, classId: r.classId },
+      targetClassRef,
+      academicClasses
+    );
+    if (!classMatches) return false;
+  }
+
+  // 1. Primary canonical subject mapping ID match
+  if (subject.id && r.subjectId === subject.id) {
+    return true;
+  }
+
+  // 2. Legacy code/suffix fallback: NEVER match across different classes!
+  const code = String((subject as SubjectItem).code || (subject as CurriculumSubjectMapping).subjectCode || '').trim();
+  if (!code) return false;
+
+  const isLegacyCodeMatch =
+    r.subjectId === code ||
+    r.subjectCode === code ||
+    String(r.subjectId || '').endsWith(`_${code}`);
+
+  if (!isLegacyCodeMatch) return false;
+
+  // If result has a DIFFERENT canonical mapping ID (e.g., `curr_..._cls9_134` vs `curr_..._cls6_134`)
+  // and neither classId/className nor studentIds proved they belong to the same class, reject!
+  if (
+    subject.id &&
+    r.subjectId &&
+    r.subjectId !== code &&
+    r.subjectId !== subject.id &&
+    !resultClassRef &&
+    (!studentIds || studentIds.size === 0)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 function matchesMappingResult(
   r: ExamResult,
   mapping: Partial<CurriculumSubjectMapping>,
   academicClasses: AcademicClass[]
 ): boolean {
-  const code = String(mapping.subjectCode || mapping.code || '').trim();
-  const matchesSubject =
-    r.subjectId === mapping.id ||
-    Boolean(
-      code &&
-        (r.subjectId === code ||
-          r.subjectCode === code ||
-          String(r.subjectId || '').endsWith(`_${code}`))
-    );
-  if (!matchesSubject) return false;
-
-  if (mapping.classId || mapping.className) {
-    if (r.classId || r.className) {
-      return isClassMatch(
-        { class: r.className, classId: r.classId },
-        mapping.classId || mapping.className || '',
-        academicClasses
-      );
-    }
-  }
-  return true;
+  return matchesScopedExamResult({
+    result: r,
+    subject: mapping,
+    classId: mapping.classId,
+    className: mapping.className,
+    academicClasses
+  });
 }
 
 /**
@@ -347,8 +491,28 @@ export function detectExamUnreconciledConflicts(params: {
   subjects: (SubjectItem | CurriculumSubjectMapping)[];
   examResults: ExamResult[];
   masterSubjects?: MasterSubject[];
+  classId?: string;
+  className?: string;
+  academicClasses?: AcademicClass[];
+  studentIds?: string[] | ReadonlySet<string>;
 }): UnreconciledExamSubjectConflict[] {
-  const { examId, subjects = [], examResults = [], masterSubjects = [] } = params;
+  const {
+    examId,
+    subjects = [],
+    examResults = [],
+    masterSubjects = [],
+    classId,
+    className,
+    academicClasses = [],
+    studentIds
+  } = params;
+  const studentIdSet: ReadonlySet<string> | undefined =
+    studentIds instanceof Set
+      ? studentIds
+      : Array.isArray(studentIds) && studentIds.length > 0
+      ? new Set(studentIds)
+      : undefined;
+
   const termResults = examResults.filter((r) => r.examId === examId);
   const allKeys: AssessmentComponentKey[] = ['cq', 'mcq', 'practical', 'continuous', 'cw', 'ct'];
   const conflicts: UnreconciledExamSubjectConflict[] = [];
@@ -356,15 +520,15 @@ export function detectExamUnreconciledConflicts(params: {
   subjects.forEach((sub) => {
     const schema = getActiveAssessmentSchema(sub);
     const code = String((sub as SubjectItem).code || (sub as CurriculumSubjectMapping).subjectCode || '').trim();
-    const subResults = termResults.filter(
-      (r) =>
-        r.subjectId === sub.id ||
-        Boolean(
-          code &&
-            (r.subjectId === code ||
-              r.subjectCode === code ||
-              String(r.subjectId || '').endsWith(`_${code}`))
-        )
+    const subResults = termResults.filter((r) =>
+      matchesScopedExamResult({
+        result: r,
+        subject: sub,
+        classId: classId || (sub as CurriculumSubjectMapping).classId,
+        className: className || (sub as CurriculumSubjectMapping).className,
+        academicClasses,
+        studentIds: studentIdSet
+      })
     );
 
     const obsoleteSet = new Set<AssessmentComponentKey>();
@@ -434,7 +598,10 @@ export function detectExamUnreconciledConflicts(params: {
 
 /**
  * Pure transactional reconciliation transformer.
- * Never mutates published exam records unless explicitly included in `allowedResultIds`.
+ * - Never mutates published exam records unless explicitly included in `targetResultIds`.
+ * - Returns `dirtyResults` containing ONLY the modified rows so persistence never writes whole arrays.
+ * - Supports `lossless_only` strategy (skips rows that would require discarding or clamping marks)
+ *   and `allowClamping: false` (preserves overflow marks intact for manual review instead of silently clamping).
  */
 export function applyAssessmentReconciliationPlan(params: {
   examResults: ExamResult[];
@@ -443,20 +610,38 @@ export function applyAssessmentReconciliationPlan(params: {
   strategy: ReconciliationStrategy;
   componentMap?: ComponentMigrationMap;
   reconciledBy: string;
+  allowClamping?: boolean;
 }): {
   updatedResults: ExamResult[];
+  dirtyResults: ExamResult[];
   deletedResultIds: string[];
   clampedCount: number;
   reconciledCount: number;
+  skippedAmbiguousCount: number;
 } {
-  const { examResults, newMapping, targetResultIds, strategy, componentMap = {}, reconciledBy } = params;
+  const {
+    examResults,
+    newMapping,
+    targetResultIds,
+    strategy,
+    componentMap = {},
+    reconciledBy,
+    allowClamping = strategy !== 'lossless_only'
+  } = params;
   const targetSet = new Set(targetResultIds);
   const newSchema = getActiveAssessmentSchema(newMapping);
   const allKeys: AssessmentComponentKey[] = ['cq', 'mcq', 'practical', 'continuous', 'cw', 'ct'];
   const nowIso = new Date().toISOString();
 
   if (strategy === 'keep_untouched' || targetSet.size === 0) {
-    return { updatedResults: examResults, deletedResultIds: [], clampedCount: 0, reconciledCount: 0 };
+    return {
+      updatedResults: examResults,
+      dirtyResults: [],
+      deletedResultIds: [],
+      clampedCount: 0,
+      reconciledCount: 0,
+      skippedAmbiguousCount: 0
+    };
   }
 
   if (strategy === 'reset_for_reentry') {
@@ -470,17 +655,39 @@ export function applyAssessmentReconciliationPlan(params: {
     });
     return {
       updatedResults: remaining,
+      dirtyResults: [],
       deletedResultIds,
       clampedCount: 0,
-      reconciledCount: deletedResultIds.length
+      reconciledCount: deletedResultIds.length,
+      skippedAmbiguousCount: 0
     };
   }
 
   let clampedCount = 0;
   let reconciledCount = 0;
+  let skippedAmbiguousCount = 0;
+  const dirtyResults: ExamResult[] = [];
 
   const updatedResults = examResults.map((r) => {
     if (!targetSet.has(r.id)) return r;
+
+    if (strategy === 'lossless_only' && !r.isAbsent && !r.isWithheld) {
+      // Check if this row has any non-zero obsolete marks or overflow marks that would be lost
+      const hasDestructiveImpact = allKeys.some((k) => {
+        const val = getResultComponentValue(r, k);
+        if (val === undefined || val === null || Number(val) <= 0) return false;
+        const maxAllowed = newSchema.components[k] ?? 0;
+        if (maxAllowed === 0) {
+          return !(k === 'continuous' && newSchema.isContinuous);
+        }
+        return Number(val) > maxAllowed;
+      });
+      if (hasDestructiveImpact) {
+        skippedAmbiguousCount += 1;
+        return r;
+      }
+    }
+
     reconciledCount += 1;
 
     let next: ExamResult = {
@@ -491,7 +698,10 @@ export function applyAssessmentReconciliationPlan(params: {
       reconciledBy
     };
 
-    if (r.isAbsent || r.isWithheld) return next;
+    if (r.isAbsent || r.isWithheld) {
+      dirtyResults.push(next);
+      return next;
+    }
 
     if (strategy === 'map_and_merge') {
       // First apply component remappings (e.g., old mcq -> cw)
@@ -505,8 +715,8 @@ export function applyAssessmentReconciliationPlan(params: {
             const existingDest = Number(getResultComponentValue(next, destKey) ?? 0);
             const merged = existingDest + Number(oldVal);
             const maxDest = newSchema.components[destKey]!;
-            const finalVal = merged > maxDest ? maxDest : merged;
-            if (merged > maxDest) clampedCount += 1;
+            const finalVal = merged > maxDest && allowClamping ? maxDest : merged;
+            if (merged > maxDest && allowClamping) clampedCount += 1;
             next = setResultComponentValue(next, destKey, finalVal);
           }
           // Clear obsolete source component if it is no longer active
@@ -517,18 +727,18 @@ export function applyAssessmentReconciliationPlan(params: {
       }
     }
 
-    // Clear all obsolete components and clamp any active components exceeding new max
+    // Clear obsolete components (only when strategy permits) and optionally clamp active components exceeding new max
     let recomputedTotal = 0;
     allKeys.forEach((k) => {
       const maxAllowed = newSchema.components[k] ?? 0;
       const val = getResultComponentValue(next, k);
       if (maxAllowed === 0) {
-        if (val !== undefined) {
+        if (val !== undefined && strategy !== 'lossless_only') {
           next = setResultComponentValue(next, k, undefined);
         }
       } else if (val !== undefined && val !== null) {
         const numVal = Number(val);
-        if (numVal > maxAllowed) {
+        if (numVal > maxAllowed && allowClamping) {
           clampedCount += 1;
           next = setResultComponentValue(next, k, maxAllowed);
           recomputedTotal += maxAllowed;
@@ -545,13 +755,16 @@ export function applyAssessmentReconciliationPlan(params: {
     next.total = recomputedTotal;
     next.totalMarks = recomputedTotal;
     next.totalMarksObtained = recomputedTotal;
+    dirtyResults.push(next);
     return next;
   });
 
   return {
     updatedResults,
+    dirtyResults,
     deletedResultIds: [],
     clampedCount,
-    reconciledCount
+    reconciledCount,
+    skippedAmbiguousCount
   };
 }

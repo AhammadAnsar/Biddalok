@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   calculateStudentExamSummary,
@@ -212,11 +213,13 @@ describe('3. Marks Deletion Persistence & Resurrection Prevention', () => {
     const entry1 = makeResult('st1', 'sub_1', 55, 25);
     const entry2 = makeResult('st2', 'sub_1', 60, 20);
 
-    useAppStore.getState().saveExamResults([entry1, entry2]);
+    const res1 = await useAppStore.getState().saveExamResults([entry1, entry2]);
+    expect(res1.success).toBe(true);
     expect(useAppStore.getState().examResults).toHaveLength(2);
 
     // Clear st1's mark while keeping st2 untouched
-    useAppStore.getState().saveExamResults([entry2], [entry1.id]);
+    const res2 = await useAppStore.getState().saveExamResults([entry2], [entry1.id]);
+    expect(res2.success).toBe(true);
 
     const remaining = useAppStore.getState().examResults;
     expect(remaining).toHaveLength(1);

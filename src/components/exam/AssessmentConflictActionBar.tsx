@@ -20,6 +20,8 @@ import { toBengaliNumber } from '../../utils/bengaliUtils';
 interface AssessmentConflictActionBarProps {
   examId: string;
   classId?: string;
+  className?: string;
+  studentIds?: string[];
   subjects: (SubjectItem | CurriculumSubjectMapping)[];
   conflicts: UnreconciledExamSubjectConflict[];
   isBn: boolean;
@@ -34,6 +36,8 @@ interface AssessmentConflictActionBarProps {
 export const AssessmentConflictActionBar: React.FC<AssessmentConflictActionBarProps> = ({
   examId,
   classId,
+  className,
+  studentIds,
   subjects,
   conflicts,
   isBn,
@@ -48,6 +52,7 @@ export const AssessmentConflictActionBar: React.FC<AssessmentConflictActionBarPr
     mode: 'all' | 'single';
     conflict?: UnreconciledExamSubjectConflict;
   } | null>(null);
+  const [allowOverflowClamp, setAllowOverflowClamp] = useState(false);
   const [resolutionMessage, setResolutionMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -70,15 +75,20 @@ export const AssessmentConflictActionBar: React.FC<AssessmentConflictActionBarPr
 
     const res = autoFixExamAssessmentConflicts({
       examId,
+      classId,
+      className,
+      studentIds,
       subjects,
       targetSubjectIds,
+      allowClamping: allowOverflowClamp,
       reason:
         confirmTarget.mode === 'single' && confirmTarget.conflict
-          ? `Auto-fix ${confirmTarget.conflict.subjectName}`
-          : `Auto-fix all (${targetSubjectIds.length} subjects)`
+          ? `Reconcile ${confirmTarget.conflict.subjectName}`
+          : `Reconcile all (${targetSubjectIds.length} subjects)`
     });
 
     setConfirmTarget(null);
+    setAllowOverflowClamp(false);
 
     if (!res.success) {
       setErrorMessage(res.error || (isBn ? 'অটো-ফিক্স সম্পন্ন করা যায়নি।' : 'Auto-fix failed.'));
@@ -309,6 +319,20 @@ export const AssessmentConflictActionBar: React.FC<AssessmentConflictActionBarPr
                     : 'Valid marks and published exams remain protected, with a recovery snapshot and audit log saved.'}
                 </li>
               </ul>
+
+              <label className="flex items-start gap-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowOverflowClamp}
+                  onChange={(e) => setAllowOverflowClamp(e.target.checked)}
+                  className="mt-0.5 rounded border-amber-400 text-emerald-600"
+                />
+                <span className="text-[11px] text-amber-950 leading-snug">
+                  {isBn
+                    ? 'পূর্ণমান অতিক্রম করা নম্বরগুলো সর্বোচ্চ অনুমোদিত পূর্ণমানে সামঞ্জস্য করার অনুমতি দিন (আনচেক রাখলে অতিরিক্ত নম্বর ম্যানুয়াল রিভিউয়ের জন্য অপরিবর্তিত থাকবে)।'
+                    : 'Explicitly allow clamping marks that exceed max marks (leave unchecked to preserve overflow marks unchanged for manual review).'}
+                </span>
+              </label>
             </div>
 
             <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">

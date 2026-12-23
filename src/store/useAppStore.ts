@@ -649,6 +649,11 @@ export interface AppState {
   examId: string;
   subjects: (SubjectItem | CurriculumSubjectMapping)[];
   targetSubjectIds?: string[];
+  classId?: string;
+  className?: string;
+  studentIds?: string[];
+  strategy?: ReconciliationStrategy;
+  allowClamping?: boolean;
   reason?: string;
  }) => {
   success: boolean;
@@ -665,7 +670,7 @@ export interface AppState {
  deleteExamResult: (id: string) => void;
  bulkAddExamResults: (results: ExamResult[]) => void;
  bulkUpdateExamResults: (results: ExamResult[]) => void;
- saveExamResults: (results: ExamResult[], deletedIds?: string[]) => void;
+ saveExamResults: (results: ExamResult[], deletedIds?: string[]) => Promise<{ success: boolean; persistedCount: number; deletedCount: number; error?: string }>;
  bulkDeleteExamResults: (ids: string[]) => void;
  clearAllExamResults: () => void;
 
@@ -4870,39 +4875,93 @@ export const useAppStore = create<AppState>()(
  bulkUpdateExamResults: (results) => {
  set((state) => {
  const updatedMap = new Map((results || []).map(r => [r.id, r]));
+ const dirtyUpdated: ExamResult[] = [];
  const updatedResults = (state.examResults || []).map(r => {
  const updated = updatedMap.get(r.id);
  if (updated) {
- return linkExamResultIds({ ...r, ...updated }, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions });
+ const next = linkExamResultIds({ ...r, ...updated }, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions });
+ dirtyUpdated.push(next);
+ return next;
  }
  return r;
  });
- safePersist('examResults', 'sync', syncExamResultsToDexie(updatedResults));
+ if (dirtyUpdated.length > 0) {
+ safePersist('examResults', 'sync', syncExamResultsToDexie(dirtyUpdated));
+ }
  return { examResults: updatedResults };
  });
  },
- saveExamResults: (results, deletedIds = []) => {
- const uniqueDeletedIds = Array.from(new Set((deletedIds || []).filter(Boolean)));
- if (uniqueDeletedIds.length > 0) {
-   safePersist('examResults', 'delete', deleteExamResultsFromDexie(uniqueDeletedIds));
- }
- set((state) => {
-   const deleteSet = new Set(uniqueDeletedIds);
-   const linked = results.map(r => linkExamResultIds(r, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions }));
-   const current = (state.examResults || []).filter(r => !deleteSet.has(r.id));
-   linked.forEach(res => {
-     const idx = current.findIndex(r => r.id === res.id || (r.examId === res.examId && r.subjectId === res.subjectId && r.studentId === res.studentId));
-     if (idx >= 0) {
-       current[idx] = { ...current[idx], ...res };
-     } else {
-       current.unshift(res);
+ saveExamResults: async (results, deletedIds = []) => {
+ const state = get();
+ const linked = (results || []).map(r =>
+   linkExamResultIds(r, {
+     classes: state.academicClasses,
+     groups: state.academicGroups,
+     sessions: state.academicSessions
+   })
+ );
+
+ // Deduplicate legacy vs canonical IDs for the same (examId, studentId, subjectId)
+ // so saving a canonical row atomically deletes & tombstones any superseded legacy duplicate.
+ const supersededLegacyIds: string[] = [];
+ const deleteSet = new Set((deletedIds || []).filter(Boolean));
+ const existingList = state.examResults || [];
+
+ const nextList = existingList.filter(r => !deleteSet.has(r.id));
+ linked.forEach(res => {
+   const matchingIndices: number[] = [];
+   nextList.forEach((r, idx) => {
+     const sameId = r.id === res.id;
+     const sameLogicalKey =
+       r.examId === res.examId &&
+       r.studentId === res.studentId &&
+       (r.subjectId === res.subjectId ||
+         (res.subjectCode &&
+           r.subjectCode === res.subjectCode &&
+           (!res.classId || !r.classId || r.classId === res.classId)));
+     if (sameId || sameLogicalKey) {
+       matchingIndices.push(idx);
      }
    });
-   if (linked.length > 0) {
-     safePersist('examResults', 'sync', syncExamResultsToDexie(linked));
+
+   if (matchingIndices.length > 0) {
+     const primaryIdx = matchingIndices[0];
+     const primaryRow = nextList[primaryIdx];
+     if (primaryRow.id && primaryRow.id !== res.id) {
+       supersededLegacyIds.push(primaryRow.id);
+     }
+     // Remove any extra legacy duplicates
+     for (let i = matchingIndices.length - 1; i >= 1; i--) {
+       const dup = nextList[matchingIndices[i]];
+       if (dup?.id && dup.id !== res.id) supersededLegacyIds.push(dup.id);
+       nextList.splice(matchingIndices[i], 1);
+     }
+     nextList[primaryIdx] = { ...primaryRow, ...res };
+   } else {
+     nextList.unshift(res);
    }
-   return { examResults: current };
  });
+
+ const allDeletedIds = Array.from(new Set([...Array.from(deleteSet), ...supersededLegacyIds]));
+
+ try {
+   if (allDeletedIds.length > 0) {
+     await deleteExamResultsFromDexie(allDeletedIds, { throwOnError: true });
+   }
+   if (linked.length > 0) {
+     await syncExamResultsToDexie(linked, { throwOnError: true });
+   }
+   set({ examResults: nextList });
+   return { success: true, persistedCount: linked.length, deletedCount: allDeletedIds.length };
+ } catch (err: any) {
+   console.error('[saveExamResults] Durable persistence failed:', err);
+   return {
+     success: false,
+     persistedCount: 0,
+     deletedCount: 0,
+     error: err?.message || 'Failed to persist marks to database.'
+   };
+ }
  },
  bulkDeleteExamResults: (ids) => {
  safePersist('examResults', 'delete', deleteExamResultsFromDexie(ids));
@@ -5186,7 +5245,9 @@ export const useAppStore = create<AppState>()(
    if (outcome.deletedResultIds.length > 0) {
      safePersist('examResults', 'delete', deleteExamResultsFromDexie(outcome.deletedResultIds));
    }
-   safePersist('examResults', 'sync', syncExamResultsToDexie(outcome.updatedResults));
+   if (outcome.dirtyResults.length > 0) {
+     safePersist('examResults', 'sync', syncExamResultsToDexie(outcome.dirtyResults));
+   }
    set((s) => ({
      examResults: outcome.updatedResults,
      examMarksDeletionSnapshots: [snap, ...(s.examMarksDeletionSnapshots || [])].slice(0, 20)
@@ -5256,7 +5317,11 @@ export const useAppStore = create<AppState>()(
    examId: params.examId,
    subjects: params.subjects,
    examResults: state.examResults || [],
-   masterSubjects: state.masterSubjects || []
+   masterSubjects: state.masterSubjects || [],
+   classId: params.classId,
+   className: params.className,
+   academicClasses: state.academicClasses || [],
+   studentIds: params.studentIds
  });
  const targetSet = params.targetSubjectIds ? new Set(params.targetSubjectIds) : null;
  const selectedConflicts = targetSet
@@ -5281,21 +5346,29 @@ export const useAppStore = create<AppState>()(
  const snapshotId = generateId('emds_');
 
  let workingResults = state.examResults || [];
+ const dirtyById = new Map<string, ExamResult>();
  let totalReconciled = 0;
  let totalClamped = 0;
+
+ const resolvedStrategy = params.strategy || 'clear_obsolete';
+ const resolvedAllowClamping = params.allowClamping !== undefined ? params.allowClamping : resolvedStrategy !== 'lossless_only';
 
  selectedConflicts.forEach((conflict) => {
    const outcome = applyAssessmentReconciliationPlan({
      examResults: workingResults,
      newMapping: conflict.subject as CurriculumSubjectMapping,
      targetResultIds: conflict.affectedResultIds,
-     strategy: 'clear_obsolete',
+     strategy: resolvedStrategy,
+     allowClamping: resolvedAllowClamping,
      reconciledBy: actor
    });
    workingResults = outcome.updatedResults;
+   outcome.dirtyResults.forEach((dr) => dirtyById.set(dr.id, dr));
    totalReconciled += outcome.reconciledCount;
    totalClamped += outcome.clampedCount;
  });
+
+ const dirtyList = Array.from(dirtyById.values());
 
  const snap: ExamMarksDeletionSnapshot = {
    id: snapshotId,
@@ -5306,7 +5379,7 @@ export const useAppStore = create<AppState>()(
      sessionId: targetExam?.year || '',
      examId: params.examId,
      examName: targetExam?.name || params.examId,
-     className: (selectedConflicts[0]?.subject as CurriculumSubjectMapping)?.className || '',
+     className: params.className || (selectedConflicts[0]?.subject as CurriculumSubjectMapping)?.className || '',
      sectionName: 'All',
      subjectId: selectedConflicts.map((c) => c.subjectId).join(','),
      subjectName: selectedConflicts.map((c) => c.subjectName).join(', ')
@@ -5315,7 +5388,9 @@ export const useAppStore = create<AppState>()(
    deletedEntries: previousEntries
  };
 
- safePersist('examResults', 'sync', syncExamResultsToDexie(workingResults));
+ if (dirtyList.length > 0) {
+   safePersist('examResults', 'sync', syncExamResultsToDexie(dirtyList));
+ }
  set((s) => ({
    examResults: workingResults,
    examMarksDeletionSnapshots: [snap, ...(s.examMarksDeletionSnapshots || [])].slice(0, 20)
