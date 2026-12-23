@@ -110,6 +110,7 @@
   "overrides": {
     "@electron/asar": "^4.3.4",
     "@electron/universal": "^3.0.6",
+    "axios": "^1.23.0",
     "glob": "^14.0.9",
     "minimatch": "^11.0.12",
     "node-gyp": "^13.2.0",
