@@ -102,10 +102,12 @@ export const InternalExamActivities: React.FC<InternalExamActivitiesProps> = ({
   const subjectOptions = useMemo(() => {
     const names = new Set<string>();
     (curriculumMappings || []).forEach((m) => {
+      if (m.isActive === false) return;
       const label = isBn ? m.nameBn || m.name : m.name;
       if (label) names.add(label);
     });
     (subjects || []).forEach((s) => {
+      if (s.isActive === false) return;
       const label = isBn ? s.nameBn || s.name : s.name;
       if (label) names.add(label);
     });

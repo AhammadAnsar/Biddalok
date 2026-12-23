@@ -56,10 +56,12 @@ export const OtherExamModule: React.FC = () => {
     return findClass(selectedClass, academicClasses);
   }, [selectedClass, academicClasses]);
 
-  // Subjects for class
+  // Active subjects for class
   const classSubjects = useMemo(() => {
     if (!currentClassObj) return [];
-    return (curriculumMappings || []).filter(m => m.classId === currentClassObj.id || m.className === selectedClass);
+    return (curriculumMappings || []).filter(
+      m => m.isActive !== false && (m.classId === currentClassObj.id || m.className === selectedClass)
+    );
   }, [currentClassObj, curriculumMappings, selectedClass]);
 
   // Filter students (active only)

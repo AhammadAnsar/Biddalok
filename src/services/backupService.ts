@@ -245,6 +245,7 @@ const DATABASE_PROVIDER_MIRRORED_SETTINGS_KEYS: ReadonlyArray<string> = [
   'examTerms',
   'rooms',
   'gradingRules',
+  'curriculumMappings',
   'admitCardSettings',
   'marksheetSettings',
   'learnedLocations',
@@ -1291,6 +1292,13 @@ async function synchronizePostRestoreStores(
 
   if (options.isBareDesktopMock) {
     return;
+  }
+
+  // Re-project active subjects[] strictly from restored curriculumMappings (excluding inactive/deleted)
+  try {
+    useAppStore.getState().syncCurriculumToExamSubjects();
+  } catch {
+    // non-fatal
   }
 
   const updatedStoreState = useAppStore.getState() as any;

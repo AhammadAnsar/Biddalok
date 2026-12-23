@@ -366,7 +366,14 @@ class Orchestrator {
         if (dexieData.curriculums && dexieData.curriculums.length > 0) patch.curriculums = dexieData.curriculums;
         {
           const curriculumTombstones = await getCurriculumMappingTombstones();
-          const rawMappings = (dexieData.curriculumMappings && dexieData.curriculumMappings.length > 0)
+          let sqliteMappings: any[] | null = null;
+          try {
+            const fromDb = await DatabaseProvider.getSettings('curriculumMappings');
+            if (Array.isArray(fromDb) && fromDb.length > 0) sqliteMappings = fromDb;
+          } catch {}
+          const rawMappings = (sqliteMappings && sqliteMappings.length > 0)
+            ? sqliteMappings
+            : (dexieData.curriculumMappings && dexieData.curriculumMappings.length > 0)
             ? dexieData.curriculumMappings
             : currentStore.curriculumMappings;
           const rawMasterSubs = (dexieData.masterSubjects && dexieData.masterSubjects.length > 0)
@@ -407,7 +414,7 @@ class Orchestrator {
           } else {
             patch.curriculumMappings = currCheck.curriculumMappings;
             patch.masterSubjects = currCheck.masterSubjects;
-            if (currCheck.didUpgrade) {
+            if (currCheck.didUpgrade || currCheck.curriculumMappings.length !== (dexieData.curriculumMappings?.length || 0)) {
               await syncMasterSubjectsToDexie(currCheck.masterSubjects).catch(() => {});
               await syncCurriculumMappingsToDexie(currCheck.curriculumMappings).catch(() => {});
             }

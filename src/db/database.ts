@@ -1409,11 +1409,29 @@ export async function deleteCurriculumMappingFromDexie(id: string, canonicalKey?
 }
 
 export async function syncCurriculumMappingsToDexie(mappings: CurriculumSubjectMapping[]): Promise<void> {
-  if (!mappings || mappings.length === 0) return;
+  if (!Array.isArray(mappings)) return;
   try {
-    await db.curriculumMappings.bulkPut(mappings);
+    await db.transaction('rw', db.curriculumMappings, async () => {
+      const keepIds = new Set(mappings.map(m => m.id).filter(Boolean));
+      const existingKeys = (await db.curriculumMappings.toCollection().primaryKeys()) as string[];
+      const staleIds = existingKeys.filter(k => !keepIds.has(k));
+      if (staleIds.length > 0) {
+        await db.curriculumMappings.bulkDelete(staleIds);
+      }
+      if (mappings.length > 0) {
+        await db.curriculumMappings.bulkPut(mappings);
+      }
+    });
   } catch (err) {
-    console.warn('[DexieSync] Failed to bulk put curriculum mappings:', err);
+    console.warn('[DexieSync] Failed to sync curriculum mappings:', err);
+  }
+
+  // Durable mirror to Electron SQLite system_settings so desktop restarts stay 100% consistent
+  try {
+    const { DatabaseProvider } = await import('./DatabaseProvider');
+    await DatabaseProvider.saveSettings('curriculumMappings', mappings);
+  } catch {
+    // non-fatal in web/test environments without SQLite
   }
 }
 

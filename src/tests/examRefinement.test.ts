@@ -25,7 +25,23 @@ import {
 
 describe('Examination Module Refinement — Unit & Integration Tests', () => {
   it('orders Class 6–8 subjects in canonical 1–10 sequence with Continuous Assessment strictly after regular subjects', () => {
-    const class6Mappings = defaultCurriculumMappings.filter((m) => m.classId === 'cls_six');
+    const baseClass6 = defaultCurriculumMappings.filter((m) => m.classId === 'cls_six');
+    const selectedCa: CurriculumSubjectMapping = {
+      id: 'csm_six_134',
+      curriculumId: 'curr_nctb_2012',
+      classId: 'cls_six',
+      className: 'Six',
+      subjectCode: '134',
+      name: 'Agriculture Studies',
+      nameBn: 'কৃষিশিক্ষা',
+      subjectType: 'continuous_assessment',
+      electiveGroupId: 'continuous_elective_6_8',
+      fullMarks: 50,
+      passMarks: 17,
+      passLogic: 'continuous_non_gpa',
+      isActive: true
+    };
+    const class6Mappings = [...baseClass6, selectedCa];
     expect(class6Mappings.length).toBeGreaterThan(10);
     // Shuffle the order to simulate out-of-order DB reads
     const reversed = [...class6Mappings].reverse();

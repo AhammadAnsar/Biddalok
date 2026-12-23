@@ -484,9 +484,14 @@ describe('Institution-specific Curriculum & Subject Management', () => {
     expect(summaryA.subjectReports.some((r) => ((r.subject as any).subjectCode || (r.subject as any).code) === '134')).toBe(false);
 
     // Class 7 CA select-1 isolation: Student C = Agriculture (134), Student D = Home Science (151)
-    const class7Pool = activated.curriculumMappings.filter(
+    const baseClass7 = activated.curriculumMappings.filter(
       (m) => m.curriculumId === 'curr_nctb_2012' && m.classId === 'cls_7'
     );
+    const class7Pool: any[] = [
+      ...baseClass7,
+      { id: 'ca_7_134', curriculumId: 'curr_nctb_2012', classId: 'cls_7', className: 'Class 7', subjectCode: '134', name: 'Agriculture Studies', nameBn: 'কৃষিশিক্ষা', subjectType: 'continuous_assessment', electiveGroupId: 'continuous_elective_6_8', fullMarks: 50, passMarks: 17, passLogic: 'continuous_non_gpa', isActive: true },
+      { id: 'ca_7_151', curriculumId: 'curr_nctb_2012', classId: 'cls_7', className: 'Class 7', subjectCode: '151', name: 'Home Science', nameBn: 'গার্হস্থ্যবিজ্ঞান', subjectType: 'continuous_assessment', electiveGroupId: 'continuous_elective_6_8', fullMarks: 50, passMarks: 17, passLogic: 'continuous_non_gpa', isActive: true }
+    ];
     const stuC: any = { id: 'stu_7c', class: 'Class 7', classId: 'cls_7', religion: 'Islam', subjectSelection: { continuousAssessmentCode: '134' } };
     const stuD: any = { id: 'stu_7d', class: 'Class 7', classId: 'cls_7', religion: 'Islam', subjectSelection: { continuousAssessmentCode: '151' } };
 

@@ -221,7 +221,7 @@ import {
  ALL_CURRICULUM_DEFINITIONS,
  COMPLETE_MASTER_SUBJECT_DIRECTORY
 } from '../data/curriculumCatalogMaster';
-import { buildAutomaticCurriculumActivation, resolveActiveCurriculumIdsForProfile } from '../services/curriculumActivationService';
+import { buildAutomaticCurriculumActivation, resolveActiveCurriculumIdsForProfile, reconcileSingleActiveCaSelection, SingleCaSelectionOutcome } from '../services/curriculumActivationService';
 
 import { 
  linkStudentIds, 
@@ -570,6 +570,13 @@ export interface AppState {
  updateCurriculumMapping: (id: string, mapping: Partial<CurriculumSubjectMapping>) => void;
  deleteCurriculumMapping: (id: string) => void;
  setClassActiveContinuousSubjects: (curriculumId: string, className: string, activeMappingIds: string[]) => void;
+ selectSingleClassCaSubject: (params: {
+   curriculumId: string;
+   classId?: string;
+   className: string;
+   masterSubject: MasterSubject;
+   confirmReplacement?: boolean;
+ }) => SingleCaSelectionOutcome;
  bulkAddCurriculumMappings: (mappings: CurriculumSubjectMapping[]) => void;
  cloneCurriculumClassMappings: (sourceClassId: string, targetClassId: string, curriculumId: string) => void;
  resetCurriculumToDefault: () => void;
@@ -4619,11 +4626,13 @@ export const useAppStore = create<AppState>()(
  setClassActiveContinuousSubjects: (curriculumId, className, activeMappingIds) =>
  set((state) => {
  const list = state.curriculumMappings || defaultCurriculumMappings;
- const activeSet = new Set(activeMappingIds);
+ // Enforce Single-Active-CA invariant: at most 1 active CA subject per class
+ const singleActiveId = activeMappingIds.length > 0 ? activeMappingIds[0] : null;
  const isCaMapping = (m: CurriculumSubjectMapping) =>
    m.subjectType === 'continuous_assessment' ||
    m.passLogic === 'continuous_non_gpa' ||
-   m.category === 'continuous_assessment';
+   m.category === 'continuous_assessment' ||
+   m.electiveGroupId === 'continuous_elective_6_8';
 
  const next = list.map(m => {
    if (m.curriculumId !== curriculumId) return m;
@@ -4631,7 +4640,7 @@ export const useAppStore = create<AppState>()(
    if (!sameClass || !isCaMapping(m)) return m;
    return {
      ...m,
-     isActive: activeSet.has(m.id)
+     isActive: singleActiveId !== null && m.id === singleActiveId
    };
  });
 
@@ -4643,6 +4652,38 @@ export const useAppStore = create<AppState>()(
 
  return { curriculumMappings: next, subjects: syncedSubjects };
  }),
+ selectSingleClassCaSubject: (params) => {
+   const state = get();
+   const outcome = reconcileSingleActiveCaSelection({
+     curriculumId: params.curriculumId,
+     classId: params.classId,
+     className: params.className,
+     masterSubject: params.masterSubject,
+     existingMappings: state.curriculumMappings || defaultCurriculumMappings,
+     academicClasses: state.academicClasses || [],
+     examResults: state.examResults || [],
+     examTerms: state.examTerms || [],
+     confirmReplacement: params.confirmReplacement,
+   });
+
+   if (!outcome.applied || !outcome.nextMappings) {
+     return outcome;
+   }
+
+   const { deduplicated: next } = deduplicateCurriculumMappings(outcome.nextMappings);
+   if (outcome.activatedMapping) {
+     const activatedKey = computeCanonicalCurriculumMappingKey(outcome.activatedMapping);
+     safePersist('curriculums', 'clearTombstone', clearCurriculumMappingTombstones([outcome.activatedMapping.id, activatedKey]));
+   }
+   safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
+
+   const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
+   const relevantMappings = next.filter(m => m.curriculumId === activeCurr);
+   const syncedSubjects = mapCurriculumMappingsToSubjects(relevantMappings, state.academicClasses, state.academicGroups);
+
+   set({ curriculumMappings: next, subjects: syncedSubjects });
+   return { ...outcome, nextMappings: next };
+ },
  bulkAddCurriculumMappings: (mappings) =>
  set((state) => {
  const clearKeys = mappings.flatMap(m => [m.id, computeCanonicalCurriculumMappingKey(m)]).filter(Boolean);

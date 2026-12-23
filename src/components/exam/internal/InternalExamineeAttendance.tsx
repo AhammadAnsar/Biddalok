@@ -88,10 +88,12 @@ export const InternalExamineeAttendance: React.FC<InternalExamineeAttendanceProp
     return findClass(selectedClass, academicClasses);
   }, [selectedClass, academicClasses]);
 
-  // Available subjects for selected class
+  // Available active subjects for selected class (canonical active resolver)
   const classSubjects = useMemo(() => {
     if (!currentClassObj) return [];
-    return (curriculumMappings || []).filter(m => m.classId === currentClassObj.id || m.className === selectedClass);
+    return (curriculumMappings || []).filter(
+      m => m.isActive !== false && (m.classId === currentClassObj.id || m.className === selectedClass)
+    );
   }, [currentClassObj, curriculumMappings, selectedClass]);
 
   // Default subject selection

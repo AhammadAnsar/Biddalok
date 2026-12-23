@@ -647,3 +647,311 @@ export function validateStudentSubjectSelection(params: {
 
   return { valid: errors.length === 0, errors };
 }
+
+// ============================================================================
+// CANONICAL SINGLE-ACTIVE CONTINUOUS ASSESSMENT (CA) LIFECYCLE ENGINE
+// ============================================================================
+
+export function isCaSubjectMapping(m: Pick<CurriculumSubjectMapping, 'subjectType' | 'passLogic' | 'category' | 'electiveGroupId'>): boolean {
+  return (
+    m.subjectType === 'continuous_assessment' ||
+    m.passLogic === 'continuous_non_gpa' ||
+    m.category === 'continuous_assessment' ||
+    m.electiveGroupId === 'continuous_elective_6_8'
+  );
+}
+
+/**
+ * Determines whether a (curriculum, class) supports class-wise Single-Active Continuous Assessment
+ * subject selection from the Master Subject Directory.
+ */
+export function isClassEligibleForSingleCaSelection(
+  curriculumId: string,
+  className: string,
+  classId?: string
+): boolean {
+  const token = `${classId || ''} ${className || ''}`.toLowerCase();
+  const isClass6To8 =
+    /cls_(six|seven|eight|6|7|8|dak_6|dak_7|dak_8)\b/i.test(token) ||
+    /\b(class\s*[678]|dakhil\s*[678]|six|seven|eight)\b/i.test(token) ||
+    /(ষষ্ঠ|সপ্তম|অষ্টম|৬ষ্ঠ|৭ম|৮ম)/.test(token);
+
+  if (curriculumId === 'curr_nctb_2012' || curriculumId === 'curr_bmeb_dakhil') {
+    return isClass6To8;
+  }
+  return false;
+}
+
+/**
+ * Dynamically resolves eligible Continuous Assessment master subjects for a given
+ * curriculum and class from the Master Subject Directory (zero hardcoded UI lists).
+ */
+export function getEligibleMasterCaSubjects(params: {
+  curriculumId: string;
+  className: string;
+  classId?: string;
+  masterSubjects: MasterSubject[];
+}): MasterSubject[] {
+  const { curriculumId, className, classId, masterSubjects } = params;
+  const source = (masterSubjects && masterSubjects.length > 0)
+    ? masterSubjects
+    : COMPLETE_MASTER_SUBJECT_DIRECTORY;
+
+  if (!isClassEligibleForSingleCaSelection(curriculumId, className, classId)) {
+    return [];
+  }
+
+  const allowedCodes: readonly string[] =
+    curriculumId === 'curr_bmeb_dakhil'
+      ? DAKHIL_CLASS_6_8_CA_CODES
+      : SECONDARY_CLASS_6_8_CA_CODES;
+
+  const byCode = new Map<string, MasterSubject>();
+  for (const ms of source) {
+    if (ms.isActive === false) continue;
+    const code = String(ms.code || '').trim();
+    if (!code) continue;
+    if (allowedCodes.includes(code) || ms.category === 'continuous_assessment') {
+      if (allowedCodes.includes(code)) {
+        byCode.set(code, ms);
+      }
+    }
+  }
+
+  // Fallback to canonical master catalog for any permitted code not yet present in store masterSubjects
+  for (const code of allowedCodes) {
+    if (!byCode.has(code)) {
+      const def = COMPLETE_MASTER_SUBJECT_DIRECTORY.find(m => m.code === code);
+      if (def) byCode.set(code, def);
+    }
+  }
+
+  return allowedCodes
+    .map(code => byCode.get(code))
+    .filter((m): m is MasterSubject => Boolean(m));
+}
+
+export interface ClassCaAuditState {
+  eligible: boolean;
+  status: 'not_applicable' | 'none' | 'single' | 'multiple';
+  activeCaMappings: CurriculumSubjectMapping[];
+  inactiveCaMappings: CurriculumSubjectMapping[];
+}
+
+/**
+ * Audits a class's current CA assignment state.
+ * For upgraded installations with 2+ active CA mappings, returns `status: 'multiple'`
+ * so the UI requires explicit user selection instead of silently picking one.
+ */
+export function auditClassCaSelectionState(params: {
+  curriculumId: string;
+  classId?: string;
+  className: string;
+  curriculumMappings: CurriculumSubjectMapping[];
+  academicClasses: AcademicClass[];
+}): ClassCaAuditState {
+  const { curriculumId, classId, className, curriculumMappings, academicClasses } = params;
+  const eligible = isClassEligibleForSingleCaSelection(curriculumId, className, classId);
+
+  const classCa = (curriculumMappings || []).filter(m => {
+    if (m.curriculumId !== curriculumId) return false;
+    if (!isCaSubjectMapping(m)) return false;
+    if (classId && m.classId === classId) return true;
+    const matchedCls = findClass(m.classId || m.className, academicClasses);
+    const targetCls = findClass(classId || className, academicClasses);
+    if (matchedCls && targetCls) return matchedCls.id === targetCls.id;
+    return m.className.toLowerCase() === className.toLowerCase();
+  });
+
+  const activeCaMappings = classCa.filter(m => m.isActive !== false);
+  const inactiveCaMappings = classCa.filter(m => m.isActive === false);
+
+  if (!eligible && classCa.length === 0) {
+    return { eligible: false, status: 'not_applicable', activeCaMappings: [], inactiveCaMappings: [] };
+  }
+  const status: ClassCaAuditState['status'] =
+    activeCaMappings.length === 0
+      ? 'none'
+      : activeCaMappings.length === 1
+      ? 'single'
+      : 'multiple';
+
+  return { eligible: eligible || classCa.length > 0, status, activeCaMappings, inactiveCaMappings };
+}
+
+export interface SingleCaSelectionOutcome {
+  applied: boolean;
+  requiresConfirmation?: boolean;
+  impactedMarkCount?: number;
+  impactedStudentCount?: number;
+  previousActiveSubjects?: { id: string; code: string; name: string; nameBn: string }[];
+  nextMappings?: CurriculumSubjectMapping[];
+  activatedMapping?: CurriculumSubjectMapping;
+  deactivatedIds?: string[];
+}
+
+/**
+ * Service-layer invariant enforcement: guarantees EXACTLY ONE active CA subject per applicable class.
+ * - Atomically deactivates any previous active CA mapping(s) without deleting historical marks or published snapshots.
+ * - Detects existing marks on the replaced CA subject and requires explicit confirmation (never silently transfers marks).
+ */
+export function reconcileSingleActiveCaSelection(params: {
+  curriculumId: string;
+  classId?: string;
+  className: string;
+  masterSubject: MasterSubject;
+  existingMappings: CurriculumSubjectMapping[];
+  academicClasses: AcademicClass[];
+  examResults?: { examId?: string; studentId: string; subjectId?: string; subjectCode?: string; classId?: string; className?: string }[];
+  examTerms?: { id: string; status?: string; isPublished?: boolean }[];
+  confirmReplacement?: boolean;
+}): SingleCaSelectionOutcome {
+  const {
+    curriculumId,
+    classId,
+    className,
+    masterSubject,
+    existingMappings,
+    academicClasses,
+    examResults = [],
+    examTerms = [],
+    confirmReplacement = false,
+  } = params;
+
+  const targetCls = findClass(classId || className, academicClasses);
+  const resolvedClassId = targetCls?.id || classId || `cls_${className.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+  const resolvedClassName = targetCls?.name || className;
+
+  const audit = auditClassCaSelectionState({
+    curriculumId,
+    classId: resolvedClassId,
+    className: resolvedClassName,
+    curriculumMappings: existingMappings,
+    academicClasses,
+  });
+
+  const previousOtherActive = audit.activeCaMappings.filter(
+    m => m.subjectCode !== masterSubject.code
+  );
+
+  // Check for existing draft/unpublished marks on any CA subject being deactivated
+  if (previousOtherActive.length > 0 && !confirmReplacement) {
+    const publishedExamIds = new Set(
+      examTerms.filter(e => e.isPublished || e.status === 'Published').map(e => e.id)
+    );
+    const prevIds = new Set(previousOtherActive.map(m => m.id));
+    const prevCodes = new Set(previousOtherActive.map(m => m.subjectCode));
+    const impactedResults = examResults.filter(r => {
+      if (r.examId && publishedExamIds.has(r.examId)) return false;
+      const matchSub =
+        (r.subjectId ? prevIds.has(r.subjectId) : false) ||
+        (r.subjectCode && prevCodes.has(r.subjectCode)) ||
+        Array.from(prevCodes).some(c => String(r.subjectId || '').endsWith(`_${c}`));
+      if (!matchSub) return false;
+      if (r.classId && targetCls) return r.classId === targetCls.id;
+      return true;
+    });
+
+    if (impactedResults.length > 0) {
+      const uniqueStudents = new Set(impactedResults.map(r => r.studentId));
+      return {
+        applied: false,
+        requiresConfirmation: true,
+        impactedMarkCount: impactedResults.length,
+        impactedStudentCount: uniqueStudents.size,
+        previousActiveSubjects: previousOtherActive.map(m => ({
+          id: m.id,
+          code: m.subjectCode,
+          name: m.name,
+          nameBn: m.nameBn,
+        })),
+      };
+    }
+  }
+
+  const deactivatedIds: string[] = [];
+  let foundTargetExisting = false;
+  let activatedMapping: CurriculumSubjectMapping | undefined;
+
+  const sameClass = (m: CurriculumSubjectMapping) => {
+    if (m.curriculumId !== curriculumId) return false;
+    if (m.classId === resolvedClassId) return true;
+    const mCls = findClass(m.classId || m.className, academicClasses);
+    if (mCls && targetCls) return mCls.id === targetCls.id;
+    return m.className.toLowerCase() === resolvedClassName.toLowerCase();
+  };
+
+  const updatedList = existingMappings.map(m => {
+    if (!sameClass(m) || !isCaSubjectMapping(m)) return m;
+    if (m.subjectCode === masterSubject.code) {
+      foundTargetExisting = true;
+      activatedMapping = {
+        ...m,
+        classId: resolvedClassId,
+        className: resolvedClassName,
+        isActive: true,
+        subjectType: 'continuous_assessment',
+        electiveGroupId: 'continuous_elective_6_8',
+        passLogic: 'continuous_non_gpa',
+        fullMarks: m.fullMarks || 50,
+        passMarks: m.passMarks || 17,
+        classWorkMarks: m.classWorkMarks ?? 20,
+        practicalMarks: (m.practicalMarks && m.practicalMarks > 0) ? m.practicalMarks : 10,
+        assignmentProjectMarks: m.assignmentProjectMarks ?? 10,
+        classTestMarks: m.classTestMarks ?? 20,
+        continuousMarks: m.continuousMarks || 50,
+        continuousBreakdown: m.continuousBreakdown || { classWork: 20, project: 10, classTest: 20 },
+      };
+      return activatedMapping;
+    }
+    if (m.isActive !== false) {
+      deactivatedIds.push(m.id);
+    }
+    return { ...m, isActive: false };
+  });
+
+  if (!foundTargetExisting) {
+    const clsSlug = resolvedClassName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    activatedMapping = {
+      id: `csm_${curriculumId}_${clsSlug}_${masterSubject.code}`,
+      curriculumId,
+      classId: resolvedClassId,
+      className: resolvedClassName,
+      groupId: 'grp_general',
+      groupName: 'General',
+      subjectCode: masterSubject.code,
+      name: masterSubject.name,
+      nameBn: masterSubject.nameBn,
+      shortName: masterSubject.shortName || masterSubject.code,
+      shortNameBn: masterSubject.shortNameBn || masterSubject.nameBn,
+      subjectType: 'continuous_assessment',
+      electiveGroupId: 'continuous_elective_6_8',
+      fullMarks: 50,
+      passMarks: 17,
+      cqMarks: 0,
+      mcqMarks: 0,
+      classWorkMarks: 20,
+      classWorkPassMarks: 0,
+      practicalMarks: 10,
+      practicalPassMarks: 0,
+      assignmentProjectMarks: 10,
+      classTestMarks: 20,
+      classTestPassMarks: 0,
+      continuousMarks: 50,
+      continuousBreakdown: { classWork: 20, project: 10, classTest: 20 },
+      passLogic: 'continuous_non_gpa',
+      cqMcqPassType: 'combined',
+      weeklyPeriods: 1,
+      isActive: true,
+      displayOrder: 50,
+    };
+    updatedList.push(activatedMapping);
+  }
+
+  return {
+    applied: true,
+    nextMappings: updatedList,
+    activatedMapping,
+    deactivatedIds,
+  };
+}
