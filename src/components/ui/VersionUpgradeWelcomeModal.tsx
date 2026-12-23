@@ -83,16 +83,16 @@ export const VersionUpgradeWelcomeModal: React.FC = () => {
 
   const highlights = isBn
     ? [
-        'পরীক্ষা নীতিমালায় কেন্দ্রীয় মেধাক্রম পদ্ধতি (মোট নম্বর / GPA) এবং বাধ্যতামূলক উত্তীর্ণ-অগ্রাধিকার চালু হয়েছে।',
-        'মূল্যায়ন কাঠামো পরিবর্তনে পূর্বের নম্বর সমন্বয়, কুইক নেভিগেশন ও এক-ক্লিক অটো-ফিক্স যুক্ত হয়েছে।',
-        'মার্ক এন্ট্রিতে বিষয়ভিত্তিক সকল মার্ক ডিলিট এবং নিরাপদ রিকভারি স্ন্যাপশট (Undo) যুক্ত হয়েছে।',
-        'ইংরেজি ও বাংলা উভয় ভার্সনের মার্কশীট, ট্যাবুলেশন ও পিডিএফ রিপোর্টে শতভাগ সঠিক নাম ও গ্লোবাল ফন্ট নিশ্চিত করা হয়েছে।'
+        'অনবোর্ডিং ও পাসওয়ার্ড পারসিস্টেন্স সম্পূর্ণ স্থিতিশীল করা হয়েছে — অসম্পূর্ণ অনবোর্ডিং নিরাপদে পুনরায় শুরু হবে এবং রিস্টার্টের পর লগইন শতভাগ সঠিকভাবে কাজ করবে।',
+        'ঐচ্ছিক ও ৪র্থ বিষয় নির্বাচনে ধর্ম বিষয়ের ভুয়া কনফ্লিক্ট স্থায়ীভাবে সমাধান এবং সব ধর্ম ও বিভাগের জন্য একক কারিকুলাম রুল চালু হয়েছে।',
+        'SQLite রিস্টোর, মিডিয়া ব্যাকআপ, Electron IPC নিরাপত্তা, ফিন্যান্স ও পেরোল ইনভ্যারিয়েন্ট এবং প্রোগ্রেস রিপোর্ট QR যাচাইকরণ আরও সুরক্ষিত করা হয়েছে।',
+        'মাদ্রাসা ও সাধারণ প্রতিষ্ঠানের অ্যালামনাই বোর্ড ম্যাপিং, ওয়েবসাইট আনপাবলিশ ক্লিনআপ এবং v20 ব্যাকআপ কভারেজ সম্পন্ন হয়েছে।'
       ]
     : [
-        'Centralized Merit Ranking Policy (Total Marks / GPA) with mandatory Pass-First hierarchy across all reports.',
-        'Assessment Structure reconciliation with quick navigation and 1-click Auto-Fix + Recovery Snapshots.',
-        'Scoped Subject-wise Bulk Marks Deletion with confirmation, Audit Trail, and 1-click Undo restore.',
-        'Complete bilingual localization on English & Bengali marksheets and offline global font embedding for PDFs.'
+        'Hardened onboarding state machine & restart password persistence — incomplete setup resumes cleanly and committed credentials verify reliably after restarts.',
+        'Permanently fixed false religion-variant conflicts during elective, CA, and 4th-subject selection with unified active-only subject eligibility.',
+        'Atomic SQLite + staged media restore with foreign-key quarantine, strict Electron IPC RBAC, finance/payroll invariants, and clear QR verification status.',
+        'Added Madrasa/BMEB-aware alumni mapping, website unpublish cleanup manifest, and complete v20 backup coverage.'
       ];
 
   return (

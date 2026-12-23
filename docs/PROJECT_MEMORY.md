@@ -1,9 +1,9 @@
 # Biddalok (বিদ্যালোক) — Permanent Project Memory & Module Handover Guide
 
 > **Last Consolidated:** 2026-12-23
-> **Canonical Version:** `1.1.1` (Official GitHub Release `v1.1.1` · License: `Apache-2.0`)
+> **Canonical Version:** `1.1.2` (Official GitHub Release `v1.1.2` · License: `Apache-2.0`)
 > **Repository:** `https://github.com/AhammadAnsar/Biddalok`
-> **Purpose:** Consolidated institutional memory synthesized from all 32 workspace sessions (21 main conversations + 11 subagent/auxiliary runs, Oct–Dec 2026). Use this document alongside [`AGENTS.md`](../AGENTS.md) when starting fresh, module-focused conversations.
+> **Purpose:** Consolidated institutional memory synthesized from all workspace sessions (Oct–Dec 2026). Use this document alongside [`AGENTS.md`](../AGENTS.md) when starting fresh, module-focused conversations.
 
 ---
 
@@ -15,13 +15,13 @@
   - Persistence: Offline-first dual-engine — **Dexie (IndexedDB)** in browser/PWA + **Electron `better-sqlite3`** (`electron/database.cjs`) on desktop, orchestrated by `src/db/startupOrchestrator.ts` and `src/db/DatabaseProvider.ts`.
   - Backend / Optional Server: Express (`server.ts`, bundled to `dist/server.cjs`), `pg`, `multer`.
   - Documents & Printing: Unified Bengali PDF engine with `@fontsource/noto-serif-bengali`, `jspdf`, `jspdf-autotable`, `html-to-image`, `html2canvas`, `docx`, `@e965/xlsx`.
-- **Verified Production Baseline (`v1.1.1`):**
+- **Verified Production Baseline (`v1.1.2`):**
   - `npm run typecheck`: 0 errors
   - `npm run lint`: 0 errors, 0 warnings
-  - `npm test` (Vitest): 373 / 373 tests passing across 51+ test suites
-  - `npm audit`: 0 vulnerabilities (production & dev)
+  - `npm test` (Vitest): 396 / 396 tests passing across 56 test suites
+  - `npm audit --omit=dev`: 0 vulnerabilities
   - Gitleaks secret scan: 0 leaks
-  - Release Pipeline: `Biddalok Reproducible Release Pipeline` (`Biddalok.by.SoftDows.Setup.1.1.1.exe`, `CHECKSUMS.sha256`, `SBOM.json`, `release-manifest.json`, `BUILD_PROVENANCE.json`).
+  - Release Pipeline: `Biddalok Reproducible Release Pipeline` (`Biddalok.by.SoftDows.Setup.1.1.2.exe`, `CHECKSUMS.sha256`, `SBOM.json`, `release-manifest.json`, `BUILD_PROVENANCE.json`).
 
 ---
 

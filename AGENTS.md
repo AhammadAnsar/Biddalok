@@ -7,7 +7,7 @@ This file is automatically loaded at the start of every new session to guarantee
 ---
 
 ## 1. Project Overview & Core Philosophy
-- **Application Name**: বিদ্যালোক (Biddalok) Education Management Software (`v1.1.1`, `Apache-2.0`, by SoftDows)
+- **Application Name**: বিদ্যালোক (Biddalok) Education Management Software (`v1.1.2`, `Apache-2.0`, by SoftDows)
 - **Tech Stack**: React 19 (TypeScript), Vite, Tailwind CSS, Zustand, React Router v7, Dexie (IndexedDB), Electron + `better-sqlite3`, Express (`server.ts`), Lucide React, QRCodeSVG, `@fontsource/noto-serif-bengali`, `jspdf`.
 - **Core Directives & Non-Negotiable Rules**:
   1. **Strict No-Dummy / No-AI-Slop Policy**: Never generate dummy placeholder data, hardcoded subject/student lists, or simulated non-functional UI modules. Everything must connect to real Zustand + database state and relational models.
@@ -63,7 +63,7 @@ This file is automatically loaded at the start of every new session to guarantee
 ## 5. Development, UI & Verification Guidelines
 - Always inspect `/src/types/index.ts`, `/src/store/useAppStore.ts`, and the relevant module section in `docs/PROJECT_MEMORY.md` before modifying state.
 - Keep UI components responsive, clean, accessible, and free of unnecessary scrollbars. Preserve the mobile uniform single-line button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px` in `src/index.css`).
-- Preserve canonical `package.json` version (`1.1.1`) unless explicitly instructed to bump.
+- Preserve canonical `package.json` version (`1.1.2`) unless explicitly instructed to bump.
 - Never commit secrets or secret-like literals in code or docs (Gitleaks must remain at 0 leaks).
 - Always run `npm run typecheck`, `npm run lint`, and `npm test` to verify zero errors before concluding a turn.
 

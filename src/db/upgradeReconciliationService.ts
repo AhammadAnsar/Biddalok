@@ -27,7 +27,7 @@ import {
 import { DatabaseProvider } from './DatabaseProvider';
 
 /**
- * Independently versioned Data Reconciliation Revision (decoupled from APP_VERSION = '1.1.1').
+ * Independently versioned Data Reconciliation Revision (decoupled from APP_VERSION = '1.1.2').
  * Increments whenever upgraded installations need deterministic, idempotent data reconciliation
  * even when the user-facing SemVer release version remains unchanged.
  */
