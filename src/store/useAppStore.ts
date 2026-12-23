@@ -4862,7 +4862,9 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const linked = results.map(r => linkExamResultIds(r, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions }));
  safePersist('examResults', 'sync', syncExamResultsToDexie(linked));
- return { examResults: [...linked, ...(state.examResults || [])] };
+ const incomingIds = new Set(linked.map(r => r.id).filter(Boolean));
+ const remaining = (state.examResults || []).filter(r => !r.id || !incomingIds.has(r.id));
+ return { examResults: [...linked, ...remaining] };
  });
  },
  bulkUpdateExamResults: (results) => {

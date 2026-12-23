@@ -141,6 +141,8 @@ export async function deployStaticFilesToGithub(
   const commitData = await commitRes.json();
   const baseTreeSha: string = commitData.tree.sha;
 
+  const MANIFEST_PATH = '.biddalok-manifest.json';
+
   const treeRes = await githubFetch(`${repoPath}/git/trees/${baseTreeSha}?recursive=1`, token);
   const treeData = await treeRes.json();
   const existingShaByPath = new Map<string, string>();
@@ -150,12 +152,45 @@ export async function deployStaticFilesToGithub(
     }
   }
 
-  // 3. Diff files and create blobs ONLY for changed/new files
-  const treeEntries: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string }> = [];
+  // P1-09: Read previously generated managed-path manifest so unpublished/disabled pages are cleanly removed
+  let previousManagedPaths: string[] = [];
+  const prevManifestSha = existingShaByPath.get(MANIFEST_PATH);
+  if (prevManifestSha) {
+    try {
+      const manifestBlobRes = await githubFetch(`${repoPath}/git/blobs/${prevManifestSha}`, token);
+      const manifestBlobData = await manifestBlobRes.json();
+      if (manifestBlobData?.content) {
+        const rawJson = atob(String(manifestBlobData.content).replace(/\s+/g, ''));
+        const parsed = JSON.parse(rawJson);
+        if (Array.isArray(parsed?.managedPaths)) {
+          previousManagedPaths = parsed.managedPaths.filter((p: unknown): p is string => typeof p === 'string');
+        }
+      }
+    } catch {
+      // ignore malformed legacy manifest
+    }
+  }
+
+  const currentManagedPaths = Object.keys(files).sort();
+  const currentManagedSet = new Set(currentManagedPaths);
+  const filesWithManifest: Record<string, string> = {
+    ...files,
+    [MANIFEST_PATH]: JSON.stringify(
+      {
+        generator: 'Biddalok Static Site Builder',
+        managedPaths: currentManagedPaths,
+      },
+      null,
+      2
+    ),
+  };
+
+  // 3. Diff files and create blobs ONLY for changed/new files, plus deletion entries for removed managed files
+  const treeEntries: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string | null }> = [];
   let changedFilesCount = 0;
   let skippedFilesCount = 0;
 
-  for (const [filePath, content] of Object.entries(files)) {
+  for (const [filePath, content] of Object.entries(filesWithManifest)) {
     const localSha = await computeGitBlobSha1(content);
     const remoteSha = existingShaByPath.get(filePath);
     if (remoteSha === localSha) {
@@ -175,6 +210,20 @@ export async function deployStaticFilesToGithub(
       sha: blobData.sha,
     });
     changedFilesCount++;
+  }
+
+  // Delete ONLY previously managed generated paths that are no longer present in the current build
+  // (never touches unrelated user files in the repository!)
+  for (const oldPath of previousManagedPaths) {
+    if (oldPath !== MANIFEST_PATH && !currentManagedSet.has(oldPath) && existingShaByPath.has(oldPath)) {
+      treeEntries.push({
+        path: oldPath,
+        mode: '100644',
+        type: 'blob',
+        sha: null,
+      });
+      changedFilesCount++;
+    }
   }
 
   if (changedFilesCount === 0) {

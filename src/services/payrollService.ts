@@ -170,14 +170,44 @@ export async function disburseSalary(
   referenceNo: string, 
   idempotencyKey: string
 ): Promise<PayrollDisbursement> {
+  if (!slipId?.trim()) throw new Error('Payroll slip ID is required.');
+  if (!accountId?.trim()) throw new Error('Disbursement account ID is required.');
+  if (!idempotencyKey?.trim()) throw new Error('Idempotency key is required for salary disbursement.');
+  if (typeof amountMinor !== 'number' || !Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+    throw new Error('Disbursement amountMinor must be a positive safe integer.');
+  }
+
   return db.transaction('rw', db.payrollSlips, db.payrollDisbursements, db.journals, db.journalLines, db.payrollRuns, async () => {
-    // Idempotency check
+    // Idempotency check with strict intent verification
     const existing = await db.payrollDisbursements.where('idempotencyKey').equals(idempotencyKey).first();
-    if (existing) return existing; // Safe retry
+    if (existing) {
+      if (
+        existing.slipId !== slipId ||
+        existing.amountMinor !== amountMinor ||
+        existing.accountId !== accountId
+      ) {
+        throw new Error(
+          `Idempotency key conflict: "${idempotencyKey}" was already used for a different disbursement payload.`
+        );
+      }
+      return existing; // Safe retry for identical intent
+    }
 
     const slip = await db.payrollSlips.get(slipId);
     if (!slip || (slip.state !== 'payment_pending' && slip.state !== 'partly_paid')) {
       throw new Error('Slip is not eligible for disbursement');
+    }
+
+    const remainingUnpaid = slip.netSalaryMinor - slip.paidAmountMinor;
+    if (amountMinor > remainingUnpaid) {
+      throw new Error(
+        `Overpayment rejected: requested ${amountMinor} exceeds remaining unpaid salary ${remainingUnpaid}.`
+      );
+    }
+
+    const run = await db.payrollRuns.get(slip.runId);
+    if (!run || !run.periodId) {
+      throw new Error(`Parent payroll run (${slip.runId}) or fiscal period not found.`);
     }
 
     const disbursement: PayrollDisbursement = {
@@ -192,12 +222,12 @@ export async function disburseSalary(
       status: 'completed' // Assuming synchronous completion for local cash/bank
     };
 
-    // Journal Entry (Debit Payable, Credit Bank)
+    // Journal Entry (Debit Payable, Credit Bank) using authoritative source run fiscal period
     const journalId = generateId('jrn_');
     await db.journals.add({
       id: journalId,
       voucherNo: `JV-DISB-${disbursement.id}`,
-      periodId: 'fp_current', // Ideally derive from run.periodId
+      periodId: run.periodId,
       type: 'disbursement',
       referenceId: disbursement.id,
       status: 'posted'

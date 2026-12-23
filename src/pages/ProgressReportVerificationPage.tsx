@@ -50,7 +50,8 @@ export const ProgressReportVerificationPage: React.FC = () => {
     masterReligions,
     academicClasses,
     academicGroups,
-    gradingRules
+    gradingRules,
+    examRankingPolicy
   } = useAppStore();
 
   const isBn = language === 'bn';
@@ -65,61 +66,70 @@ export const ProgressReportVerificationPage: React.FC = () => {
 
   const decodedSnapshot = useMemo(() => decodeMarksheetQrToken(paramToken), [paramToken]);
 
-  // Attempt live institutional DB verification
+  // Attempt live institutional DB verification (Authoritative Source of Truth)
   const liveVerification = useMemo(() => {
     const cleanId = paramId.trim();
     const cleanRoll = paramRoll.trim();
+    const cleanTerm = paramTerm.trim();
     if (!cleanId && !cleanRoll) return null;
 
     const student = (students || []).find(
       (s) =>
         (cleanId && (s.id === cleanId || s.studentId === cleanId)) ||
-        (cleanRoll &&
+        (!cleanId &&
+          cleanRoll &&
           String(s.roll || '').trim() === cleanRoll &&
           (!paramYear || isSessionMatch(s, paramYear)))
     );
     if (!student) return null;
 
-    const exam =
-      (examTerms || []).find((t) => t.id === paramTerm) ||
-      (examTerms || []).find((t) =>
-        (examResults || []).some((r) => r.studentId === student.id && r.examId === t.id)
-      );
+    // P1-11: Never silently substitute a different exam when a specific term ID was requested
+    const exam = cleanTerm
+      ? (examTerms || []).find((t) => t.id === cleanTerm)
+      : (examTerms || []).find((t) =>
+          (examResults || []).some((r) => r.studentId === student.id && r.examId === t.id)
+        );
     if (!exam) return null;
 
     const studentClassLabel = student.class || '';
     const targetCurriculumId = exam.curriculumId || '';
 
-    const matchedMappings = (curriculumMappings || []).filter((cm) => {
-      if (targetCurriculumId && cm.curriculumId !== targetCurriculumId) return false;
-      const matchCls = isClassMatch(
-        { class: cm.className, classId: cm.classId },
-        student.classId || studentClassLabel,
-        academicClasses
-      );
-      const isCommon =
-        (!cm.groupName || cm.groupName === 'General' || cm.groupName === 'সাধারণ' || cm.groupName === 'Common') &&
-        (!cm.groupId || cm.groupId === 'grp_general');
-      const matchGrp =
-        isCommon ||
-        !student.group ||
-        isGroupMatch({ group: cm.groupName, groupId: cm.groupId }, student.groupId || student.group, academicGroups);
-      return matchCls && matchGrp;
-    });
+    const resolveActiveSubjectsForStudent = (st: typeof student) => {
+      const matchedMappings = (curriculumMappings || []).filter((cm) => {
+        // P1-11: Strictly enforce active mappings (exclude inactive/deleted subjects)
+        if (cm.isActive === false) return false;
+        if (targetCurriculumId && cm.curriculumId !== targetCurriculumId) return false;
+        const matchCls = isClassMatch(
+          { class: cm.className, classId: cm.classId },
+          st.classId || st.class || studentClassLabel,
+          academicClasses
+        );
+        const isCommon =
+          (!cm.groupName || cm.groupName === 'General' || cm.groupName === 'সাধারণ' || cm.groupName === 'Common') &&
+          (!cm.groupId || cm.groupId === 'grp_general');
+        const matchGrp =
+          isCommon ||
+          !st.group ||
+          isGroupMatch({ group: cm.groupName, groupId: cm.groupId }, st.groupId || st.group, academicGroups);
+        return matchCls && matchGrp;
+      });
 
-    const subjects = sortSubjectsByDisplayOrder(
-      matchedMappings.map((cm) => ({
-        ...cm,
-        code: cm.subjectCode,
-        continuousMarks: cm.continuousMarks || cm.caMarks
-      })) as (SubjectItem | CurriculumSubjectMapping)[],
-      masterSubjects || []
-    );
+      return sortSubjectsByDisplayOrder(
+        matchedMappings.map((cm) => ({
+          ...cm,
+          code: cm.subjectCode,
+          continuousMarks: cm.continuousMarks || cm.caMarks
+        })) as (SubjectItem | CurriculumSubjectMapping)[],
+        masterSubjects || []
+      );
+    };
+
+    const studentSubjects = resolveActiveSubjectsForStudent(student);
 
     const hasAnyStudentResult = (examResults || []).some(
       (r) => r.examId === exam.id && r.studentId === student.id
     );
-    if (!hasAnyStudentResult || subjects.length === 0) return null;
+    if (!hasAnyStudentResult || studentSubjects.length === 0) return null;
 
     const cohortStudents = (students || []).filter(
       (st) =>
@@ -134,7 +144,7 @@ export const ProgressReportVerificationPage: React.FC = () => {
     const summaries = cohortStudents.map((st) =>
       calculateStudentExamSummary(
         st.id,
-        subjects,
+        resolveActiveSubjectsForStudent(st),
         examResults,
         exam.id,
         gradingRules,
@@ -143,7 +153,8 @@ export const ProgressReportVerificationPage: React.FC = () => {
         academicGroups
       )
     );
-    const ranked = calculateClassMeritList(summaries, rollsMap);
+    // P1-11: Pass configured examRankingPolicy explicitly so merit ranks match Tabulation & Marksheet 100%
+    const ranked = calculateClassMeritList(summaries, rollsMap, examRankingPolicy);
     const matchedSummary = ranked.find((r) => r.studentId === student.id);
     if (!matchedSummary) return null;
 
@@ -172,7 +183,8 @@ export const ProgressReportVerificationPage: React.FC = () => {
     masterReligions,
     academicClasses,
     academicGroups,
-    gradingRules
+    gradingRules,
+    examRankingPolicy
   ]);
 
   const handleManualLookup = (e: React.FormEvent) => {
@@ -187,7 +199,11 @@ export const ProgressReportVerificationPage: React.FC = () => {
     });
   };
 
-  const isVerified = Boolean(liveVerification || decodedSnapshot);
+  // P0-01: Strictly distinguish authoritative live DB verification from unsigned offline QR preview.
+  // An unsigned base64url snapshot MUST NEVER be displayed as "Verified Official Academic Result".
+  const isOfficiallyVerified = Boolean(liveVerification);
+  const isUnverifiedOfflinePreview = Boolean(!liveVerification && decodedSnapshot);
+  const hasDisplayableResult = isOfficiallyVerified || isUnverifiedOfflinePreview;
 
   const instDisplayName =
     (liveVerification
@@ -227,7 +243,7 @@ export const ProgressReportVerificationPage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {isVerified && (
+            {isOfficiallyVerified && (
               <button
                 type="button"
                 onClick={() => window.print()}
@@ -276,31 +292,48 @@ export const ProgressReportVerificationPage: React.FC = () => {
           </button>
         </form>
 
-        {isVerified ? (
+        {hasDisplayableResult ? (
           <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs">
             {/* Verification Status Banner */}
-            <div className="px-5 py-3.5 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
-                <div>
-                  <div className="text-sm font-bold text-emerald-950">
-                    {isBn ? 'ফলাফল বিবরণী যাচাইকৃত ও বৈধ' : 'Verified Official Academic Result'}
-                  </div>
-                  <div className="text-[11px] text-emerald-800">
-                    {liveVerification
-                      ? isBn
+            {isOfficiallyVerified ? (
+              <div className="px-5 py-3.5 bg-emerald-50 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
+                  <div>
+                    <div className="text-sm font-bold text-emerald-950">
+                      {isBn ? 'ফলাফল বিবরণী যাচাইকৃত ও বৈধ' : 'Verified Official Academic Result'}
+                    </div>
+                    <div className="text-[11px] text-emerald-800">
+                      {isBn
                         ? 'প্রতিষ্ঠানের ডাটাবেজ থেকে সরাসরি যাচাইকৃত'
-                        : 'Verified directly against institutional database'
-                      : isBn
-                      ? 'ডিজিটাল QR স্ন্যাপশট থেকে যাচাইকৃত'
-                      : 'Verified via embedded digital QR snapshot'}
+                        : 'Verified directly against institutional database'}
+                    </div>
                   </div>
                 </div>
+                <span className="px-2.5 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-bold">
+                  {isBn ? 'বৈধ / VERIFIED' : 'VERIFIED'}
+                </span>
               </div>
-              <span className="px-2.5 py-1 rounded-md bg-emerald-600 text-white text-[11px] font-bold">
-                {isBn ? 'বৈধ / VERIFIED' : 'VERIFIED'}
-              </span>
-            </div>
+            ) : (
+              <div className="px-5 py-3.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <ShieldAlert className="w-5 h-5 text-amber-700 shrink-0" />
+                  <div>
+                    <div className="text-sm font-bold text-amber-950">
+                      {isBn ? 'অফলাইন QR প্রিভিউ (অযাচাইকৃত)' : 'Unverified Offline QR Preview'}
+                    </div>
+                    <div className="text-[11px] text-amber-800">
+                      {isBn
+                        ? 'এই তথ্যটি কেবল QR কোডের স্বাক্ষরবিহীন কপি; প্রতিষ্ঠানের মূল ডাটাবেজ থেকে যাচাইকৃত নয়।'
+                        : 'This data is an unsigned QR summary preview and has NOT been verified against the institutional database.'}
+                    </div>
+                  </div>
+                </div>
+                <span className="px-2.5 py-1 rounded-md bg-amber-600 text-white text-[11px] font-bold">
+                  {isBn ? 'অযাচাইকৃত প্রিভিউ / UNVERIFIED' : 'UNVERIFIED PREVIEW'}
+                </span>
+              </div>
+            )}
 
             {/* Verified Student & Exam Metadata */}
             <div className="p-5 space-y-5">

@@ -271,14 +271,24 @@ export async function runCanonicalUpgradeReconciliation(params: {
   }
 
   // 2. Create verified pre-upgrade safety backup on SQLite before mutating persistent data
+  const { isDesktopApp } = await import('../store/sqliteBridge');
+  const desktop = isDesktopApp();
   let backupPath: string | undefined;
-  try {
-    const bkp = await DatabaseProvider.createPreUpgradeBackup(DATA_RECONCILIATION_REVISION);
-    if (bkp?.backedUp && bkp.path) {
-      backupPath = bkp.path;
-    }
-  } catch (err) {
-    console.warn('[UpgradeReconciliation] Pre-upgrade backup note:', err);
+  const bkp = await DatabaseProvider.createPreUpgradeBackup(DATA_RECONCILIATION_REVISION);
+  if (desktop && !bkp?.backedUp) {
+    try {
+      await db.schemaMigrations.put({
+        version: DATA_RECONCILIATION_REVISION,
+        migratedAt: new Date().toISOString(),
+        status: 'failed',
+      });
+    } catch {}
+    throw new Error(
+      `[UpgradeReconciliation] Aborted: Pre-upgrade SQLite safety backup failed (${bkp?.error || 'unknown error'}).`
+    );
+  }
+  if (bkp?.backedUp && bkp.path) {
+    backupPath = bkp.path;
   }
 
   // 3. Load durable tombstones and execute pure canonical reconciliation
@@ -303,14 +313,35 @@ export async function runCanonicalUpgradeReconciliation(params: {
     examResultTombstones,
   });
 
-  // 4. Persist reconciled canonical state transactionally across Dexie & SQLite
-  await Promise.all([
-    syncMasterSubjectsToDexie(result.masterSubjects),
-    syncCurriculumMappingsToDexie(result.curriculumMappings),
-    result.purgedExamResultIds.length > 0
-      ? deleteExamResultsFromDexie(result.purgedExamResultIds)
-      : Promise.resolve(),
-  ]);
+  // 4. Persist reconciled canonical state with strict error propagation (never swallow write failures)
+  try {
+    await Promise.all([
+      syncMasterSubjectsToDexie(result.masterSubjects, { throwOnError: true }),
+      syncCurriculumMappingsToDexie(result.curriculumMappings, { throwOnError: true }),
+      result.purgedExamResultIds.length > 0
+        ? deleteExamResultsFromDexie(result.purgedExamResultIds, { throwOnError: true })
+        : Promise.resolve(),
+    ]);
+
+    // 4b. Durable read-back verification BEFORE marking migration completed
+    if (typeof indexedDB !== 'undefined' && result.curriculumMappings.length > 0) {
+      const persistedCount = await db.curriculumMappings.count();
+      if (persistedCount !== result.curriculumMappings.length) {
+        throw new Error(
+          `Durable read-back verification mismatch: expected ${result.curriculumMappings.length} curriculumMappings in IndexedDB, found ${persistedCount}.`
+        );
+      }
+    }
+  } catch (persistErr) {
+    try {
+      await db.schemaMigrations.put({
+        version: DATA_RECONCILIATION_REVISION,
+        migratedAt: new Date().toISOString(),
+        status: 'failed',
+      });
+    } catch {}
+    throw persistErr;
+  }
 
   // 5. Update in-memory store & re-project active subjects[] strictly from reconciled curriculumMappings
   setState({
@@ -320,7 +351,7 @@ export async function runCanonicalUpgradeReconciliation(params: {
   });
   getState().syncCurriculumToExamSubjects();
 
-  // 6. Commit Data Migration Ledger ONLY AFTER persistence & state projection succeed
+  // 6. Commit Data Migration Ledger ONLY AFTER persistence & durable read-back verification succeed
   const ledgerEntry: DataMigrationLedgerEntry = {
     revision: DATA_RECONCILIATION_REVISION,
     appliedAt: new Date().toISOString(),
@@ -333,7 +364,10 @@ export async function runCanonicalUpgradeReconciliation(params: {
   try {
     await DatabaseProvider.saveSettings(LEDGER_SETTINGS_KEY, ledgerEntry);
   } catch (err) {
-    console.warn('[UpgradeReconciliation] Could not save migration ledger to SQLite settings:', err);
+    console.warn('[UpgradeReconciliation] Could not save migration ledger to settings:', err);
+    if (desktop) {
+      throw err;
+    }
   }
 
   try {

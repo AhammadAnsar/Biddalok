@@ -11,6 +11,12 @@ function validateJournalBalance(lines: Partial<JournalLine>[]) {
   }
 }
 
+function assertPositiveMinorInteger(value: unknown, label: string): asserts value is number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${label} must be a positive safe integer in minor units.`);
+  }
+}
+
 export async function createInvoice(
   studentId: string,
   periodId: string,
@@ -19,14 +25,28 @@ export async function createInvoice(
   date: string,
   dueDate: string
 ): Promise<Invoice> {
+  if (!studentId?.trim()) throw new Error('Student ID is required for invoice creation.');
+  if (!periodId?.trim()) throw new Error('Fiscal period ID is required for invoice creation.');
+  if (!receivableAccountId?.trim()) throw new Error('Receivable account ID is required.');
+  if (!Array.isArray(lines) || lines.length === 0) {
+    throw new Error('Invoice must contain at least one fee line.');
+  }
+  for (const l of lines) {
+    if (!l.feeHeadId?.trim() || !l.incomeAccountId?.trim()) {
+      throw new Error('Each invoice line must specify feeHeadId and incomeAccountId.');
+    }
+    assertPositiveMinorInteger(l.amountMinor, 'Invoice line amountMinor');
+  }
+
   return db.transaction('rw', db.invoices, db.invoiceLines, db.journals, db.journalLines, async () => {
     // 1. Create Invoice
     const invoiceId = generateId('inv_');
     const totalAmountMinor = lines.reduce((sum, l) => sum + l.amountMinor, 0);
+    assertPositiveMinorInteger(totalAmountMinor, 'Invoice totalAmountMinor');
     
     const invoice: Invoice = {
       id: invoiceId,
-      invoiceNo: `INV-${Date.now()}`,
+      invoiceNo: `INV-${invoiceId.replace(/^inv_/, '').toUpperCase()}`,
       studentId,
       date,
       dueDate,
@@ -57,7 +77,7 @@ export async function createInvoice(
 
     const journal: Journal = {
       id: journalId,
-      voucherNo: `JV-${Date.now()}`,
+      voucherNo: `JV-${journalId.replace(/^jrn_/, '').toUpperCase()}`,
       date,
       periodId,
       description: `Invoice ${invoice.invoiceNo} for student ${studentId}`,
@@ -82,18 +102,70 @@ export async function postReceipt(
   advanceAccountId: string,
   date: string
 ): Promise<Receipt> {
+  if (!studentId?.trim()) throw new Error('Student ID is required for receipt posting.');
+  if (!periodId?.trim()) throw new Error('Fiscal period ID is required for receipt posting.');
+  if (!cashAccountId?.trim()) throw new Error('Cash/Bank account ID is required.');
+  assertPositiveMinorInteger(amountMinor, 'Receipt amountMinor');
+
+  for (const a of allocations || []) {
+    if (!a.invoiceId?.trim() || !a.receivableAccountId?.trim()) {
+      throw new Error('Each receipt allocation must specify invoiceId and receivableAccountId.');
+    }
+    assertPositiveMinorInteger(a.amountMinor, 'Allocation amountMinor');
+  }
+
   return db.transaction('rw', db.receipts, db.receiptAllocations, db.journals, db.journalLines, db.invoices, async () => {
     const allocatedAmount = allocations.reduce((sum, a) => sum + a.amountMinor, 0);
     if (allocatedAmount > amountMinor) {
       throw new Error('Cannot allocate more than receipt amount');
     }
     const advanceAmount = amountMinor - allocatedAmount;
+    if (advanceAmount > 0 && !advanceAccountId?.trim()) {
+      throw new Error('Advance account ID is required when receipt contains unallocated advance.');
+    }
+
+    // Validate every referenced invoice exists, is posted, belongs to the same student, and is not over-allocated
+    const requestedByInvoice = new Map<string, number>();
+    for (const a of allocations) {
+      requestedByInvoice.set(a.invoiceId, (requestedByInvoice.get(a.invoiceId) || 0) + a.amountMinor);
+    }
+
+    for (const [invId, reqAmt] of requestedByInvoice.entries()) {
+      const inv = await db.invoices.get(invId);
+      if (!inv) {
+        throw new Error(`Target invoice ${invId} does not exist.`);
+      }
+      if (inv.status !== 'posted') {
+        throw new Error(`Target invoice ${invId} is not in posted status.`);
+      }
+      if (inv.studentId !== studentId) {
+        throw new Error(`Target invoice ${invId} does not belong to student ${studentId}.`);
+      }
+
+      const existingAllocs = await db.receiptAllocations.where('invoiceId').equals(invId).toArray();
+      let alreadyPaid = 0;
+      if (existingAllocs.length > 0) {
+        const recIds = Array.from(new Set(existingAllocs.map((x) => x.receiptId)));
+        const postedRecs = await db.receipts.where('id').anyOf(recIds).filter((r) => r.status === 'posted').toArray();
+        const postedRecSet = new Set(postedRecs.map((r) => r.id));
+        alreadyPaid = existingAllocs
+          .filter((x) => postedRecSet.has(x.receiptId))
+          .reduce((sum, x) => sum + x.amountMinor, 0);
+      }
+
+      const remainingUnpaid = inv.totalAmountMinor - alreadyPaid;
+      if (reqAmt > remainingUnpaid) {
+        throw new Error(
+          `Over-allocation rejected for invoice ${inv.invoiceNo}: requested ${reqAmt}, remaining unpaid ${remainingUnpaid}.`
+        );
+      }
+    }
 
     // 1. Create Receipt
     const receiptId = generateId('rec_');
     const receipt: Receipt = {
       id: receiptId,
-      receiptNo: `REC-${Date.now()}`,
+      receiptNo: `REC-${receiptId.replace(/^rec_/, '').toUpperCase()}`,
       studentId,
       date,
       amountMinor,
@@ -137,7 +209,7 @@ export async function postReceipt(
 
     const journal: Journal = {
       id: journalId,
-      voucherNo: `RV-${Date.now()}`,
+      voucherNo: `RV-${journalId.replace(/^jrn_/, '').toUpperCase()}`,
       date,
       periodId,
       description: `Receipt ${receipt.receiptNo} for student ${studentId}`,
@@ -179,7 +251,7 @@ export async function reverseReceipt(
 
     await db.journals.add({
       id: revJournalId,
-      voucherNo: `REV-${Date.now()}`,
+      voucherNo: `REV-${revJournalId.replace(/^jrn_/, '').toUpperCase()}`,
       date: new Date().toISOString().split('T')[0],
       periodId,
       description: `Reversal of Receipt ${receipt.receiptNo}: ${reversalReason}`,

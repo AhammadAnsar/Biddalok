@@ -353,9 +353,9 @@ describe('Biddalok v1.1.1 — Exam Module & Release Engineering', () => {
   // ---------------------------------------------------------------------------
   // 7. Professional Version Management — v1.1.1 Single Source of Truth
   // ---------------------------------------------------------------------------
-  it('maintains canonical SemVer 1.1.1 across package.json, src/version.ts, and src/constants/version.ts decoupled from schema version', () => {
-    expect(pkg.version).toBe('1.1.1');
-    expect(APP_VERSION).toBe('1.1.1');
+  it('maintains canonical SemVer 1.1.2 across package.json, src/version.ts, and src/constants/version.ts decoupled from schema version', () => {
+    expect(pkg.version).toBe('1.1.2');
+    expect(APP_VERSION).toBe('1.1.2');
     expect(CONST_APP_VERSION).toBe(APP_VERSION);
     expect(CONST_SCHEMA_VERSION).toBe(CURRENT_SCHEMA_VERSION);
     expect(typeof CURRENT_SCHEMA_VERSION).toBe('number');

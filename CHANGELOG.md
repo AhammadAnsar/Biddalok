@@ -10,6 +10,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.2] — 2026-12-23
+
+### Security & Critical Fixes
+- **Electron IPC RBAC & Active Session Enforcement (P0-15):** Enforced `user.isActive === 1` with automatic session revocation on account disablement (`auth:set-user-active`), restricted unauthenticated `system_settings` reads strictly to public branding keys, and enforced admin authorization across `bulkInsertOrReplace`, `delete`, `bulkDelete`, and `createPreUpgradeBackup`.
+- **Atomic SQLite Restore, Staged Media & Foreign Key Integrity (P0-03, P0-04):** Pre-validates and stages incoming backup media in an isolated directory before DB mutation; enforces `PRAGMA foreign_key_check` (quarantining orphaned rows to `quarantineRecords`) and `PRAGMA quick_check` before `COMMIT` with automatic rollback on failure.
+- **Onboarding State Machine & Password Persistence Fix:** Added explicit durable onboarding states (`NOT_STARTED` / `IN_PROGRESS` / `COMPLETED`) via SQLite `auth:status` and canonical Dexie/IDB vault resolution so incomplete onboarding resumes safely instead of prompting for a non-existent password, and committed passwords verify reliably across restarts.
+- **Curriculum Religion Variant & Subject Eligibility Fix:** Added shared canonical resolvers (`resolveStudentReligionSubjectCode`, `resolveStudentValidationSubjectCodes`) that exclude inactive subjects and bulk religion variants, eliminating false multi-religion conflicts when selecting valid electives, CA, or 4th subjects while preserving strict multi-religion conflict rejection.
+- **Progress Report QR Verification & Canonical Policy Resolution (P0-01, P1-11):** Separated authoritative live DB verification from unsigned offline QR previews (amber unverified preview banner) and aligned public verification with active-only curriculum, per-student subjects, configured `examRankingPolicy`, and strict term matching.
+- **Upgrade Reconciliation Safety (P0-02):** Required verified desktop pre-upgrade SQLite backups, propagated write failures (`throwOnError`), and added durable read-back verification before committing `dataMigrationLedger`.
+- **Finance & Payroll Accounting Invariants (P1-06, P1-07):** Enforced positive safe integer amounts, existing same-student posted invoice checks, over-allocation/overpayment rejection, idempotency intent checks, collision-free voucher numbers, and authoritative source run `periodId`.
+- **Production Hygiene & Domain Fixes (P0-05, P1-08, P1-09, P1-10, P2-13):** Removed demo fixture injection from production `TestimonialWorkspace`, added missing v20 master/activation tables to `backupService`, added `.biddalok-manifest.json` deletion tracking for unpublished website pages, made alumni board exam detection Madrasa/BMEB-aware, and removed unreachable code in `electron/ipcMedia.cjs`.
+
+---
+
 ## [1.1.1] — 2026-12-22
 
 ### Added

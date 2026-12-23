@@ -28,6 +28,8 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'auth:login',
   'auth:logout',
   'auth:setup',
+  'auth:status',
+  'auth:set-user-active',
   'auth:change-password',
   'auth:reset-password'
 ]);
@@ -70,6 +72,8 @@ contextBridge.exposeInMainWorld('desktopApi', {
     login: (user, pass, eiin) => safeInvoke('auth:login', user, pass, eiin),
     logout: (token) => safeInvoke('auth:logout', token),
     setup: (user, pass) => safeInvoke('auth:setup', user, pass),
+    status: () => safeInvoke('auth:status'),
+    setUserActive: (token, targetUserId, isActive) => safeInvoke('auth:set-user-active', token, targetUserId, isActive),
     changePassword: (token, currentPass, newPass) => safeInvoke('auth:change-password', token, currentPass, newPass),
     resetPassword: (payload) => safeInvoke('auth:reset-password', payload)
   },

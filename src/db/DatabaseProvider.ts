@@ -41,13 +41,19 @@ export const DatabaseProvider = {
     await executeCommand('bulkDelete', tableName, { ids });
   },
 
-  async createPreUpgradeBackup(revision: number): Promise<{ backedUp: boolean; path?: string; sizeBytes?: number; mode?: string }> {
+  async createPreUpgradeBackup(revision: number): Promise<{ backedUp: boolean; path?: string; sizeBytes?: number; mode?: string; error?: string }> {
+    const { isDesktopApp } = await import('../store/sqliteBridge');
+    const desktop = isDesktopApp();
     try {
       const res = await executeCommand<any>('createPreUpgradeBackup', 'system_settings', { revision });
       if (res && typeof res === 'object') return res;
-      return { backedUp: false, mode: 'web' };
-    } catch {
-      return { backedUp: false, mode: 'web' };
+      return { backedUp: false, mode: desktop ? 'sqlite' : 'web', error: desktop ? 'Empty backup response from SQLite' : undefined };
+    } catch (err: any) {
+      return {
+        backedUp: false,
+        mode: desktop ? 'sqlite' : 'web',
+        error: err?.message || 'Pre-upgrade backup failed',
+      };
     }
   }
 };

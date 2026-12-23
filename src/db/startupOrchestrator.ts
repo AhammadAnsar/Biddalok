@@ -120,9 +120,6 @@ class Orchestrator {
 
         if (persistedInstitution && (persistedInstitution.name || persistedInstitution.nameBn || persistedInstitution.eiin)) {
           patch.institution = { ...currentStore.institution, ...persistedInstitution };
-          try {
-            localStorage.setItem('isOnboarded', 'true');
-          } catch (e) {}
         } else if (currentStore.institution && (currentStore.institution.name || currentStore.institution.nameBn)) {
           await DatabaseProvider.saveSettings('institution', currentStore.institution).catch(() => {});
         }
@@ -603,19 +600,9 @@ class Orchestrator {
           }
         }
 
-        const isInstitutionConfigured = !!(
-          patch.institution?.name?.trim() || 
-          useAppStore.getState().institution?.name?.trim()
-        );
-
-        if (isInstitutionConfigured) {
-          try {
-            localStorage.setItem('isOnboarded', 'true');
-          } catch (e) {}
-          useAuthStore.setState({ isOnboarded: true });
-        } else {
-          useAuthStore.setState({ isOnboarded: checkIsOnboarded() });
-        }
+        // Authoritative Onboarding State Machine Resolution (SQLite auth_users / Dexie / IDB vault)
+        // Never mark isOnboarded=true purely from institution.name when no admin credential exists.
+        await useAuthStore.getState().resolveAuthoritativeOnboardingStatus();
       } catch (err) {
         console.warn('[Startup] Cache pre-hydration note:', err);
       }
@@ -626,7 +613,9 @@ class Orchestrator {
     } catch (e) {
       console.error('[Startup] Sequence failed:', e);
       this.setStage('error');
-      useAuthStore.setState({ isOnboarded: checkIsOnboarded() });
+      await useAuthStore.getState().resolveAuthoritativeOnboardingStatus().catch(() => {
+        useAuthStore.setState({ isOnboarded: checkIsOnboarded() });
+      });
       useAuthStore.getState().setHasHydrated(true);
     }
   }

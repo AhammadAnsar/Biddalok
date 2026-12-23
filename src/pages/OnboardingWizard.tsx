@@ -106,7 +106,10 @@ const sanitizePdsIndexId = (val: string): string => {
 };
 
 export default function OnboardingWizard() {
-  const [step, setStep] = useState(1);
+  const persistedOnboardingStep = useAuthStore(state => state.onboardingStep);
+  const [step, setStep] = useState(() =>
+    Math.min(4, Math.max(1, Number(persistedOnboardingStep || 1)))
+  );
   const [showPassword, setShowPassword] = useState(false);
   const [isCtaHovered, setIsCtaHovered] = useState(false);
   const [isBackupRestoreOpen, setIsBackupRestoreOpen] = useState(false);
@@ -121,9 +124,9 @@ export default function OnboardingWizard() {
     learnLocation,
     addStaffMember,
     updateStaffMember,
-    staffDesignations,
   } = useAppStore();
   const setOnboarded = useAuthStore(state => state.setOnboarded);
+  const setOnboardingProgress = useAuthStore(state => state.setOnboardingProgress);
 
   const scrollToTop = () => {
     const container = document.getElementById('onboarding-scroll-container');
@@ -622,6 +625,7 @@ export default function OnboardingWizard() {
       wings: selectedWings,
       activateMasterData: true,
     });
+    setOnboardingProgress('IN_PROGRESS', 2).catch(() => {});
     setStep(2);
     scrollToTop();
   };
@@ -670,6 +674,7 @@ export default function OnboardingWizard() {
     if (!isUsernameCustomized) {
       setUsername(instEiin.trim() ? instEiin.trim() : 'admin');
     }
+    setOnboardingProgress('IN_PROGRESS', 3).catch(() => {});
     setStep(3);
     scrollToTop();
   };
@@ -713,6 +718,7 @@ export default function OnboardingWizard() {
     if (!isUsernameCustomized) {
       setUsername(instEiin.trim() ? instEiin.trim() : 'admin');
     }
+    setOnboardingProgress('IN_PROGRESS', 4).catch(() => {});
     setStep(4);
     scrollToTop();
   };

@@ -5,6 +5,8 @@ import {
   CurriculumDefinition,
   CurriculumSubjectMapping,
   MasterSubject,
+  Student,
+  StudentSubjectSelection,
   SubjectCategoryType,
   SubjectItem,
 } from '../types';
@@ -21,7 +23,7 @@ import {
   SpecializedHscGroupId,
 } from '../data/curriculumCatalogMaster';
 import { defaultCurriculumMappings, deduplicateCurriculumMappings, computeCanonicalCurriculumMappingKey } from '../data/defaultCurriculumData';
-import { findClass, linkSubjectIds } from '../utils/academicRelations';
+import { findClass, isGroupMatch, linkSubjectIds } from '../utils/academicRelations';
 import { resolveEffectiveLevels } from './masterActivationService';
 
 function projectMappingsToSubjects(
@@ -560,6 +562,136 @@ export function buildAutomaticCurriculumActivation(params: {
  * - Fourth-subject non-duplication & directory eligibility
  * - Specialized HSC group approval check
  */
+const RELIGION_CODE_BY_TOKEN: ReadonlyArray<{ pattern: RegExp; code: string }> = [
+  { pattern: /islam|muslim|ইসলাম|মুসলিম/i, code: '111' },
+  { pattern: /hindu|sanatan|হিন্দু|সনাতন/i, code: '112' },
+  { pattern: /buddh|বৌদ্ধ/i, code: '113' },
+  { pattern: /christ|খ্রিস্ট|খ্রিষ্ট/i, code: '114' },
+];
+
+/**
+ * Resolves the single applicable religion subject code for a student from their explicit
+ * subjectSelection or religion field. Never returns multiple religion codes.
+ */
+export function resolveStudentReligionSubjectCode(
+  student: Pick<Student, 'religion' | 'subjectSelection'>,
+  classMappings?: CurriculumSubjectMapping[]
+): string | undefined {
+  const religionSet = new Set<string>(RELIGION_VARIANT_SUBJECT_CODES as readonly string[]);
+  const explicit = (student.subjectSelection as any)?.religionSubjectCode;
+  if (typeof explicit === 'string' && religionSet.has(explicit.trim())) {
+    return explicit.trim();
+  }
+
+  const rawReligion = String(student.religion || '').trim();
+  if (!rawReligion) return undefined;
+
+  for (const { pattern, code } of RELIGION_CODE_BY_TOKEN) {
+    if (pattern.test(rawReligion)) {
+      if (!classMappings || classMappings.length === 0) return code;
+      const available = classMappings.some(
+        (m) => m.isActive !== false && String(m.subjectCode || '').trim() === code
+      );
+      return available ? code : undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Shared canonical student subject-eligibility resolver for validation, selection,
+ * examination, tabulation, marksheet, and progress-report workflows.
+ * - Filters strictly to active mappings (`isActive !== false`) unless `includeInactiveForHistorical` is set.
+ * - Excludes bulk class-level religion variants (111/112/113/114) and injects ONLY the student's
+ *   single applicable religion subject code, preventing false multi-religion conflicts during
+ *   elective / CA / 4th-subject selection while still catching genuine multi-religion assignments.
+ */
+export function resolveStudentValidationSubjectCodes(params: {
+  student: Pick<Student, 'religion' | 'group' | 'groupId' | 'optionalSubjectId' | 'subjectSelection'>;
+  classMappings: CurriculumSubjectMapping[];
+  nextSelection?: Partial<StudentSubjectSelection>;
+  academicGroups?: AcademicGroup[];
+  includeInactiveForHistorical?: boolean;
+}): {
+  selectedCompulsoryCodes: string[];
+  selectedCaCodes: string[];
+  fourthSubjectCode?: string;
+  resolvedReligionCode?: string;
+} {
+  const {
+    student,
+    classMappings,
+    nextSelection,
+    academicGroups = [],
+    includeInactiveForHistorical = false,
+  } = params;
+
+  const religionSet = new Set<string>(RELIGION_VARIANT_SUBJECT_CODES as readonly string[]);
+  const mergedSelection: StudentSubjectSelection = {
+    ...(student.subjectSelection || {}),
+    ...(nextSelection || {}),
+  };
+
+  const activeMappings = (classMappings || []).filter((m) =>
+    includeInactiveForHistorical ? true : m.isActive !== false
+  );
+
+  const stuGroup = student.group || '';
+  const compulsoryCodes = activeMappings
+    .filter(
+      (m) =>
+        !m.isOptional &&
+        m.subjectType !== 'optional_4th' &&
+        m.electiveGroupId !== 'continuous_elective_6_8' &&
+        !isCaSubjectMapping(m)
+    )
+    .filter((m) => {
+      if (!m.groupName || m.groupName === 'Common' || m.groupName === 'General') return true;
+      return isGroupMatch({ groupName: m.groupName, groupId: m.groupId }, student.groupId || stuGroup, academicGroups);
+    })
+    .map((m) => String(m.subjectCode || '').trim())
+    .filter(Boolean)
+    // Exclude mutually exclusive group choice pairs AND bulk religion variants
+    .filter((code) => !['138', '126', '141', '140'].includes(code) && !religionSet.has(code));
+
+  const electiveCodes = (mergedSelection.electiveSubjectCodes || [])
+    .map((c) => String(c || '').trim())
+    .filter(Boolean);
+
+  // If electiveCodes already explicitly specify religion variant(s), honor them (so invalid multi-religion attempts are caught);
+  // otherwise resolve the student's single applicable religion code cleanly.
+  const explicitReligionsInElectives = electiveCodes.filter((c) => religionSet.has(c));
+  const resolvedReligionCode =
+    explicitReligionsInElectives.length > 0
+      ? explicitReligionsInElectives[0]
+      : resolveStudentReligionSubjectCode(
+          { religion: student.religion, subjectSelection: mergedSelection },
+          activeMappings
+        );
+
+  const selectedCompulsoryCodes = Array.from(
+    new Set([
+      ...compulsoryCodes,
+      ...electiveCodes,
+      ...(resolvedReligionCode && explicitReligionsInElectives.length === 0 ? [resolvedReligionCode] : []),
+    ])
+  );
+
+  const selectedCaCodes = mergedSelection.continuousAssessmentCode
+    ? [String(mergedSelection.continuousAssessmentCode).trim()]
+    : [];
+
+  const fourthSubjectCode =
+    (mergedSelection.fourthSubjectCode || student.optionalSubjectId || '').trim() || undefined;
+
+  return {
+    selectedCompulsoryCodes,
+    selectedCaCodes,
+    fourthSubjectCode,
+    resolvedReligionCode,
+  };
+}
+
 export function validateStudentSubjectSelection(params: {
   curriculumId: string;
   className: string;
@@ -580,10 +712,10 @@ export function validateStudentSubjectSelection(params: {
     approvedSpecializedGroups = [],
   } = params;
 
-  const compSet = new Set(selectedCompulsoryCodes);
+  const compSet = new Set(selectedCompulsoryCodes.map((c) => String(c || '').trim()).filter(Boolean));
 
-  // 1. Religion variant rule (never require all 4; max 1 per student)
-  const selectedReligions = selectedCompulsoryCodes.filter((c) =>
+  // 1. Religion variant rule (never require all 4; max 1 distinct religion variant per student)
+  const selectedReligions = Array.from(compSet).filter((c) =>
     (RELIGION_VARIANT_SUBJECT_CODES as readonly string[]).includes(c)
   );
   if (selectedReligions.length > 1) {

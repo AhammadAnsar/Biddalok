@@ -61,10 +61,6 @@ import {
   createIssuedTestimonialEntity,
   saveTestimonialRosterChangesAtomic
 } from '../../services/testimonialService';
-import { 
-  DEMO_TESTIMONIAL_EXAM, 
-  DEMO_EXAM_RESULTS 
-} from '../../fixtures/testimonialFixtures';
 import toast from 'react-hot-toast';
 
 interface TestimonialWorkspaceProps {
@@ -417,13 +413,6 @@ export const TestimonialWorkspace: React.FC<TestimonialWorkspaceProps> = ({ onBa
     setExams(prev => [newExam, ...prev]);
     setActiveExamId(newExam.id);
     toast.success(`"${newExam.displayNameBn}" তৈরি সম্পন্ন হয়েছে!`);
-  };
-
-  const handleLoadDemoFixtures = () => {
-    setExams([DEMO_TESTIMONIAL_EXAM]);
-    setActiveExamId(DEMO_TESTIMONIAL_EXAM.id);
-    bulkAddExamResults(DEMO_EXAM_RESULTS);
-    toast.success('ডেমো ফিক্সচার সফলভাবে লোড করা হয়েছে (টেস্টিং মোড)');
   };
 
   const handleImportStudents = (selectedStudents: Student[]) => {
@@ -793,17 +782,6 @@ export const TestimonialWorkspace: React.FC<TestimonialWorkspaceProps> = ({ onBa
               <span>নতুন পরীক্ষা তৈরি</span>
             </button>
 
-            {exams.length === 0 && (
-              <button
-                type="button"
-                onClick={handleLoadDemoFixtures}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                <span>ডেমো ফিক্সচার লোড (টেস্টিং)</span>
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => setIsSettingsModalOpen(true)}
@@ -870,7 +848,7 @@ export const TestimonialWorkspace: React.FC<TestimonialWorkspaceProps> = ({ onBa
             </div>
             <h3 className="text-lg font-bold text-slate-800">কোনো প্রশংসাপত্র পরীক্ষা তৈরি করা হয়নি</h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              বোর্ড প্রশংসাপত্র তৈরি, প্রিভিউ, ভেরিফিকেশন ও বিতরণের জন্য একটি অফিসিয়াল পরীক্ষা (যেমন: এসএসসি বা এইচএসসি) তৈরি করুন অথবা টেস্ট ডেটা দিয়ে যাচাই করতে ডেমো ফিক্সচার লোড করুন।
+              বোর্ড প্রশংসাপত্র তৈরি, প্রিভিউ, ভেরিফিকেশন ও বিতরণের জন্য একটি অফিসিয়াল পরীক্ষা (যেমন: এসএসসি বা এইচএসসি) তৈরি করুন।
             </p>
             <div className="flex items-center justify-center gap-3 pt-2">
               <button
@@ -878,12 +856,6 @@ export const TestimonialWorkspace: React.FC<TestimonialWorkspaceProps> = ({ onBa
                 className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-sm transition-colors cursor-pointer"
               >
                 নতুন পরীক্ষা তৈরি করুন
-              </button>
-              <button
-                onClick={handleLoadDemoFixtures}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors cursor-pointer"
-              >
-                টেস্টিং ডেমো ফিক্সচার লোড করুন
               </button>
             </div>
           </div>

@@ -145,6 +145,27 @@ const DEXIE_TABLE_ENTRIES: ReadonlyArray<{ payloadKey: string; dexieTable: strin
   { payloadKey: 'hostelRooms', dexieTable: 'hostelRooms' },
   { payloadKey: 'hostelAllocations', dexieTable: 'hostelAllocations' },
   { payloadKey: 'examOperationRecords', dexieTable: 'examOperationRecords' },
+  // P1-08: Institutional policy, profile, designation & subject activation tables (Dexie v20)
+  { payloadKey: 'policyRegulations', dexieTable: 'policyRegulations' },
+  { payloadKey: 'institutionProfileMaster', dexieTable: 'institutionProfileMaster' },
+  { payloadKey: 'designationMaster', dexieTable: 'designationMaster' },
+  { payloadKey: 'designationSubjectMappings', dexieTable: 'designationSubjectMappings' },
+  { payloadKey: 'institutionDesignationActivations', dexieTable: 'institutionDesignationActivations' },
+  { payloadKey: 'institutionSubjectActivations', dexieTable: 'institutionSubjectActivations' },
+];
+
+/**
+ * Operational / device-local Dexie tables explicitly excluded from direct domain table copy:
+ * - `settings`: backed up via dedicated `payload.settings` section
+ * - `documents`: backed up via dedicated `payload.documentBlobs` (SHA-256 verified binary archive)
+ * - `messageQueue`, `schemaMigrations`, `syncQueue`: device-local operational queues & local schema ledger
+ */
+export const EXCLUDED_OPERATIONAL_DEXIE_TABLES: ReadonlyArray<string> = [
+  'settings',
+  'documents',
+  'messageQueue',
+  'schemaMigrations',
+  'syncQueue',
 ];
 
 /**

@@ -69,15 +69,46 @@ function formatSeqCode(prefix: string, year: string, seq: number): string {
   return `${prefix}-${year}-${String(seq).padStart(4, '0')}`;
 }
 
-export function inferAlumniExamFromClass(className?: string): AlumniExamType {
+export function inferAlumniExamFromClass(
+  className?: string,
+  institutionOverride?: {
+    institutionType?: string;
+    institutionSubtype?: string;
+    type?: string;
+    board?: string;
+    name?: string;
+    nameBn?: string;
+  } | null
+): AlumniExamType {
   const norm = (className || '').toLowerCase();
   if (norm.includes('dakhil') || norm.includes('দাখিল')) return 'Dakhil';
   if (norm.includes('alim') || norm.includes('আলিম')) return 'Alim';
-  if (norm.includes('hsc') || norm.includes('12') || norm.includes('দ্বাদশ')) return 'HSC';
-  if (norm.includes('voc') || norm.includes('ভোকেশনাল')) return 'Vocational';
-  if (norm.includes('ssc') || norm.includes('10') || norm.includes('দশম')) return 'SSC';
   if (norm.includes('jdc') || norm.includes('জেডিসি')) return 'JDC';
-  if (norm.includes('jsc') || norm.includes('8') || norm.includes('অষ্টম')) return 'JSC';
+  if (norm.includes('voc') || norm.includes('ভোকেশনাল')) return 'Vocational';
+
+  const inst = institutionOverride !== undefined ? institutionOverride : useAppStore.getState()?.institution;
+  const instTokens = [
+    inst?.institutionType,
+    inst?.institutionSubtype,
+    (inst as any)?.type,
+    inst?.board,
+    inst?.name,
+    inst?.nameBn,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  const isMadrasa = /madrasa|madrasah|bmeb|dakhil|alim|fazil|kamil|মাদ্রাসা|মাদরাসা|দাখিল|আলিম/.test(instTokens);
+
+  if (norm.includes('hsc') || norm.includes('12') || norm.includes('দ্বাদশ')) {
+    return isMadrasa ? 'Alim' : 'HSC';
+  }
+  if (norm.includes('ssc') || norm.includes('10') || norm.includes('দশম')) {
+    return isMadrasa ? 'Dakhil' : 'SSC';
+  }
+  if (norm.includes('jsc') || norm.includes('8') || norm.includes('অষ্টম')) {
+    return isMadrasa ? 'JDC' : 'JSC';
+  }
   return 'Class Completion';
 }
 

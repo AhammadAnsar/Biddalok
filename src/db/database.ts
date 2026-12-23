@@ -1049,18 +1049,24 @@ export async function syncExamResultsToDexie(results: ExamResult[]): Promise<voi
 /**
  * Fast bulk delete of exam results (Dual-Write: Tombstone + Dexie IndexedDB + Electron SQLite)
  */
-export async function deleteExamResultsFromDexie(ids: string[]): Promise<void> {
+export async function deleteExamResultsFromDexie(
+  ids: string[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!ids || ids.length === 0) return;
   const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
   if (uniqueIds.length === 0) return;
 
   // Record deletion tombstones first so interrupted sync/hydration never resurrects cleared marks
-  await recordExamResultTombstones(uniqueIds).catch(() => {});
+  await recordExamResultTombstones(uniqueIds).catch((err) => {
+    if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
+  });
 
   try {
     await db.examResults.bulkDelete(uniqueIds);
   } catch (err) {
     console.warn('[DexieSync] Failed to bulk delete exam results:', err);
+    if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
   }
 
   try {
@@ -1071,6 +1077,7 @@ export async function deleteExamResultsFromDexie(ids: string[]): Promise<void> {
     }
   } catch (err) {
     console.warn('[SQLiteSync] Failed to mirror exam result deletion to SQLite:', err);
+    if (options?.throwOnError) throw err;
   }
 }
 
@@ -1416,7 +1423,10 @@ export async function deleteCurriculumMappingFromDexie(id: string, canonicalKey?
   }
 }
 
-export async function syncCurriculumMappingsToDexie(mappings: CurriculumSubjectMapping[]): Promise<void> {
+export async function syncCurriculumMappingsToDexie(
+  mappings: CurriculumSubjectMapping[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!Array.isArray(mappings)) return;
   try {
     await db.transaction('rw', db.curriculumMappings, async () => {
@@ -1432,23 +1442,36 @@ export async function syncCurriculumMappingsToDexie(mappings: CurriculumSubjectM
     });
   } catch (err) {
     console.warn('[DexieSync] Failed to sync curriculum mappings:', err);
+    if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
   }
 
   // Durable mirror to Electron SQLite system_settings so desktop restarts stay 100% consistent
   try {
+    const { isDesktopApp } = await import('../store/sqliteBridge');
     const { DatabaseProvider } = await import('./DatabaseProvider');
     await DatabaseProvider.saveSettings('curriculumMappings', mappings);
-  } catch {
-    // non-fatal in web/test environments without SQLite
+    if (options?.throwOnError && isDesktopApp()) {
+      const verify = await DatabaseProvider.getSettings('curriculumMappings');
+      if (!Array.isArray(verify) || verify.length !== mappings.length) {
+        throw new Error('SQLite read-back verification failed for curriculumMappings');
+      }
+    }
+  } catch (err) {
+    const { isDesktopApp } = await import('../store/sqliteBridge');
+    if (options?.throwOnError && isDesktopApp()) throw err;
   }
 }
 
-export async function syncMasterSubjectsToDexie(subjects: MasterSubject[]): Promise<void> {
+export async function syncMasterSubjectsToDexie(
+  subjects: MasterSubject[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!subjects || subjects.length === 0) return;
   try {
     await db.masterSubjects.bulkPut(subjects);
   } catch (err) {
     console.warn('[DexieSync] Failed to bulk put master subjects:', err);
+    if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
   }
 }
 

@@ -3,7 +3,10 @@ import { Users, AlertTriangle, CheckCircle2, Search } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { Student, StudentSubjectSelection, CurriculumSubjectMapping } from '../../types';
 import { isClassMatch, isGroupMatch, isSectionMatch } from '../../utils/academicRelations';
-import { validateStudentSubjectSelection } from '../../services/curriculumActivationService';
+import {
+  resolveStudentValidationSubjectCodes,
+  validateStudentSubjectSelection,
+} from '../../services/curriculumActivationService';
 import { toast } from '../../utils/toast';
 
 export const StudentSubjectSelectionManager: React.FC = () => {
@@ -38,12 +41,13 @@ export const StudentSubjectSelectionManager: React.FC = () => {
     [activeClasses, selectedClassId]
   );
 
-  // Resolve active curriculum mappings for the selected class
+  // Resolve ONLY active curriculum mappings (isActive !== false) for the selected class
   const classMappings = useMemo<CurriculumSubjectMapping[]>(() => {
     if (!selectedClassId) return [];
     const activeCurrSet = new Set((curriculums || []).filter((c) => c.isActive !== false).map((c) => c.id));
     return (curriculumMappings || []).filter(
       (m) =>
+        m.isActive !== false &&
         activeCurrSet.has(m.curriculumId) &&
         (m.classId === selectedClassId ||
           isClassMatch({ classId: m.classId, className: m.className }, selectedClassId, activeClasses))
@@ -148,29 +152,23 @@ export const StudentSubjectSelectionManager: React.FC = () => {
       updatedAt: new Date().toISOString(),
     };
 
-    // Build compulsory + elective list for validation
+    // Use canonical shared subject-eligibility resolver so student's single applicable religion
+    // variant is resolved cleanly instead of passing all 4 class religion variants into validation.
     const stuGroup = st.group || '';
-    const compulsoryCodes = classMappings
-      .filter((m) => !m.isOptional && m.subjectType !== 'optional_4th' && m.electiveGroupId !== 'continuous_elective_6_8')
-      .filter((m) => {
-        if (!m.groupName || m.groupName === 'Common' || m.groupName === 'General') return true;
-        return isGroupMatch({ groupName: m.groupName, groupId: m.groupId }, st.groupId || stuGroup, academicGroups);
-      })
-      .map((m) => m.subjectCode)
-      // Exclude mutually exclusive pair members so only chosen elective is validated
-      .filter((code) => !['138', '126', '141', '140'].includes(code));
-
-    const selectedCompulsoryCodes = [
-      ...new Set([...compulsoryCodes, ...(nextSel.electiveSubjectCodes || [])]),
-    ];
+    const resolved = resolveStudentValidationSubjectCodes({
+      student: st,
+      classMappings,
+      nextSelection: nextSel,
+      academicGroups,
+    });
 
     const check = validateStudentSubjectSelection({
       curriculumId: activeCurriculumId,
       className: activeClassObj?.name || st.class || '',
       groupName: stuGroup || 'Common',
-      selectedCompulsoryCodes,
-      selectedCaCodes: nextSel.continuousAssessmentCode ? [nextSel.continuousAssessmentCode] : [],
-      fourthSubjectCode: nextSel.fourthSubjectCode || undefined,
+      selectedCompulsoryCodes: resolved.selectedCompulsoryCodes,
+      selectedCaCodes: resolved.selectedCaCodes,
+      fourthSubjectCode: resolved.fourthSubjectCode,
       approvedSpecializedGroups: institution?.approvedSpecializedGroups,
     });
 

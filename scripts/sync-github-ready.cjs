@@ -100,6 +100,7 @@ existingTop.add('.gitleaksignore');
 existingTop.add('THIRD_PARTY_NOTICES.md');
 existingTop.add('LICENSE');
 existingTop.add('NOTICE');
+existingTop.add('AUDIT-STATUS.md');
 let copied = 0;
 
 function syncDir(relDir) {

@@ -27,14 +27,77 @@ function validateSender(event) {
   }
 }
 
-// Session Validator (Phase 03)
+// Session Validator (Phase 03 + P0-15 Active Account Enforcement)
 function validateSession(token) {
   if (!token || typeof token !== 'string') return null;
   const stmt = db.prepare('SELECT * FROM auth_sessions WHERE token = ? AND expiresAt > ?');
   const session = stmt.get(token, Date.now());
   if (!session) return null;
   const user = db.prepare('SELECT * FROM auth_users WHERE id = ?').get(session.userId);
+  if (!user || Number(user.isActive) !== 1) {
+    try {
+      db.prepare('DELETE FROM auth_sessions WHERE userId = ?').run(session.userId);
+    } catch {}
+    return null;
+  }
   return user;
+}
+
+const PUBLIC_BRANDING_SETTING_KEYS = new Set([
+  'institution',
+  'whiteLabel',
+  'onboardingState',
+  'systemFontSettings',
+  'uiPreferences',
+]);
+
+const ONBOARDING_WRITABLE_SETTING_KEYS = new Set([
+  'institution',
+  'whiteLabel',
+  'onboardingState',
+  'systemFontSettings',
+  'uiPreferences',
+  'authorityLogos',
+  'academicClasses',
+  'academicGroups',
+  'academicSections',
+  'academicSessions',
+  'admissionYears',
+  'curriculums',
+  'curriculumMappings',
+  'masterSubjects',
+]);
+
+function filterPublicInstitutionBranding(rawValue) {
+  let parsed = rawValue;
+  if (typeof rawValue === 'string') {
+    try {
+      parsed = JSON.parse(rawValue);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  return {
+    id: parsed.id || undefined,
+    name: parsed.name || '',
+    nameBn: parsed.nameBn || '',
+    logoUrl: parsed.logoUrl || '',
+    logo: parsed.logo || '',
+    eiin: parsed.eiin || '',
+    website: parsed.website || '',
+    type: parsed.type || '',
+    subtype: parsed.subtype || '',
+    address: parsed.address || '',
+    addressBn: parsed.addressBn || '',
+    district: parsed.district || '',
+    upazila: parsed.upazila || '',
+    board: parsed.board || '',
+  };
+}
+
+function isAdminRole(user) {
+  return Boolean(user && (user.role === 'super_admin' || user.role === 'admin'));
 }
 
 // Password Hashing (PBKDF2-SHA-512) & Timing-Safe Verification
@@ -203,21 +266,18 @@ function collectMediaFilesRecursive(rootMediaDir) {
   return collected;
 }
 
-function restoreMediaFilesMap(rootMediaDir, mediaFiles, mode) {
-  if (!rootMediaDir) return 0;
-  if (mode === 'replace' && fs.existsSync(rootMediaDir)) {
-    try {
-      fs.rmSync(rootMediaDir, { recursive: true, force: true });
-    } catch {}
+function validateMediaFilesEntries(rootMediaDir, mediaFiles) {
+  const validEntries = [];
+  const skippedKeys = [];
+  if (!mediaFiles || typeof mediaFiles !== 'object') {
+    return { validEntries, skippedKeys };
   }
-  if (!fs.existsSync(rootMediaDir)) {
-    fs.mkdirSync(rootMediaDir, { recursive: true });
-  }
-  if (!mediaFiles || typeof mediaFiles !== 'object') return 0;
 
-  let writtenCount = 0;
   for (const [rawRelKey, base64Str] of Object.entries(mediaFiles)) {
-    if (typeof base64Str !== 'string' || !base64Str) continue;
+    if (typeof base64Str !== 'string' || !base64Str.trim()) {
+      skippedKeys.push(String(rawRelKey || ''));
+      continue;
+    }
     const normalizedRel = String(rawRelKey || '')
       .replace(/\\/g, '/')
       .replace(/^\/+/, '');
@@ -230,26 +290,120 @@ function restoreMediaFilesMap(rootMediaDir, mediaFiles, mode) {
     }
     const ext = path.extname(segments[segments.length - 1]).replace(/^\./, '').toLowerCase();
     if (!ALLOWED_DOCUMENT_EXTS.has(ext)) {
+      skippedKeys.push(rawRelKey);
       continue;
     }
     const targetPath = path.resolve(rootMediaDir, ...segments);
     if (!isPathContained(targetPath, rootMediaDir)) {
       throw new Error(`Security Exception: Path escapes media root (${rawRelKey}).`);
     }
-    if (mode === 'merge_keep_current' && fs.existsSync(targetPath)) {
+    const cleanB64 = base64Str.trim();
+    if (!/^[A-Za-z0-9+/=\r\n]+$/.test(cleanB64)) {
+      throw new Error(`Integrity Exception: Malformed base64 media payload in backup archive (${rawRelKey}).`);
+    }
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.length === 0 || buf.length > MAX_BACKUP_MEDIA_FILE_BYTES) {
+      skippedKeys.push(rawRelKey);
       continue;
     }
-    const buf = Buffer.from(base64Str, 'base64');
-    if (buf.length > MAX_BACKUP_MEDIA_FILE_BYTES) {
-      continue;
-    }
-    const parentDir = path.dirname(targetPath);
-    if (!fs.existsSync(parentDir)) {
-      fs.mkdirSync(parentDir, { recursive: true });
-    }
-    fs.writeFileSync(targetPath, buf);
-    writtenCount++;
+    validEntries.push({ rawRelKey, segments, buf });
   }
+  return { validEntries, skippedKeys };
+}
+
+function copyDirRecursiveSync(srcDir, destDir) {
+  if (!fs.existsSync(srcDir)) return;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursiveSync(srcPath, destPath);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, destPath);
+    }
+  }
+}
+
+function prepareStagedMediaDir(rootMediaDir, validEntries, mode) {
+  if (!rootMediaDir) return { stagingDir: null, writtenCount: 0 };
+  const parentDir = path.dirname(rootMediaDir);
+  if (!fs.existsSync(parentDir)) {
+    fs.mkdirSync(parentDir, { recursive: true });
+  }
+  const stagingDir = path.join(parentDir, `biddalok_media.__staging_${crypto.randomBytes(6).toString('hex')}`);
+  fs.mkdirSync(stagingDir, { recursive: true });
+
+  try {
+    // For merge modes, start staging from an exact copy of current media so original files remain untouched until swap
+    if ((mode === 'merge_keep_current' || mode === 'merge_overwrite') && fs.existsSync(rootMediaDir)) {
+      copyDirRecursiveSync(rootMediaDir, stagingDir);
+    }
+
+    let writtenCount = 0;
+    for (const item of validEntries) {
+      const stagedPath = path.resolve(stagingDir, ...item.segments);
+      if (!isPathContained(stagedPath, stagingDir)) {
+        throw new Error(`Security Exception: Staged path escapes staging root (${item.rawRelKey}).`);
+      }
+      if (mode === 'merge_keep_current' && fs.existsSync(stagedPath)) {
+        continue;
+      }
+      const pDir = path.dirname(stagedPath);
+      if (!fs.existsSync(pDir)) {
+        fs.mkdirSync(pDir, { recursive: true });
+      }
+      fs.writeFileSync(stagedPath, item.buf);
+      const stat = fs.statSync(stagedPath);
+      if (stat.size !== item.buf.length) {
+        throw new Error(`Integrity Exception: Staged media size mismatch (${item.rawRelKey}).`);
+      }
+      writtenCount++;
+    }
+    return { stagingDir, writtenCount };
+  } catch (err) {
+    try {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    } catch {}
+    throw err;
+  }
+}
+
+function commitStagedMediaDir(rootMediaDir, stagingDir) {
+  if (!stagingDir || !fs.existsSync(stagingDir)) return;
+  const parentDir = path.dirname(rootMediaDir);
+  const backupOldDir = path.join(parentDir, `biddalok_media.__prev_${crypto.randomBytes(6).toString('hex')}`);
+  let movedOld = false;
+  try {
+    if (fs.existsSync(rootMediaDir)) {
+      fs.renameSync(rootMediaDir, backupOldDir);
+      movedOld = true;
+    }
+    fs.renameSync(stagingDir, rootMediaDir);
+    if (movedOld && fs.existsSync(backupOldDir)) {
+      try {
+        fs.rmSync(backupOldDir, { recursive: true, force: true });
+      } catch {}
+    }
+  } catch (swapErr) {
+    // Rollback to prior media directory if swap fails
+    if (movedOld && fs.existsSync(backupOldDir) && !fs.existsSync(rootMediaDir)) {
+      try {
+        fs.renameSync(backupOldDir, rootMediaDir);
+      } catch {}
+    }
+    try {
+      if (fs.existsSync(stagingDir)) fs.rmSync(stagingDir, { recursive: true, force: true });
+    } catch {}
+    throw swapErr;
+  }
+}
+
+function restoreMediaFilesMap(rootMediaDir, mediaFiles, mode) {
+  if (!rootMediaDir) return 0;
+  const { validEntries } = validateMediaFilesEntries(rootMediaDir, mediaFiles);
+  const { stagingDir, writtenCount } = prepareStagedMediaDir(rootMediaDir, validEntries, mode);
+  commitStagedMediaDir(rootMediaDir, stagingDir);
   return writtenCount;
 }
 
@@ -1279,6 +1433,81 @@ function initDatabase(mainWindow) {
     }
   });
 
+  ipcMain.handle('auth:status', (event) => {
+    try {
+      validateSender(event);
+      if (!db) return { success: false, error: 'Database not ready' };
+
+      const users = db
+        .prepare('SELECT id, username, role, isActive, mustChangePassword FROM auth_users')
+        .all();
+      const activeCompletedAdmins = users.filter(
+        (u) => u.role === 'super_admin' && Number(u.isActive) === 1 && !u.mustChangePassword
+      );
+      const hasCompletedAdmin = activeCompletedAdmins.length > 0;
+
+      let persistedOnboarding = null;
+      try {
+        const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('onboardingState');
+        if (row && row.value) {
+          persistedOnboarding = JSON.parse(row.value);
+        }
+      } catch {}
+
+      const inst = readInstitutionSettingsFromSqlite();
+      const hasInstitution = Boolean(inst && (inst.name || inst.nameBn || inst.eiin));
+
+      let state = 'NOT_STARTED';
+      let currentStep = 1;
+      if (hasCompletedAdmin) {
+        state = 'COMPLETED';
+        currentStep = 4;
+      } else if (persistedOnboarding && persistedOnboarding.state === 'IN_PROGRESS') {
+        state = 'IN_PROGRESS';
+        currentStep = Math.min(4, Math.max(1, Number(persistedOnboarding.currentStep || (hasInstitution ? 4 : 1))));
+      } else if (hasInstitution) {
+        state = 'IN_PROGRESS';
+        currentStep = 4;
+      }
+
+      return {
+        success: true,
+        state,
+        currentStep,
+        hasCompletedAdmin,
+        activeAdminCount: activeCompletedAdmins.length,
+        userCount: users.length,
+      };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('auth:set-user-active', (event, token, targetUserId, isActive) => {
+    try {
+      validateSender(event);
+      if (!db) return { success: false, error: 'Database not ready' };
+      const actor = validateSession(token);
+      if (!isAdminRole(actor)) {
+        return { success: false, error: 'Unauthorized: Administrator privileges required.' };
+      }
+      const cleanTargetId = String(targetUserId || '').trim();
+      if (!cleanTargetId) return { success: false, error: 'Target user ID required.' };
+      if (cleanTargetId === actor.id && !isActive) {
+        return { success: false, error: 'Cannot disable your own active administrator account.' };
+      }
+      const activeFlag = isActive ? 1 : 0;
+      db.prepare('UPDATE auth_users SET isActive = ? WHERE id = ?').run(activeFlag, cleanTargetId);
+      if (!activeFlag) {
+        db.prepare('DELETE FROM auth_sessions WHERE userId = ?').run(cleanTargetId);
+      }
+      checkpointDatabase(db);
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+
   ipcMain.handle('auth:setup', (event, username, password) => {
     try {
       validateSender(event);
@@ -1291,35 +1520,65 @@ function initDatabase(mainWindow) {
         return { success: false, error: policy.error };
       }
 
-      // Security gate: prevent unauthenticated re-onboarding / account takeover once an active admin exists
-      const existingUsers = db.prepare('SELECT id, username, role, mustChangePassword FROM auth_users').all();
-      const hasCompletedAdmin = existingUsers.some(
-        (u) => u.role === 'super_admin' && !u.mustChangePassword
-      );
-      if (hasCompletedAdmin) {
-        return { success: false, error: 'Administrator onboarding is already completed. Use authenticated password change instead.' };
-      }
-
+      const cleanPass = String(password).trim();
       const salt = generateSalt();
-      const passHash = hashPassword(String(password).trim(), salt);
-
-      const legacyBootstrapAdmin = existingUsers.find((u) => u.role === 'super_admin' && u.mustChangePassword);
-      const userId = legacyBootstrapAdmin ? legacyBootstrapAdmin.id : 'usr_admin_001';
-
-      if (legacyBootstrapAdmin) {
-        db.prepare(
-          'UPDATE auth_users SET username = ?, passHash = ?, salt = ?, role = ?, mustChangePassword = 0, isActive = 1 WHERE id = ?'
-        ).run(cleanUser, passHash, salt, 'super_admin', userId);
-      } else {
-        db.prepare(
-          'INSERT INTO auth_users (id, username, passHash, salt, role, mustChangePassword, isActive) VALUES (?, ?, ?, ?, ?, 0, 1)'
-        ).run(userId, cleanUser, passHash, salt, 'super_admin');
-      }
-
+      const passHash = hashPassword(cleanPass, salt);
       const token = generateSessionToken();
       const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
-      db.prepare('INSERT INTO auth_sessions (token, userId, expiresAt) VALUES (?, ?, ?)').run(token, userId, expiresAt);
+      let userId = 'usr_admin_001';
+
+      db.exec('BEGIN IMMEDIATE TRANSACTION');
+      try {
+        // Security gate: prevent unauthenticated re-onboarding / account takeover once an active admin exists
+        const existingUsers = db.prepare('SELECT id, username, role, mustChangePassword, isActive FROM auth_users').all();
+        const hasCompletedAdmin = existingUsers.some(
+          (u) => u.role === 'super_admin' && Number(u.isActive) === 1 && !u.mustChangePassword
+        );
+        if (hasCompletedAdmin) {
+          db.exec('ROLLBACK');
+          return { success: false, error: 'Administrator onboarding is already completed. Use authenticated password change instead.' };
+        }
+
+        const legacyBootstrapAdmin = existingUsers.find((u) => u.role === 'super_admin' && u.mustChangePassword);
+        userId = legacyBootstrapAdmin ? legacyBootstrapAdmin.id : 'usr_admin_001';
+
+        if (legacyBootstrapAdmin) {
+          db.prepare(
+            'UPDATE auth_users SET username = ?, passHash = ?, salt = ?, role = ?, mustChangePassword = 0, isActive = 1 WHERE id = ?'
+          ).run(cleanUser, passHash, salt, 'super_admin', userId);
+        } else {
+          db.prepare(
+            'INSERT INTO auth_users (id, username, passHash, salt, role, mustChangePassword, isActive) VALUES (?, ?, ?, ?, ?, 0, 1)'
+          ).run(userId, cleanUser, passHash, salt, 'super_admin');
+        }
+
+        const onboardingPayload = JSON.stringify({
+          state: 'COMPLETED',
+          currentStep: 4,
+          completedAt: new Date().toISOString(),
+          adminUserId: userId,
+        });
+        db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(
+          'onboardingState',
+          onboardingPayload
+        );
+
+        db.prepare('INSERT INTO auth_sessions (token, userId, expiresAt) VALUES (?, ?, ?)').run(token, userId, expiresAt);
+        db.exec('COMMIT');
+      } catch (txErr) {
+        try {
+          if (db.inTransaction) db.exec('ROLLBACK');
+        } catch {}
+        throw txErr;
+      }
+
       checkpointDatabase(db);
+
+      // Durable read-back verification: guarantee the committed credential verifies the password
+      const verifiedRow = db.prepare('SELECT * FROM auth_users WHERE id = ? AND isActive = 1').get(userId);
+      if (!verifiedRow || !verifyPasswordHash(cleanPass, verifiedRow.salt, verifiedRow.passHash)) {
+        return { success: false, error: 'Credential persistence verification failed after commit.' };
+      }
 
       return {
         success: true,
@@ -1503,13 +1762,22 @@ function initDatabase(mainWindow) {
           ? rawMode
           : 'replace';
 
+      // P0-03: Pre-validate ALL media entries and stage them to an isolated sibling directory
+      // BEFORE mutating any SQLite table or touching existing biddalok_media files.
+      const primaryMediaDir = getPrimaryMediaDir();
+      const { validEntries: validatedMediaEntries, skippedKeys: skippedMediaKeys } =
+        validateMediaFilesEntries(primaryMediaDir, payload.mediaFiles);
+      const { stagingDir: stagedMediaDir, writtenCount: stagedMediaCount } =
+        prepareStagedMediaDir(primaryMediaDir, validatedMediaEntries, mode);
+
       ensureDocumentsTable(db);
       const restoredCounts = {};
       let totalUpserted = 0;
+      let quarantinedFkCount = 0;
 
       // SQLite ignores PRAGMA foreign_keys inside a transaction; disable BEFORE BEGIN so
-      // legacy/cross-table restores with historical orphan references or unordered tables
-      // never fail at COMMIT with FOREIGN KEY constraint failed. Re-enabled in finally.
+      // unordered cross-table restores can load rows, then enforce PRAGMA foreign_key_check
+      // and PRAGMA quick_check BEFORE COMMIT so no orphan/corrupt row can survive!
       db.pragma('foreign_keys = OFF');
       db.exec('BEGIN EXCLUSIVE TRANSACTION');
       try {
@@ -1678,25 +1946,92 @@ function initDatabase(mainWindow) {
           }
         }
 
+        // P0-04: Enforce referential integrity BEFORE committing.
+        // Detect any foreign key violations, quarantine offending orphaned rows with full audit metadata,
+        // and verify 0 violations remain before COMMIT.
+        const fkViolations = db.pragma('foreign_key_check');
+        if (Array.isArray(fkViolations) && fkViolations.length > 0) {
+          const hasQuarantineTable = Boolean(
+            db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='quarantineRecords'").get()
+          );
+          const processedRowKeys = new Set();
+          for (const v of fkViolations) {
+            const tbl = String(v.table || '').replace(/[^a-zA-Z0-9_]/g, '');
+            const rowid = v.rowid;
+            if (!tbl || rowid === null || rowid === undefined) continue;
+            const rk = `${tbl}::${rowid}`;
+            if (processedRowKeys.has(rk)) continue;
+            processedRowKeys.add(rk);
+
+            let orphanRow = null;
+            try {
+              orphanRow = db.prepare(`SELECT * FROM "${tbl}" WHERE rowid = ?`).get(rowid);
+            } catch {}
+
+            if (hasQuarantineTable && orphanRow) {
+              try {
+                const qId = `quar_fk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+                db.prepare(
+                  'INSERT OR REPLACE INTO quarantineRecords (id, entityType, originalId, reason, status, rawJson) VALUES (?, ?, ?, ?, ?, ?)'
+                ).run(
+                  qId,
+                  tbl,
+                  String(orphanRow.id || rowid),
+                  `Foreign key violation on parent table ${v.parent} (fkid=${v.fkid}) during restore`,
+                  'quarantined',
+                  JSON.stringify({
+                    id: qId,
+                    sourceTable: tbl,
+                    parentTable: v.parent,
+                    fkid: v.fkid,
+                    quarantinedAt: new Date().toISOString(),
+                    originalRow: orphanRow,
+                  })
+                );
+              } catch {}
+            }
+
+            db.prepare(`DELETE FROM "${tbl}" WHERE rowid = ?`).run(rowid);
+            quarantinedFkCount++;
+          }
+
+          const remainingFk = db.pragma('foreign_key_check');
+          if (Array.isArray(remainingFk) && remainingFk.length > 0) {
+            throw new Error(
+              `Referential integrity check failed after quarantine (${remainingFk.length} unresolved FK violation(s)).`
+            );
+          }
+        }
+
+        const quickCheck = db.pragma('quick_check', { simple: true });
+        if (quickCheck !== 'ok') {
+          throw new Error(`SQLite integrity check failed before commit: ${quickCheck}`);
+        }
+
         db.exec('COMMIT');
 
-        const mediaRestoredCount = restoreMediaFilesMap(
-          getPrimaryMediaDir(),
-          payload.mediaFiles,
-          mode
-        );
+        // Commit staged media directory atomically after SQLite commit
+        commitStagedMediaDir(primaryMediaDir, stagedMediaDir);
         checkpointDatabase(db);
 
         return {
           success: true,
           restoredCount: totalUpserted,
           restoredCounts,
-          mediaRestoredCount,
+          mediaRestoredCount: stagedMediaCount,
+          skippedMediaCount: skippedMediaKeys.length,
+          skippedMediaKeys,
+          quarantinedFkCount,
           onboardingSession,
         };
       } catch (txErr) {
         try {
           if (db && db.inTransaction) db.exec('ROLLBACK');
+        } catch {}
+        try {
+          if (stagedMediaDir && fs.existsSync(stagedMediaDir)) {
+            fs.rmSync(stagedMediaDir, { recursive: true, force: true });
+          }
         } catch {}
         throw txErr;
       } finally {
@@ -2311,7 +2646,18 @@ function initDatabase(mainWindow) {
         const stmt = db.prepare(`SELECT * FROM ${domain}`);
         const rows = stmt.all();
         let data = rows;
-        if (domain !== 'system_settings') {
+        if (domain === 'system_settings' && !user) {
+          // P0-15: Unauthenticated reads return ONLY explicitly allowlisted public branding fields, never private settings
+          data = rows
+            .filter((r) => PUBLIC_BRANDING_SETTING_KEYS.has(r.key))
+            .map((r) => {
+              if (r.key === 'institution') {
+                const pub = filterPublicInstitutionBranding(r.value);
+                return { key: r.key, value: JSON.stringify(pub || {}) };
+              }
+              return r;
+            });
+        } else if (domain !== 'system_settings') {
           data = rows.map(parseSqliteRowToEntity).filter(Boolean);
         }
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
@@ -2351,12 +2697,21 @@ function initDatabase(mainWindow) {
       }
       
       if (action === 'insertOrReplace') {
+        const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
+        if (!validDomains.includes(domain)) throw new Error('Invalid domain');
+
         if (!isPrivileged && domain === 'staff') {
           throw new Error('Forbidden: Only admins can modify staff');
         }
-        
-        const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
-        if (!validDomains.includes(domain)) throw new Error('Invalid domain');
+        if (domain === 'system_settings') {
+          if (!user) {
+            if (!isInitialOnboarding || !payload?.key || !ONBOARDING_WRITABLE_SETTING_KEYS.has(payload.key)) {
+              throw new Error('Forbidden: Setting key is not writable before administrator authentication.');
+            }
+          } else if (!isPrivileged) {
+            throw new Error('Forbidden: Only admins can modify system settings.');
+          }
+        }
 
         if (domain === 'system_settings') {
           const valStr = typeof payload.value === 'string' ? payload.value : JSON.stringify(payload.value);
@@ -2398,6 +2753,10 @@ function initDatabase(mainWindow) {
         const validDomains = ['students', 'staff', 'examResults', 'system_settings'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
 
+        if (!isPrivileged && (domain === 'staff' || domain === 'system_settings')) {
+          throw new Error(`Forbidden: Only admins can bulk modify ${domain}`);
+        }
+
         const items = Array.isArray(payload) ? payload : (payload.items || []);
         if (items.length === 0) return { success: true, count: 0 };
 
@@ -2434,9 +2793,17 @@ function initDatabase(mainWindow) {
         const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
 
+        if (!isPrivileged && domain !== 'examResults') {
+          throw new Error(`Forbidden: Only admins can delete records from ${domain}`);
+        }
+
         const targetId = typeof payload === 'string' ? payload : (payload.id || '');
         if (targetId) {
-          db.prepare(`DELETE FROM ${domain} WHERE id = ?`).run(targetId);
+          if (domain === 'system_settings') {
+            db.prepare('DELETE FROM system_settings WHERE key = ?').run(targetId);
+          } else {
+            db.prepare(`DELETE FROM ${domain} WHERE id = ?`).run(targetId);
+          }
           if (domain === 'examResults') {
             try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
           }
@@ -2450,10 +2817,18 @@ function initDatabase(mainWindow) {
         const validDomains = ['students', 'staff', 'examResults', 'system_settings'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
 
+        if (!isPrivileged && domain !== 'examResults') {
+          throw new Error(`Forbidden: Only admins can bulk delete records from ${domain}`);
+        }
+
         const ids = Array.isArray(payload) ? payload : (payload.ids || []);
         if (ids.length > 0) {
           const placeholders = ids.map(() => '?').join(',');
-          db.prepare(`DELETE FROM ${domain} WHERE id IN (${placeholders})`).run(...ids);
+          if (domain === 'system_settings') {
+            db.prepare(`DELETE FROM system_settings WHERE key IN (${placeholders})`).run(...ids);
+          } else {
+            db.prepare(`DELETE FROM ${domain} WHERE id IN (${placeholders})`).run(...ids);
+          }
           if (domain === 'examResults') {
             try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
           }
@@ -2464,6 +2839,9 @@ function initDatabase(mainWindow) {
       }
 
       if (action === 'createPreUpgradeBackup') {
+        if (!isPrivileged) {
+          throw new Error('Forbidden: Only admins can create pre-upgrade backups');
+        }
         const rev = Number(payload?.revision || 0);
         const activeDbPath = getActiveDbPath();
         const backupDir = path.join(path.dirname(activeDbPath), 'pre_upgrade_backups');

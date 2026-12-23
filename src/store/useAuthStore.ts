@@ -21,9 +21,21 @@ export interface PasswordResetResult {
   message?: string;
 }
 
+export type OnboardingStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED';
+
+export interface OnboardingProgressRecord {
+  state: OnboardingStatus;
+  currentStep: number;
+  updatedAt: string;
+  completedAt?: string;
+  adminUserId?: string;
+}
+
 export interface AuthState {
   _hasHydrated: boolean;
   isOnboarded: boolean;
+  onboardingStatus: OnboardingStatus;
+  onboardingStep: number;
   isAuthenticated: boolean;
   sessionToken: string | null;
   currentUser: User | null;
@@ -37,6 +49,8 @@ export interface AuthState {
 
   setHasHydrated: (state: boolean) => void;
   setIsOnboarded: (state: boolean) => void;
+  setOnboardingProgress: (status: OnboardingStatus, step: number) => Promise<void>;
+  resolveAuthoritativeOnboardingStatus: () => Promise<OnboardingProgressRecord>;
   setOnboarded: (user: string, pass: string) => Promise<void>;
   hydrateAuthVault: () => Promise<PersistedAuthVault | null>;
   addUser?: (user: { username: string; name: string; role: Role; password?: string; isActive?: boolean }) => Promise<{ success: boolean; message?: string }>;
@@ -55,6 +69,7 @@ interface StoredLocalAdminAuth {
 export interface PersistedAuthVault {
   localAdminAuth?: StoredLocalAdminAuth | null;
   users?: User[];
+  onboardingProgress?: OnboardingProgressRecord | null;
   lastUsername?: string;
   updatedAt: string;
 }
@@ -63,6 +78,10 @@ const LOCAL_ADMIN_AUTH_KEY = 'localAdminAuth';
 const LOCAL_USERS_STORAGE_KEY = 'biddalok_auth_users_v1';
 const LAST_LOGIN_USERNAME_KEY = 'biddalok_last_login_username';
 const AUTH_VAULT_IDB_KEY = 'biddalok_auth_vault_v1';
+
+// Serialize all IDB vault writes to eliminate read-modify-write races where a concurrent
+// users write could clobber localAdminAuth or onboardingProgress.
+let vaultWriteQueue: Promise<void> = Promise.resolve();
 
 const BN_DIGIT_MAP: Record<string, string> = {
   '০': '0', '১': '1', '২': '2', '৩': '3', '৪': '4',
@@ -88,17 +107,21 @@ async function readIdbAuthVault(): Promise<PersistedAuthVault | null> {
 
 async function writeIdbAuthVault(partial: Partial<PersistedAuthVault>): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
-  try {
-    const existing = (await readIdbAuthVault()) || { updatedAt: new Date().toISOString() };
-    const next: PersistedAuthVault = {
-      ...existing,
-      ...partial,
-      updatedAt: new Date().toISOString(),
-    };
-    await idbSet(AUTH_VAULT_IDB_KEY, next);
-  } catch {
-    // non-fatal in environments without IndexedDB
-  }
+  const run = async () => {
+    try {
+      const existing = (await readIdbAuthVault()) || { updatedAt: new Date().toISOString() };
+      const next: PersistedAuthVault = {
+        ...existing,
+        ...partial,
+        updatedAt: new Date().toISOString(),
+      };
+      await idbSet(AUTH_VAULT_IDB_KEY, next);
+    } catch {
+      // non-fatal in environments without IndexedDB
+    }
+  };
+  vaultWriteQueue = vaultWriteQueue.then(run, run);
+  return vaultWriteQueue;
 }
 
 export function getRememberedLoginUsername(): string {
@@ -136,7 +159,7 @@ function readPersistedUsers(): User[] {
   return [];
 }
 
-function writePersistedUsers(users: User[]): void {
+async function persistUsersDurably(users: User[]): Promise<void> {
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(LOCAL_USERS_STORAGE_KEY, JSON.stringify(users));
@@ -144,7 +167,18 @@ function writePersistedUsers(users: User[]): void {
       // ignore storage quota errors
     }
   }
-  writeIdbAuthVault({ users }).catch(() => {});
+  await writeIdbAuthVault({ users });
+  if (!isDesktopApp()) {
+    try {
+      await DatabaseProvider.saveSettings('authUsersBackup', users);
+    } catch {
+      // non-fatal if Dexie unavailable
+    }
+  }
+}
+
+function writePersistedUsers(users: User[]): void {
+  persistUsersDurably(users).catch(() => {});
 }
 
 function readStoredLocalAdminAuth(): StoredLocalAdminAuth | null {
@@ -164,10 +198,12 @@ function readStoredLocalAdminAuth(): StoredLocalAdminAuth | null {
 
 async function saveHashedLocalAdminAuth(
   username: string,
-  password: string
-): Promise<{ salt: string; passHash: string }> {
+  password: string,
+  extraVaultPatch?: Partial<PersistedAuthVault>
+): Promise<{ salt: string; passHash: string; record: StoredLocalAdminAuth }> {
+  const cleanPass = (password || '').trim();
   const salt = generateSalt(16);
-  const passHash = await hashPassword(password, salt);
+  const passHash = await hashPassword(cleanPass, salt);
   const record: StoredLocalAdminAuth = { username, salt, passHash };
   if (typeof localStorage !== 'undefined') {
     try {
@@ -175,11 +211,18 @@ async function saveHashedLocalAdminAuth(
       localStorage.setItem(LAST_LOGIN_USERNAME_KEY, username);
     } catch {}
   }
-  // Persist hashed-only vault durably into IndexedDB so OS/browser restarts that clear localStorage NEVER break login
-  await writeIdbAuthVault({ localAdminAuth: record, lastUsername: username });
-  // Mirror hashed-only backup to DatabaseProvider as well
-  DatabaseProvider.saveSettings('localAdminAuthBackup', record).catch(() => {});
-  return { salt, passHash };
+  // Persist atomically into serialized IndexedDB vault AND awaited canonical Dexie settings
+  await writeIdbAuthVault({
+    localAdminAuth: record,
+    lastUsername: username,
+    ...(extraVaultPatch || {}),
+  });
+  try {
+    await DatabaseProvider.saveSettings('localAdminAuthBackup', record);
+  } catch {
+    // non-fatal in headless test environments without Dexie
+  }
+  return { salt, passHash, record };
 }
 
 /**
@@ -236,25 +279,17 @@ async function verifyAndMigrateLocalAdmin(
 export const checkIsOnboarded = (): boolean => {
   if (typeof localStorage === 'undefined') return false;
   const stored = localStorage.getItem('isOnboarded');
-  if (stored === 'true') return true;
-  if (stored === 'false') return false;
-
-  try {
-    const inst = useAppStore.getState()?.institution;
-    const hasInst = !!(inst?.name && inst.name.trim().length > 0);
-    if (hasInst) {
-      localStorage.setItem('isOnboarded', 'true');
-      return true;
-    }
-  } catch {
-    // ignore
-  }
-  return false;
+  // NEVER infer isOnboarded=true solely from institution.name (prevents Bug 4a:
+  // incomplete onboarding asking for a password that was never created).
+  // Authoritative verification against SQLite auth_users / Dexie / IDB vault runs in resolveAuthoritativeOnboardingStatus().
+  return stored === 'true';
 };
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   _hasHydrated: false,
   isOnboarded: checkIsOnboarded(),
+  onboardingStatus: checkIsOnboarded() ? 'COMPLETED' : 'NOT_STARTED',
+  onboardingStep: checkIsOnboarded() ? 4 : 1,
   isAuthenticated: false,
   sessionToken: null,
   currentUser: null,
@@ -574,12 +609,168 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem('isOnboarded', String(state));
     }
-    set({ isOnboarded: state });
+    set({
+      isOnboarded: state,
+      onboardingStatus: state ? 'COMPLETED' : 'NOT_STARTED',
+      onboardingStep: state ? 4 : 1,
+    });
+  },
+
+  setOnboardingProgress: async (status, step) => {
+    const safeStep = Math.min(4, Math.max(1, Math.floor(step || 1)));
+    const record: OnboardingProgressRecord = {
+      state: status,
+      currentStep: safeStep,
+      updatedAt: new Date().toISOString(),
+      ...(status === 'COMPLETED' ? { completedAt: new Date().toISOString() } : {}),
+    };
+    set({
+      onboardingStatus: status,
+      onboardingStep: safeStep,
+      isOnboarded: status === 'COMPLETED',
+    });
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('isOnboarded', status === 'COMPLETED' ? 'true' : 'false');
+      } catch {}
+    }
+    await writeIdbAuthVault({ onboardingProgress: record });
+    try {
+      await DatabaseProvider.saveSettings('onboardingState', record);
+    } catch {
+      // non-fatal if pre-auth or Dexie unavailable
+    }
+  },
+
+  resolveAuthoritativeOnboardingStatus: async () => {
+    // 1. Desktop (Electron): SQLite auth_users + system_settings.onboardingState is strictly authoritative
+    if (isDesktopApp() && (window as any).desktopApi?.auth?.status) {
+      try {
+        const res = await (window as any).desktopApi.auth.status();
+        if (res && res.success) {
+          const state: OnboardingStatus =
+            res.state === 'COMPLETED' || res.state === 'IN_PROGRESS' ? res.state : 'NOT_STARTED';
+          const step = Math.min(4, Math.max(1, Number(res.currentStep || 1)));
+          const isDone = state === 'COMPLETED' && Boolean(res.hasCompletedAdmin);
+          if (typeof localStorage !== 'undefined') {
+            try {
+              localStorage.setItem('isOnboarded', isDone ? 'true' : 'false');
+            } catch {}
+          }
+          const rec: OnboardingProgressRecord = {
+            state: isDone ? 'COMPLETED' : state,
+            currentStep: isDone ? 4 : step,
+            updatedAt: new Date().toISOString(),
+          };
+          set({
+            isOnboarded: isDone,
+            onboardingStatus: rec.state,
+            onboardingStep: rec.currentStep,
+          });
+          return rec;
+        }
+      } catch {
+        // fall through to local check
+      }
+    }
+
+    // 2. Web/PWA: Canonical Dexie settings + IndexedDB auth vault is authoritative
+    const vault = await get().hydrateAuthVault();
+    let dexieAdmin: StoredLocalAdminAuth | null = null;
+    let dexieUsers: User[] = [];
+    let dexieProgress: OnboardingProgressRecord | null = null;
+    try {
+      const a = await DatabaseProvider.getSettings('localAdminAuthBackup');
+      if (a && typeof a.username === 'string' && typeof a.passHash === 'string') {
+        dexieAdmin = a as StoredLocalAdminAuth;
+      }
+      const u = await DatabaseProvider.getSettings('authUsersBackup');
+      if (Array.isArray(u)) {
+        dexieUsers = u.filter((x) => x && typeof x.username === 'string' && typeof x.id === 'string');
+      }
+      const p = await DatabaseProvider.getSettings('onboardingState');
+      if (p && typeof p === 'object' && typeof p.state === 'string') {
+        dexieProgress = p as OnboardingProgressRecord;
+      }
+    } catch {
+      // ignore if Dexie unavailable
+    }
+
+    const storedLocalAdmin = readStoredLocalAdminAuth();
+    const resolvedAdmin = dexieAdmin || vault?.localAdminAuth || storedLocalAdmin;
+    const resolvedUsers =
+      dexieUsers.length > 0
+        ? dexieUsers
+        : Array.isArray(vault?.users) && vault.users.length > 0
+        ? vault.users
+        : get().users;
+
+    const hasCommittedAdmin = Boolean(
+      (resolvedAdmin && resolvedAdmin.username && resolvedAdmin.passHash) ||
+        resolvedUsers.some((u) => u.role === 'super_admin' && u.isActive && u.passHash && u.salt)
+    );
+
+    if (hasCommittedAdmin) {
+      if (resolvedAdmin && typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(resolvedAdmin));
+          localStorage.setItem('isOnboarded', 'true');
+        } catch {}
+      }
+      const rec: OnboardingProgressRecord = {
+        state: 'COMPLETED',
+        currentStep: 4,
+        updatedAt: new Date().toISOString(),
+        completedAt: dexieProgress?.completedAt || vault?.onboardingProgress?.completedAt,
+      };
+      set({
+        isOnboarded: true,
+        onboardingStatus: 'COMPLETED',
+        onboardingStep: 4,
+        ...(resolvedUsers.length > 0 && get().users.length === 0 ? { users: resolvedUsers } : {}),
+      });
+      return rec;
+    }
+
+    // No committed administrator credential exists!
+    // Check if onboarding was partially started (IN_PROGRESS) so user resumes instead of seeing a broken Login screen.
+    const progress = dexieProgress || vault?.onboardingProgress || null;
+    const inst = useAppStore.getState()?.institution;
+    const hasPartialInstitution = Boolean(inst && (inst.name?.trim() || inst.nameBn?.trim() || inst.eiin?.trim()));
+
+    let state: OnboardingStatus = 'NOT_STARTED';
+    let currentStep = 1;
+    if (progress && progress.state === 'IN_PROGRESS') {
+      state = 'IN_PROGRESS';
+      currentStep = Math.min(4, Math.max(1, Number(progress.currentStep || (hasPartialInstitution ? 4 : 1))));
+    } else if (hasPartialInstitution) {
+      state = 'IN_PROGRESS';
+      currentStep = 4;
+    }
+
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('isOnboarded', 'false');
+      } catch {}
+    }
+
+    const rec: OnboardingProgressRecord = {
+      state,
+      currentStep,
+      updatedAt: new Date().toISOString(),
+    };
+    set({
+      isOnboarded: false,
+      onboardingStatus: state,
+      onboardingStep: currentStep,
+    });
+    return rec;
   },
 
   setOnboarded: async (user, pass) => {
     const cleanUser = (user || '').trim();
-    const policy = validatePassword(pass);
+    const cleanPass = (pass || '').trim();
+    const policy = validatePassword(cleanPass);
     if (!cleanUser) {
       throw new Error('Administrator username is required.');
     }
@@ -588,7 +779,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
 
     if (isDesktopApp() && (window as any).desktopApi?.auth?.setup) {
-      const result = await (window as any).desktopApi.auth.setup(cleanUser, pass);
+      const result = await (window as any).desktopApi.auth.setup(cleanUser, cleanPass);
       if (!result.success) {
         throw new Error(result.error || 'Desktop administrator onboarding failed.');
       }
@@ -596,8 +787,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         localStorage.setItem('isOnboarded', 'true');
         localStorage.setItem('sessionToken', result.token);
       }
+      rememberLoginUsername(cleanUser);
       set({
         isOnboarded: true,
+        onboardingStatus: 'COMPLETED',
+        onboardingStep: 4,
         isAuthenticated: true,
         sessionToken: result.token,
         currentUser: result.user,
@@ -607,11 +801,25 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return;
     }
 
-    // Browser / offline mode: store PBKDF2-SHA-256 salted hash (never plaintext/Base64)
-    const { salt, passHash } = await saveHashedLocalAdminAuth(cleanUser, pass);
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('isOnboarded', 'true');
+    // Browser / offline mode: commit PBKDF2-SHA-256 salted hash + admin user + COMPLETED onboarding state atomically
+    const completedProgress: OnboardingProgressRecord = {
+      state: 'COMPLETED',
+      currentStep: 4,
+      updatedAt: new Date().toISOString(),
+      completedAt: new Date().toISOString(),
+      adminUserId: 'usr_admin_001',
+    };
+
+    const { salt, passHash, record } = await saveHashedLocalAdminAuth(cleanUser, cleanPass, {
+      onboardingProgress: completedProgress,
+    });
+
+    // Durable read-back verification before marking onboarding complete
+    const verified = await verifyPassword(cleanPass, record.salt || salt, record.passHash || passHash);
+    if (!verified) {
+      throw new Error('Credential verification failed after saving administrator password.');
     }
+
     const adminUser: User = {
       id: 'usr_admin_001',
       username: cleanUser,
@@ -623,18 +831,30 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       mustChangePassword: false,
     };
 
-    set((s) => {
-      const nextUsers = s.users.some((u) => u.username.toLowerCase() === cleanUser.toLowerCase())
-        ? s.users.map((u) => (u.username.toLowerCase() === cleanUser.toLowerCase() ? adminUser : u))
-        : [...s.users, adminUser];
-      writePersistedUsers(nextUsers);
-      return {
-        isOnboarded: true,
-        isAuthenticated: true,
-        currentUser: adminUser,
-        activeRole: 'super_admin',
-        users: nextUsers,
-      };
+    const currentUsers = get().users;
+    const nextUsers = currentUsers.some((u) => u.username.toLowerCase() === cleanUser.toLowerCase())
+      ? currentUsers.map((u) => (u.username.toLowerCase() === cleanUser.toLowerCase() ? adminUser : u))
+      : [...currentUsers, adminUser];
+
+    await persistUsersDurably(nextUsers);
+    try {
+      await DatabaseProvider.saveSettings('onboardingState', completedProgress);
+    } catch {
+      // non-fatal if Dexie unavailable
+    }
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('isOnboarded', 'true');
+    }
+
+    set({
+      isOnboarded: true,
+      onboardingStatus: 'COMPLETED',
+      onboardingStep: 4,
+      isAuthenticated: true,
+      currentUser: adminUser,
+      activeRole: 'super_admin',
+      users: nextUsers,
     });
   },
 
@@ -650,7 +870,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         } catch {}
       }
       if (!get().isOnboarded) {
-        set({ isOnboarded: true });
+        set({ isOnboarded: true, onboardingStatus: 'COMPLETED', onboardingStep: 4 });
       }
     }
 
@@ -675,12 +895,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   login: async (username, pass, eiin?: string) => {
     try {
       const cleanUser = (username || '').trim();
-      if (!cleanUser || !pass) return false;
+      const rawPass = String(pass || '');
+      const cleanPass = rawPass.trim();
+      if (!cleanUser || !cleanPass) return false;
 
       const instEiin = eiin || useAppStore.getState()?.institution?.eiin;
 
       if (isDesktopApp() && (window as any).desktopApi?.auth?.login) {
-        const result = await (window as any).desktopApi.auth.login(cleanUser, pass, instEiin);
+        const result = await (window as any).desktopApi.auth.login(cleanUser, cleanPass, instEiin);
         if (result.success) {
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem('sessionToken', result.token);
@@ -688,6 +910,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           rememberLoginUsername(result.user?.username || cleanUser);
           set({
             isAuthenticated: true,
+            isOnboarded: true,
+            onboardingStatus: 'COMPLETED',
+            onboardingStep: 4,
             sessionToken: result.token,
             currentUser: result.user,
             activeRole: result.user.role,
@@ -703,44 +928,64 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return false;
       }
 
-      // Browser / offline mode: read localAdminAuth, auto-recovering from IndexedDB vault or DatabaseProvider if localStorage was cleared on reboot
-      let stored = readStoredLocalAdminAuth();
-      let vault: PersistedAuthVault | null = null;
-      if (!stored) {
-        vault = await get().hydrateAuthVault();
-        if (vault?.localAdminAuth && vault.localAdminAuth.username && vault.localAdminAuth.passHash) {
-          stored = vault.localAdminAuth;
+      // Browser / offline mode: collect candidate admin records from canonical Dexie, IndexedDB vault, and localStorage
+      // so a stale localStorage entry can NEVER reject a valid password persisted in the canonical DB!
+      const candidateAdmins: StoredLocalAdminAuth[] = [];
+      const seenHashes = new Set<string>();
+      const pushCandidate = (rec: StoredLocalAdminAuth | null | undefined) => {
+        if (!rec || typeof rec.username !== 'string' || typeof rec.passHash !== 'string' || !rec.passHash) return;
+        const key = `${rec.username.toLowerCase()}::${rec.salt || ''}::${rec.passHash}`;
+        if (!seenHashes.has(key)) {
+          seenHashes.add(key);
+          candidateAdmins.push(rec);
         }
-      }
-      if (!stored) {
-        try {
-          const backup = await DatabaseProvider.getSettings('localAdminAuthBackup');
-          if (backup && typeof backup.username === 'string' && typeof backup.passHash === 'string') {
-            stored = backup as StoredLocalAdminAuth;
-            if (typeof localStorage !== 'undefined') {
-              localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(stored));
-            }
-            writeIdbAuthVault({ localAdminAuth: stored }).catch(() => {});
-          }
-        } catch {
-          // ignore
+      };
+
+      try {
+        const backup = await DatabaseProvider.getSettings('localAdminAuthBackup');
+        if (backup && typeof backup.username === 'string' && typeof backup.passHash === 'string') {
+          pushCandidate(backup as StoredLocalAdminAuth);
         }
+      } catch {
+        // ignore
       }
 
-      if (stored) {
-        const verified = await verifyAndMigrateLocalAdmin(stored, cleanUser, pass, instEiin);
+      const vault = await get().hydrateAuthVault();
+      if (vault?.localAdminAuth) {
+        pushCandidate(vault.localAdminAuth);
+      }
+      pushCandidate(readStoredLocalAdminAuth());
+
+      for (const stored of candidateAdmins) {
+        const verified =
+          (await verifyAndMigrateLocalAdmin(stored, cleanUser, cleanPass, instEiin)) ||
+          (rawPass !== cleanPass && (await verifyAndMigrateLocalAdmin(stored, cleanUser, rawPass, instEiin)));
         if (verified) {
-          const updated = readStoredLocalAdminAuth() || stored;
-          rememberLoginUsername(stored.username);
+          // Preserve freshly migrated PBKDF2 record if verifyAndMigrateLocalAdmin upgraded a legacy hash
+          const latestLocal = readStoredLocalAdminAuth();
+          const finalRecord =
+            latestLocal && latestLocal.salt && latestLocal.passHash?.startsWith('pbkdf2:')
+              ? latestLocal
+              : stored;
+          if (typeof localStorage !== 'undefined') {
+            try {
+              localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(finalRecord));
+              localStorage.setItem('isOnboarded', 'true');
+            } catch {}
+          }
+          rememberLoginUsername(finalRecord.username);
           set({
             isAuthenticated: true,
+            isOnboarded: true,
+            onboardingStatus: 'COMPLETED',
+            onboardingStep: 4,
             currentUser: {
               id: 'usr_admin_001',
-              username: stored.username,
+              username: finalRecord.username,
               name: 'Super Admin',
               role: 'super_admin',
-              passHash: updated?.passHash || '',
-              salt: updated?.salt || '',
+              passHash: finalRecord.passHash || '',
+              salt: finalRecord.salt || '',
               isActive: true,
               mustChangePassword: false,
             },
@@ -750,13 +995,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
       }
 
-      // Ensure users list is also hydrated from IndexedDB vault if localStorage was wiped
-      if (get().users.length === 0 && !vault) {
-        await get().hydrateAuthVault();
+      // Hydrate canonical users from Dexie if not already present
+      let candidateUsers = get().users;
+      if (candidateUsers.length === 0) {
+        try {
+          const dexieUsers = await DatabaseProvider.getSettings('authUsersBackup');
+          if (Array.isArray(dexieUsers) && dexieUsers.length > 0) {
+            candidateUsers = dexieUsers;
+            set({ users: dexieUsers });
+          }
+        } catch {}
       }
 
       // Check registered active users in store via PBKDF2 (case-insensitive username + super_admin EIIN alias)
-      const matchedUser = get().users.find(
+      const matchedUser = candidateUsers.find(
         (u) =>
           u.isActive &&
           (u.username.toLowerCase() === cleanUser.toLowerCase() ||
@@ -765,11 +1017,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           u.passHash
       );
       if (matchedUser) {
-        const ok = await verifyPassword(pass, matchedUser.salt, matchedUser.passHash);
+        const ok =
+          (await verifyPassword(cleanPass, matchedUser.salt, matchedUser.passHash)) ||
+          (rawPass !== cleanPass && (await verifyPassword(rawPass, matchedUser.salt, matchedUser.passHash)));
         if (ok) {
           rememberLoginUsername(matchedUser.username);
           set({
             isAuthenticated: true,
+            isOnboarded: true,
+            onboardingStatus: 'COMPLETED',
+            onboardingStep: 4,
             currentUser: matchedUser,
             activeRole: matchedUser.role,
           });
