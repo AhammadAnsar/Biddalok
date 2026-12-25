@@ -342,6 +342,12 @@ describe('Universal Curriculum, Single Assessment Engine & Database Integrity Su
         total: 35
       } as any;
 
+      const { useAuthStore } = await import('../store/useAuthStore');
+      useAuthStore.setState({
+        isAuthenticated: true,
+        activeRole: 'super_admin',
+        currentUser: { id: 'usr_admin_001', username: 'admin', name: 'Super Admin', role: 'super_admin', isActive: true } as any,
+      });
       const saveRes = await useAppStore.getState().saveExamResults([canonicalRow], []);
       expect(saveRes.success).toBe(true);
       expect(saveRes.persistedCount).toBe(1);

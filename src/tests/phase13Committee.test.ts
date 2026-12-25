@@ -1,10 +1,16 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useAppStore } from '../store/useAppStore';
+import { useAuthStore } from '../store/useAuthStore';
 import { calculateUniqueGuardians, calculateEligibleTeachers } from '../utils/committeeUtils';
 import { initializeElectionCommittee, advanceElectionStep } from '../services/committeeElectionService';
 
 describe('Phase 13: Evidence-based Committee Lifecycle', () => {
   beforeEach(() => {
+    useAuthStore.setState({
+      isAuthenticated: true,
+      activeRole: 'super_admin',
+      currentUser: { id: 'usr_admin_001', username: 'admin', name: 'Super Admin', role: 'super_admin', isActive: true } as any,
+    });
     // Reset store
     useAppStore.setState({
       students: [],

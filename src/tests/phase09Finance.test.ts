@@ -25,6 +25,17 @@ describe('Phase 09: Finance & Accounting Engine', () => {
       { id: 'acc_advance', code: '2101', name: 'Advance', type: 'liability' }
     ]);
     await db.fiscalPeriods.add({ id: 'fp_current', name: 'Current', startDate: '2026-01-01', endDate: '2026-12-31', isClosed: false });
+    await db.feeHeads.add({ id: 'fh_tuition', name: 'Tuition Fee', defaultAmountMinor: 50000 });
+    await db.students.clear();
+    await db.students.bulkAdd(
+      Array.from({ length: 100 }).map((_, i) => ({
+        id: `st_${i}`,
+        studentId: `2606${String(i + 1).padStart(3, '0')}`,
+        name: `Student ${i}`,
+        class: 'Class 6',
+        roll: String(i + 1).padStart(3, '0'),
+      } as any))
+    );
   });
 
   it('Billing 100 students at 500 yields 50,000', async () => {

@@ -2592,6 +2592,35 @@ export const useAppStore = create<AppState>()(
  });
  },
  updateStudent: (id, data) => {
+ const keys = Object.keys(data || {});
+ const SUBJECT_SELECTION_KEYS = new Set([
+   'optionalSubjectId', 'optionalSubjectCode', 'optionalSubject',
+   'fourthSubjectId', 'fourthSubjectCode', 'fourthSubject',
+   'electiveSubjectIds', 'electiveSubjectCodes', 'selectedSubjectCodes',
+   'subjectSelections', 'compulsorySubjectCodes', 'religionSubjectCode',
+   'group', 'groupId', 'groupName', 'updatedAt'
+ ]);
+ const STIPEND_STATUS_KEYS = new Set([
+   'stipendStatus', 'hspStatus', 'isStipendHolder', 'stipendId',
+   'facilities', 'specialFacilities', 'specialFacilityIds', 'updatedAt'
+ ]);
+ const isSubjectSelectionOnly = keys.length > 0 && keys.every(k => SUBJECT_SELECTION_KEYS.has(k));
+ const isStipendStatusOnly = keys.length > 0 && keys.every(k => STIPEND_STATUS_KEYS.has(k));
+ if (isSubjectSelectionOnly) {
+   try {
+     assertPermission('students:edit', 'Update Student Subject Selection');
+   } catch {
+     assertPermission('examination:marks_entry', 'Update Student Subject Selection');
+   }
+ } else if (isStipendStatusOnly) {
+   try {
+     assertPermission('students:edit', 'Update Student Stipend Status');
+   } catch {
+     assertPermission('scholarships:manage', 'Update Student Stipend Status');
+   }
+ } else {
+   assertPermission('students:edit', 'Update Student');
+ }
  set((state) => {
  let nextParas = state.masterParas || defaultMasterParas;
  let parasChanged = false;
@@ -2715,6 +2744,7 @@ export const useAppStore = create<AppState>()(
  });
  },
  bulkAddStudents: (newStudents) => {
+ assertPermission('students:create', 'Bulk Add Students');
  set((state) => {
  const linked = newStudents.map(s => linkStudentIds(s, {
  classes: state.academicClasses,
@@ -2742,6 +2772,7 @@ export const useAppStore = create<AppState>()(
  });
  },
  bulkUpdateStudents: (updatedStudents) => {
+ assertPermission('students:edit', 'Bulk Update Students');
  set((state) => {
  const updatedMap = new Map((updatedStudents || []).map(s => [s.id, s]));
  const newStudents = (state.students || []).map(s => {
@@ -3111,6 +3142,7 @@ export const useAppStore = create<AppState>()(
   }),
 
  bulkDeleteStudents: (ids: string[]) => {
+ assertPermission('students:delete', 'Bulk Delete Students');
  safePersist('students', 'delete', deleteStudentsFromDexie(ids));
  DatabaseProvider.bulkDelete('students', ids).catch(e => console.warn('Desktop bulk student delete error:', e));
  set((state) => {
@@ -3132,11 +3164,13 @@ export const useAppStore = create<AppState>()(
 
  staff: initialSampleStaff,
  addStaffMember: (member) => {
+ assertPermission('hr:manage_staff', 'Add Staff Member');
  safePersist('staff', 'sync', syncStaffMemberToDexie(member));
  DatabaseProvider.insertOrReplace('staff', member).catch(e => console.warn('Desktop staff sync error:', e));
  set((state) => ({ staff: [member, ...(state.staff || [])] }));
  },
  updateStaffMember: (id, data) => {
+ assertPermission('hr:manage_staff', 'Update Staff Member');
  set((state) => {
  const updated = (state.staff || []).map((m) => (m.id === id ? { ...m, ...data } : m));
  const target = updated.find(m => m.id === id);
@@ -3148,6 +3182,7 @@ export const useAppStore = create<AppState>()(
  });
  },
  deleteStaffMember: (id) => {
+ assertPermission('hr:manage_staff', 'Delete Staff Member');
  safePersist('staff', 'delete', deleteStaffMemberFromDexie(id));
  DatabaseProvider.delete('staff', id).catch(e => console.warn('Desktop staff delete error:', e));
  set((state) => ({
@@ -3155,6 +3190,7 @@ export const useAppStore = create<AppState>()(
  }));
  },
  bulkAddStaff: (newMembers) => {
+ assertPermission('hr:manage_staff', 'Bulk Add Staff');
  safePersist('staff', 'sync', syncStaffToDexie(newMembers));
  DatabaseProvider.bulkInsertOrReplace('staff', newMembers).catch(e => console.warn('Desktop bulk staff sync error:', e));
  set((state) => ({
@@ -3162,6 +3198,7 @@ export const useAppStore = create<AppState>()(
  }));
  },
  bulkUpdateStaff: (updatedMembers) => {
+ assertPermission('hr:manage_staff', 'Bulk Update Staff');
  safePersist('staff', 'sync', syncStaffToDexie(updatedMembers));
  DatabaseProvider.bulkInsertOrReplace('staff', updatedMembers).catch(e => console.warn('Desktop bulk staff update error:', e));
  set((state) => {
@@ -3281,7 +3318,8 @@ export const useAppStore = create<AppState>()(
 
  managingCommittee: defaultManagingCommittee,
  managingCommitteesList: [],
-  updateManagingCommittee: (committee) =>
+  updateManagingCommittee: (committee) => {
+    assertPermission('committee:manage', 'Update Managing Committee');
     set((state) => {
       const base = state.managingCommittee || defaultManagingCommittee;
       const mergedMembers = committee.members ?? base.members ?? [];
@@ -3324,8 +3362,10 @@ export const useAppStore = create<AppState>()(
         managingCommittee: updated,
         managingCommitteesList: newList,
       };
-    }),
-  addCommitteeMember: (member) =>
+    });
+  },
+  addCommitteeMember: (member) => {
+    assertPermission('committee:manage', 'Add Committee Member');
     set((state) => {
       const currentComm = state.managingCommittee || defaultManagingCommittee;
       const resolvedYear = currentComm.year || String(new Date().getFullYear());
@@ -3362,8 +3402,10 @@ export const useAppStore = create<AppState>()(
         managingCommittee: updated,
         managingCommitteesList: newList,
       };
-    }),
-  updateCommitteeMember: (id, data) =>
+    });
+  },
+  updateCommitteeMember: (id, data) => {
+    assertPermission('committee:manage', 'Update Committee Member');
     set((state) => {
       const currentComm = state.managingCommittee || defaultManagingCommittee;
       const resolvedYear = currentComm.year || String(new Date().getFullYear());
@@ -3398,8 +3440,10 @@ export const useAppStore = create<AppState>()(
         managingCommittee: updated,
         managingCommitteesList: newList,
       };
-    }),
-  deleteCommitteeMember: (id) =>
+    });
+  },
+  deleteCommitteeMember: (id) => {
+    assertPermission('committee:manage', 'Delete Committee Member');
     set((state) => {
       const currentComm = state.managingCommittee || defaultManagingCommittee;
       const members = (currentComm.members || []).filter((m) => m.id !== id);
@@ -3420,9 +3464,11 @@ export const useAppStore = create<AppState>()(
         managingCommittee: updated,
         managingCommitteesList: newList,
       };
-    }),
-  saveManagingCommitteeRecord: (committeeRecord) =>
-    set((state) => {
+    });
+  },
+  saveManagingCommitteeRecord: (committeeRecord) => {
+    assertPermission('committee:manage', 'Save Managing Committee Record');
+    return set((state) => {
       // PHASE 13: Enforce activation rules
       if (committeeRecord.status === 'active') {
         if (!committeeRecord.approvalResolutionNo || !committeeRecord.approvalDate) {
@@ -3450,8 +3496,10 @@ export const useAppStore = create<AppState>()(
         managingCommittee: committeeRecord,
         managingCommitteesList: newList,
       };
-    }),
- deleteManagingCommitteeRecord: (id) =>
+    });
+  },
+ deleteManagingCommitteeRecord: (id) => {
+ assertPermission('committee:manage', 'Delete Managing Committee Record');
  set((state) => {
  const existingList = state.managingCommitteesList || [];
  const newList = existingList.filter(c => c.id !== id);
@@ -3465,31 +3513,39 @@ export const useAppStore = create<AppState>()(
  managingCommittee: updatedCurrent,
  managingCommitteesList: newList,
  };
- }),
+ });
+ },
 
   subCommittees: [],
-  addSubCommittee: (subComm) =>
+  addSubCommittee: (subComm) => {
+    assertPermission('committee:manage', 'Add Sub Committee');
     set((state) => {
       const existing = state.subCommittees || [];
       const updated = [...existing, subComm];
       DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
-    }),
-  updateSubCommittee: (id, data) =>
-    set((state) => {
+    });
+  },
+  updateSubCommittee: (id, data) => {
+    assertPermission('committee:manage', 'Update Sub Committee');
+    return set((state) => {
       const existing = state.subCommittees || [];
       const updated = existing.map((c) => (c.id === id ? { ...c, ...data, updatedAt: new Date().toISOString() } : c));
       DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
-    }),
-  deleteSubCommittee: (id) =>
+    });
+  },
+  deleteSubCommittee: (id) => {
+    assertPermission('committee:manage', 'Delete Sub Committee');
     set((state) => {
       const existing = state.subCommittees || [];
       const updated = existing.filter((c) => c.id !== id);
       DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
-    }),
-  addSubCommitteeMember: (subCommId, member) =>
+    });
+  },
+  addSubCommitteeMember: (subCommId, member) => {
+    assertPermission('committee:manage', 'Add Sub Committee Member');
     set((state) => {
       const existing = state.subCommittees || [];
       const updated = existing.map((c) => {
@@ -3499,8 +3555,10 @@ export const useAppStore = create<AppState>()(
       });
       DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
-    }),
-  updateSubCommitteeMember: (subCommId, memberId, data) =>
+    });
+  },
+  updateSubCommitteeMember: (subCommId, memberId, data) => {
+    assertPermission('committee:manage', 'Update Sub Committee Member');
     set((state) => {
       const existing = state.subCommittees || [];
       const updated = existing.map((c) => {
@@ -3510,8 +3568,10 @@ export const useAppStore = create<AppState>()(
       });
       DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
-    }),
-  deleteSubCommitteeMember: (subCommId, memberId) =>
+    });
+  },
+  deleteSubCommitteeMember: (subCommId, memberId) => {
+    assertPermission('committee:manage', 'Delete Sub Committee Member');
     set((state) => {
       const existing = state.subCommittees || [];
       const updated = existing.map((c) => {
@@ -3521,7 +3581,8 @@ export const useAppStore = create<AppState>()(
       });
       DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
-    }),
+    });
+  },
   activatePresetSubCommittees: (academicYear, presetKeys) =>
     set((state) => {
       const existing = state.subCommittees || [];
@@ -4858,12 +4919,30 @@ export const useAppStore = create<AppState>()(
  });
  },
  deleteExamResult: (id) => {
+ assertPermission('examination:marks_entry', 'Delete Exam Result');
+ const state = get();
+ const role = useAuthStore.getState().activeRole;
+ if (!isSecurityBypassEnabled() && role !== 'super_admin') {
+   const target = (state.examResults || []).find((r) => r.id === id);
+   if (target) {
+     const term = (state.examTerms || []).find(
+       (t: any) =>
+         (target.examId && t.id === target.examId) ||
+         (target.examName && t.name && t.name.toLowerCase() === target.examName.toLowerCase())
+     );
+     const st = String((term as any)?.status || '').toLowerCase();
+     if (st === 'published' || st === 'approved' || st === 'locked' || (term as any)?.isPublished === true) {
+       throw new Error('Forbidden: Published or approved exam marks can only be deleted by super_admin.');
+     }
+   }
+ }
  safePersist('examResults', 'delete', deleteExamResultsFromDexie([id]));
- set((state) => ({
- examResults: (state.examResults || []).filter((r) => r.id !== id),
+ set((s) => ({
+ examResults: (s.examResults || []).filter((r) => r.id !== id),
  }));
  },
  bulkAddExamResults: (results) => {
+ assertPermission('examination:marks_entry', 'Bulk Add Exam Results');
  set((state) => {
  const linked = results.map(r => linkExamResultIds(r, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions }));
  safePersist('examResults', 'sync', syncExamResultsToDexie(linked));
@@ -4873,6 +4952,7 @@ export const useAppStore = create<AppState>()(
  });
  },
  bulkUpdateExamResults: (results) => {
+ assertPermission('examination:marks_entry', 'Bulk Update Exam Results');
  set((state) => {
  const updatedMap = new Map((results || []).map(r => [r.id, r]));
  const dirtyUpdated: ExamResult[] = [];
@@ -4892,7 +4972,61 @@ export const useAppStore = create<AppState>()(
  });
  },
  saveExamResults: async (results, deletedIds = []) => {
+ try {
+   assertPermission('examination:marks_entry', 'Save Exam Results');
+ } catch (authErr: any) {
+   return {
+     success: false,
+     persistedCount: 0,
+     deletedCount: 0,
+     error: authErr?.message || 'Unauthorized to modify exam results.'
+   };
+ }
+
  const state = get();
+ const existingList = state.examResults || [];
+ const deleteSet = new Set((deletedIds || []).filter(Boolean));
+
+ // CR-07: Enforce published/approved exam protection for ALL writes, clears, autosaves, and tombstones.
+ // Only super_admin may modify or delete results of published/approved/locked exams.
+ const activeRole = useAuthStore.getState().activeRole;
+ if (!isSecurityBypassEnabled() && activeRole !== 'super_admin') {
+   const isProtectedExam = (examId?: string, examName?: string): boolean => {
+     const term = (state.examTerms || []).find(
+       (t: any) =>
+         (examId && t.id === examId) ||
+         (examName && t.name && t.name.toLowerCase() === examName.toLowerCase())
+     );
+     if (!term) return false;
+     const st = String((term as any).status || '').toLowerCase();
+     return st === 'published' || st === 'approved' || st === 'locked' || (term as any).isPublished === true;
+   };
+
+   // Check every incoming row
+   for (const r of (results || [])) {
+     if (isProtectedExam(r.examId, r.examName)) {
+       return {
+         success: false,
+         persistedCount: 0,
+         deletedCount: 0,
+         error: 'Forbidden: Published or approved exam results cannot be modified by your role.'
+       };
+     }
+   }
+   // Check every row requested for deletion (e.g. grid autosave clearing cells)
+   for (const delId of deleteSet) {
+     const existingRow = existingList.find((r) => r.id === delId);
+     if (existingRow && isProtectedExam(existingRow.examId, existingRow.examName)) {
+       return {
+         success: false,
+         persistedCount: 0,
+         deletedCount: 0,
+         error: 'Forbidden: Published or approved exam results cannot be cleared or deleted by your role.'
+       };
+     }
+   }
+ }
+
  const linked = (results || []).map(r =>
    linkExamResultIds(r, {
      classes: state.academicClasses,
@@ -4904,8 +5038,6 @@ export const useAppStore = create<AppState>()(
  // Deduplicate legacy vs canonical IDs for the same (examId, studentId, subjectId)
  // so saving a canonical row atomically deletes & tombstones any superseded legacy duplicate.
  const supersededLegacyIds: string[] = [];
- const deleteSet = new Set((deletedIds || []).filter(Boolean));
- const existingList = state.examResults || [];
 
  const nextList = existingList.filter(r => !deleteSet.has(r.id));
  linked.forEach(res => {
@@ -4964,11 +5096,29 @@ export const useAppStore = create<AppState>()(
  }
  },
  bulkDeleteExamResults: (ids) => {
+ assertPermission('examination:marks_entry', 'Bulk Delete Exam Results');
+ const state = get();
+ const activeRole = useAuthStore.getState().activeRole;
+ if (!isSecurityBypassEnabled() && activeRole !== 'super_admin') {
+   const idSetCheck = new Set(ids || []);
+   const targetRows = (state.examResults || []).filter((r) => idSetCheck.has(r.id));
+   for (const target of targetRows) {
+     const term = (state.examTerms || []).find(
+       (t: any) =>
+         (target.examId && t.id === target.examId) ||
+         (target.examName && t.name && t.name.toLowerCase() === target.examName.toLowerCase())
+     );
+     const st = String((term as any)?.status || '').toLowerCase();
+     if (st === 'published' || st === 'approved' || st === 'locked' || (term as any)?.isPublished === true) {
+       throw new Error('Forbidden: Published or approved exam marks can only be deleted by super_admin.');
+     }
+   }
+ }
  safePersist('examResults', 'delete', deleteExamResultsFromDexie(ids));
- set((state) => {
+ set((s) => {
  const idSet = new Set(ids);
  return {
- examResults: (state.examResults || []).filter((r) => !idSet.has(r.id)),
+ examResults: (s.examResults || []).filter((r) => !idSet.has(r.id)),
  };
  });
  },
@@ -5437,10 +5587,25 @@ export const useAppStore = create<AppState>()(
  return { issuedTestimonials: [test, ...(state.issuedTestimonials || [])] };
  });
  },
- updateIssuedTestimonial: (idOrTest, data) =>
- set((state) => {
+ updateIssuedTestimonial: (idOrTest, data) => {
  const id = typeof idOrTest === 'string' ? idOrTest : idOrTest.id;
  const updates = typeof idOrTest === 'string' ? (data || {}) : idOrTest;
+ const isReissueOrIssuance = Boolean(
+   updates &&
+     ('serialNo' in updates ||
+       'issueDate' in updates ||
+       'issuedAt' in updates ||
+       'reissueCount' in updates ||
+       'verificationToken' in updates ||
+       (updates as any).status === 'issued' ||
+       (updates as any).status === 'reissued')
+ );
+ if (isReissueOrIssuance) {
+   assertPermission('testimonial:issue', 'Issue or Reissue Testimonial');
+ } else {
+   assertPermission('testimonial:edit', 'Edit Testimonial');
+ }
+ set((state) => {
  const updatedList = (state.issuedTestimonials || []).map((t) => {
  if (t.id === id) {
  const updated = { ...t, ...updates };
@@ -5450,7 +5615,8 @@ export const useAppStore = create<AppState>()(
  return t;
  });
  return { issuedTestimonials: updatedList };
- }),
+ });
+ },
  deleteIssuedTestimonial: (id) => {
  assertPermission('testimonial:delete', 'Delete Testimonial');
  set((state) => {

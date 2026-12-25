@@ -6,6 +6,8 @@ import {
   Users, AlertCircle, CheckCircle2, Calendar 
 } from 'lucide-react';
 
+import { checkPermission } from '../../security/guard';
+
 interface StaffReportModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -18,8 +20,10 @@ export const StaffReportModal: React.FC<StaffReportModalProps> = ({
   reportType
 }) => {
   const { staff, staffDesignations, institution } = useAppStore();
+  const canViewHr = checkPermission('view:hr');
+  const canViewSensitiveHr = checkPermission('hr:manage_staff') || checkPermission('hr:payroll');
 
-  if (!isOpen) return null;
+  if (!isOpen || !canViewHr) return null;
 
   const staffList = staff || [];
   const designations = staffDesignations || [];
@@ -63,8 +67,8 @@ export const StaffReportModal: React.FC<StaffReportModalProps> = ({
         `"${s.staffType === 'teaching' ? 'শিক্ষক' : 'কর্মচারী'}"`,
         `"${s.employmentType === 'mpo' ? 'এমপিওভুক্ত' : 'নন-এমপিও'}"`,
         `"${s.joiningDate || ''}"`,
-        `"${s.mobile || s.contact || ''}"`,
-        `"${s.payCode || ''}"`
+        `"${canViewSensitiveHr ? (s.mobile || s.contact || '') : ''}"`,
+        `"${canViewSensitiveHr ? (s.payCode || '') : ''}"`
       ]);
 
       const csvContent = '\uFEFF' + [headers.join(','), ...rows.map(r => r.join(','))].join('\r\n');

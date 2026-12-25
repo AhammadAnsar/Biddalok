@@ -38,23 +38,62 @@ export async function createInvoice(
     assertPositiveMinorInteger(l.amountMinor, 'Invoice line amountMinor');
   }
 
-  return db.transaction('rw', db.invoices, db.invoiceLines, db.journals, db.journalLines, async () => {
-    // 1. Create Invoice
-    const invoiceId = generateId('inv_');
-    const totalAmountMinor = lines.reduce((sum, l) => sum + l.amountMinor, 0);
-    assertPositiveMinorInteger(totalAmountMinor, 'Invoice totalAmountMinor');
-    
-    const invoice: Invoice = {
-      id: invoiceId,
-      invoiceNo: `INV-${invoiceId.replace(/^inv_/, '').toUpperCase()}`,
-      studentId,
-      date,
-      dueDate,
-      periodId,
-      totalAmountMinor,
-      status: 'posted'
-    };
-    await db.invoices.add(invoice);
+  return db.transaction(
+    'rw',
+    [db.students, db.feeHeads, db.accounts, db.fiscalPeriods, db.invoices, db.invoiceLines, db.journals, db.journalLines],
+    async () => {
+      // C-07: Strict referential integrity & open fiscal period validation inside transaction
+      const student =
+        (await db.students.get(studentId)) ||
+        (await db.students.where('studentId').equals(studentId).first());
+      if (!student) {
+        throw new Error(`Invalid student reference: student "${studentId}" does not exist.`);
+      }
+
+      const period = await db.fiscalPeriods.get(periodId);
+      if (!period) {
+        throw new Error(`Invalid fiscal period reference: "${periodId}" does not exist.`);
+      }
+      if (
+        period.isClosed === true ||
+        String(period.status || '').toLowerCase() === 'closed' ||
+        String(period.status || '').toLowerCase() === 'locked'
+      ) {
+        throw new Error(`Fiscal period "${periodId}" is closed; new invoices cannot be posted.`);
+      }
+
+      const arAccount = await db.accounts.get(receivableAccountId);
+      if (!arAccount) {
+        throw new Error(`Invalid receivable account reference: "${receivableAccountId}" does not exist.`);
+      }
+
+      for (const l of lines) {
+        const fh = await db.feeHeads.get(l.feeHeadId);
+        if (!fh) {
+          throw new Error(`Invalid fee head reference: "${l.feeHeadId}" does not exist.`);
+        }
+        const incAcc = await db.accounts.get(l.incomeAccountId);
+        if (!incAcc) {
+          throw new Error(`Invalid income account reference: "${l.incomeAccountId}" does not exist.`);
+        }
+      }
+
+      // 1. Create Invoice
+      const invoiceId = generateId('inv_');
+      const totalAmountMinor = lines.reduce((sum, l) => sum + l.amountMinor, 0);
+      assertPositiveMinorInteger(totalAmountMinor, 'Invoice totalAmountMinor');
+      
+      const invoice: Invoice = {
+        id: invoiceId,
+        invoiceNo: `INV-${invoiceId.replace(/^inv_/, '').toUpperCase()}`,
+        studentId,
+        date,
+        dueDate,
+        periodId,
+        totalAmountMinor,
+        status: 'posted'
+      };
+      await db.invoices.add(invoice);
 
     // 2. Create Invoice Lines
     const invoiceLines: InvoiceLine[] = lines.map(l => ({

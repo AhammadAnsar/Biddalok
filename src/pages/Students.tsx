@@ -33,6 +33,7 @@ import {
   findSession
 } from '../utils/academicRelations';
 import { toast } from '../utils/toast';
+import { checkPermission } from '../security/guard';
 import {
   getStudentStatusLabelBn,
   isActiveStudent,
@@ -740,13 +741,15 @@ const Students = () => {
               <span>{isBn ? BN_DICT['migrate'] : EN_DICT['migrate']}</span>
             </button>
 
-            <button
-              onClick={() => setShowBulkEdit(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              <span>{isBn ? BN_DICT['bulk_edit'] : EN_DICT['bulk_edit']}</span>
-            </button>
+            {checkPermission('students:edit') && (
+              <button
+                onClick={() => setShowBulkEdit(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>{isBn ? BN_DICT['bulk_edit'] : EN_DICT['bulk_edit']}</span>
+              </button>
+            )}
 
             <button
               onClick={() => setShowBatchVerification(true)}
@@ -756,13 +759,15 @@ const Students = () => {
               <span>{isBn ? BN_DICT['print_verification_reports'] : EN_DICT['print_verification_reports']}</span>
             </button>
 
-            <button
-              onClick={() => setShowBulkDeleteModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{isBn ? BN_DICT['delete_selected'] : EN_DICT['delete_selected']}</span>
-            </button>
+            {checkPermission('students:delete') && (
+              <button
+                onClick={() => setShowBulkDeleteModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isBn ? BN_DICT['delete_selected'] : EN_DICT['delete_selected']}</span>
+              </button>
+            )}
 
             <button
               onClick={() => setSelectedStudentIds(new Set())}

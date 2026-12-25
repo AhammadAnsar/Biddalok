@@ -152,23 +152,27 @@ export async function deployStaticFilesToGithub(
     }
   }
 
-  // P1-09: Read previously generated managed-path manifest so unpublished/disabled pages are cleanly removed
+  // P1-09: Read previously generated managed-path manifest so unpublished/disabled pages are cleanly removed.
+  // If an existing manifest is corrupt/malformed, fail safely rather than silently ignoring or doing blanket deletion.
   let previousManagedPaths: string[] = [];
   const prevManifestSha = existingShaByPath.get(MANIFEST_PATH);
   if (prevManifestSha) {
-    try {
-      const manifestBlobRes = await githubFetch(`${repoPath}/git/blobs/${prevManifestSha}`, token);
-      const manifestBlobData = await manifestBlobRes.json();
-      if (manifestBlobData?.content) {
-        const rawJson = atob(String(manifestBlobData.content).replace(/\s+/g, ''));
-        const parsed = JSON.parse(rawJson);
-        if (Array.isArray(parsed?.managedPaths)) {
-          previousManagedPaths = parsed.managedPaths.filter((p: unknown): p is string => typeof p === 'string');
-        }
-      }
-    } catch {
-      // ignore malformed legacy manifest
+    const manifestBlobRes = await githubFetch(`${repoPath}/git/blobs/${prevManifestSha}`, token);
+    const manifestBlobData = await manifestBlobRes.json();
+    if (!manifestBlobData?.content) {
+      throw new Error('Existing .biddalok-manifest.json could not be read; aborting deploy to prevent unsafe path reconciliation.');
     }
+    let parsed: any;
+    try {
+      const rawJson = atob(String(manifestBlobData.content).replace(/\s+/g, ''));
+      parsed = JSON.parse(rawJson);
+    } catch {
+      throw new Error('Existing .biddalok-manifest.json is malformed JSON; aborting deploy for safe manual reconciliation.');
+    }
+    if (!parsed || !Array.isArray(parsed.managedPaths) || !parsed.managedPaths.every((p: unknown) => typeof p === 'string')) {
+      throw new Error('Existing .biddalok-manifest.json has invalid managedPaths schema; aborting deploy.');
+    }
+    previousManagedPaths = parsed.managedPaths;
   }
 
   const currentManagedPaths = Object.keys(files).sort();

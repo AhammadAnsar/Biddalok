@@ -425,6 +425,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
 
       setFormData(merged);
     } else {
+      setActiveTab('basic');
       let restored: Partial<Student> | null = null;
       try {
         const draft = localStorage.getItem('biddalok_new_student_enrollment_draft');
@@ -910,10 +911,8 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       handleParaChange(target, isBn ? existing.nameBn || existing.name : existing.name, existing.id);
       return;
     }
-    const existingIds = (masterData.paras || []).map(p => p.id);
-    const newId = slugifyLocationId('para_', trimmed, existingIds);
-    const created = masterData.addItem('para', { id: newId, name: trimmed, nameBn: trimmed });
-    handleParaChange(target, trimmed, created.id);
+    // Stage free-text value in form state only; persist to masterData on explicit form submit
+    handleParaChange(target, trimmed, '');
   };
 
   const handleHouseNameChange = (target: 'permanent' | 'present', val: string, selectedId?: string) => {
@@ -956,10 +955,8 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       handleHouseNameChange(target, isBn ? existing.nameBn || existing.name : existing.name, existing.id);
       return;
     }
-    const existingIds = (masterData.houseNames || []).map(h => h.id);
-    const newId = slugifyLocationId('house_', trimmed, existingIds);
-    const created = masterData.addItem('houseName', { id: newId, name: trimmed, nameBn: trimmed });
-    handleHouseNameChange(target, trimmed, created.id);
+    // Stage free-text value in form state only; persist to masterData on explicit form submit
+    handleHouseNameChange(target, trimmed, '');
   };
 
   // Rural / Urban Family Context Preset Handler (respects live Master Data & deceased parent N/A lock)
@@ -1571,6 +1568,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       // silent
     }
     onSave(linked);
+    setActiveTab('basic');
 
     // Event-driven relational sync: only when explicitly saved with Stipend facility
     import('../services/hspStipendService')
@@ -1967,7 +1965,8 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <label className="block text-sm font-medium text-slate-700 mb-1">
  {isBn ? BN_DICT['blood_group'] : EN_DICT['blood_group']}
  </label>
- <select name="bloodGroup" value={formData.bloodGroup || (isBn ? BN_DICT['not_tested'] : EN_DICT['not_tested'])} onChange={handleChange} className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500">
+ <select name="bloodGroup" value={formData.bloodGroup || ''} onChange={handleChange} className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500">
+ <option value="">{isBn ? 'নির্বাচন করুন (ঐচ্ছিক)' : 'Select (Optional)'}</option>
  {masterData.bloodGroups.map(b => (
  <option key={b.id} value={b.name}>
  {isBn ? (b.nameBn || b.name) : b.name}

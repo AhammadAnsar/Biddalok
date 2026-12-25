@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { useAuthStore } from '../store/useAuthStore';
 import {
   applyParentNidUnavailableReason,
   applyParentsDeceasedProfile,
@@ -434,6 +435,11 @@ describe('Student Enrollment Helpers & Relational Data Audit', () => {
       expect(stuA.siblings?.[0].relation).toBe('ভাই');
 
       // 3. Update Student B's roll -> Student A's reciprocal entry must refresh automatically
+      useAuthStore.setState({
+        isAuthenticated: true,
+        activeRole: 'super_admin',
+        currentUser: { id: 'usr_admin_001', username: 'admin', name: 'Super Admin', role: 'super_admin', isActive: true } as any,
+      });
       useAppStore.getState().updateStudent('stu_b', { roll: '2' });
       state = useAppStore.getState();
       stuA = state.students.find((s) => s.id === 'stu_a')!;

@@ -496,6 +496,10 @@ export async function saveTestimonialRosterChangesAtomic(
         throw new Error('ExamResult ID missing');
       }
 
+      // CR-02: Require students:edit before modifying canonical student master records
+      const { assertPermission } = await import('../security/guard');
+      assertPermission('students:edit', 'Testimonial Roster Student Update');
+
       // Update ExamResult
       if (customUpdateExamResult) {
         customUpdateExamResult(change.examResultId, change.examResultData);
@@ -503,7 +507,7 @@ export async function saveTestimonialRosterChangesAtomic(
         store.updateExamResult(change.examResultId, change.examResultData);
       }
 
-      // Update Student by internal immutable studentDbId if provided
+      // Update Student canonically through authorized store action (no unchecked direct Dexie bypass)
       if (change.studentDbId) {
         if (customUpdateStudent) {
           customUpdateStudent(change.studentDbId, change.studentData);
@@ -511,7 +515,6 @@ export async function saveTestimonialRosterChangesAtomic(
           store.updateStudent(change.studentDbId, change.studentData);
         }
       } else {
-        // Fallback lookup by studentId
         const student = store.students.find(s => s.studentId === change.examResultData.studentId);
         if (student) {
           if (customUpdateStudent) {
@@ -522,17 +525,12 @@ export async function saveTestimonialRosterChangesAtomic(
         }
       }
 
-      // If IndexedDB is active, persist in database
-      if (db && db.examResults && db.students) {
+      // Persist ExamResult in IndexedDB if active (Student persistence is handled canonically by updateStudent)
+      if (db && db.examResults) {
         try {
-          await db.transaction('rw', [db.examResults, db.students], async () => {
-            await db.examResults.update(change.examResultId, change.examResultData);
-            if (change.studentDbId) {
-              await db.students.update(change.studentDbId, change.studentData);
-            }
-          });
+          await db.examResults.update(change.examResultId, change.examResultData);
         } catch (dbErr) {
-          console.warn('Dexie transaction warning:', dbErr);
+          console.warn('Dexie examResult update warning:', dbErr);
         }
       }
 

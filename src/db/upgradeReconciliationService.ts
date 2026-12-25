@@ -323,13 +323,44 @@ export async function runCanonicalUpgradeReconciliation(params: {
         : Promise.resolve(),
     ]);
 
-    // 4b. Durable read-back verification BEFORE marking migration completed
-    if (typeof indexedDB !== 'undefined' && result.curriculumMappings.length > 0) {
-      const persistedCount = await db.curriculumMappings.count();
-      if (persistedCount !== result.curriculumMappings.length) {
+    // 4b. Durable exact-ID read-back verification BEFORE marking migration completed (C-06)
+    if (typeof indexedDB !== 'undefined') {
+      const [persistedMappings, persistedMasterSubjects] = await Promise.all([
+        db.curriculumMappings.toArray(),
+        db.masterSubjects.toArray(),
+      ]);
+
+      const persistedMappingIds = new Set(persistedMappings.map((m) => m.id));
+      for (const expected of result.curriculumMappings) {
+        if (!persistedMappingIds.has(expected.id)) {
+          throw new Error(
+            `Durable read-back verification failed: curriculumMapping ${expected.id} missing after write.`
+          );
+        }
+      }
+      if (persistedMappings.length !== result.curriculumMappings.length) {
         throw new Error(
-          `Durable read-back verification mismatch: expected ${result.curriculumMappings.length} curriculumMappings in IndexedDB, found ${persistedCount}.`
+          `Durable read-back verification mismatch: expected ${result.curriculumMappings.length} curriculumMappings in IndexedDB, found ${persistedMappings.length}.`
         );
+      }
+
+      const persistedSubjectIds = new Set(persistedMasterSubjects.map((s) => s.id));
+      for (const expected of result.masterSubjects) {
+        if (!persistedSubjectIds.has(expected.id)) {
+          throw new Error(
+            `Durable read-back verification failed: masterSubject ${expected.id} missing after write.`
+          );
+        }
+      }
+
+      if (result.purgedExamResultIds.length > 0) {
+        const remainingPurged = await db.examResults.bulkGet(result.purgedExamResultIds);
+        const resurrected = remainingPurged.filter(Boolean);
+        if (resurrected.length > 0) {
+          throw new Error(
+            `Durable read-back verification failed: ${resurrected.length} tombstoned examResult(s) still present.`
+          );
+        }
       }
     }
   } catch (persistErr) {
@@ -365,7 +396,14 @@ export async function runCanonicalUpgradeReconciliation(params: {
     await DatabaseProvider.saveSettings(LEDGER_SETTINGS_KEY, ledgerEntry);
   } catch (err) {
     console.warn('[UpgradeReconciliation] Could not save migration ledger to settings:', err);
-    if (desktop) {
+    try {
+      await db.schemaMigrations.put({
+        version: DATA_RECONCILIATION_REVISION,
+        migratedAt: new Date().toISOString(),
+        status: 'failed',
+      });
+    } catch {}
+    if (desktop || typeof indexedDB !== 'undefined') {
       throw err;
     }
   }

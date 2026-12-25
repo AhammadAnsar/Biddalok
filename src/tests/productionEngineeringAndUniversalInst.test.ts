@@ -205,6 +205,12 @@ describe('2. Result Processing & Absence Separation (Zero Double Counting)', () 
 
 describe('3. Marks Deletion Persistence & Resurrection Prevention', () => {
   beforeEach(async () => {
+    const { useAuthStore } = await import('../store/useAuthStore');
+    useAuthStore.setState({
+      isAuthenticated: true,
+      activeRole: 'super_admin',
+      currentUser: { id: 'usr_admin_001', username: 'admin', name: 'Super Admin', role: 'super_admin', isActive: true } as any,
+    });
     useAppStore.setState({ examResults: [] });
     await clearExamResultTombstones(['res_exam1_st1_sub_1']);
   });

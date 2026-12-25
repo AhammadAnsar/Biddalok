@@ -16,6 +16,7 @@ import {
  autoDetectColumnMappings, 
  TARGET_FIELDS 
 } from './StudentDataMappingModal';
+import { buildBlankStudentTemplateHeaders } from '../utils/studentFieldRegistry';
 
 interface Props {
  isOpen: boolean;
@@ -112,11 +113,11 @@ export const AddStudentHubModal: React.FC<Props> = ({
  const rawSection = getVal('section', secVal) || secVal;
  const normalizedSection = normalizeSectionName(rawSection, sectionsList, secVal);
 
- const roll = getVal('roll') || String(index + 1);
+ const roll = getVal('roll');
  const fallbackId = generateStudentId(normalizedClass, students || [], {
    year: normalizedYear,
    session: normalizedSess,
-   roll,
+   roll: roll || undefined,
    academicClasses: classesList,
  });
  const studentId = getVal('studentId') || fallbackId;
@@ -128,12 +129,15 @@ export const AddStudentHubModal: React.FC<Props> = ({
  }
 
  const rawGender = getVal('gender').toLowerCase();
- const gender: 'Male' | 'Female' | 'Other' =
- (rawGender === 'female' || rawGender === 'মেয়ে' || rawGender === 'ছাত্রী')
+ const gender = (
+ rawGender === 'female' || rawGender === 'f' || rawGender === 'মেয়ে' || rawGender === 'ছাত্রী' || rawGender === 'নারী'
  ? 'Female'
- : (rawGender === 'other' || rawGender === 'অন্যান্য')
+ : rawGender === 'male' || rawGender === 'm' || rawGender === 'ছেলে' || rawGender === 'ছাত্র' || rawGender === 'পুরুষ'
+ ? 'Male'
+ : rawGender === 'other' || rawGender === 'অন্যান্য'
  ? 'Other'
- : 'Male';
+ : ''
+ ) as Student['gender'];
 
  return {
  id: Date.now().toString() + index + Math.random().toString(36).substring(2, 6),
@@ -150,11 +154,11 @@ export const AddStudentHubModal: React.FC<Props> = ({
  name: getVal('name'),
  nameBn: getVal('nameBn'),
  birthRegistrationNo: getVal('birthRegistrationNo'),
- dateOfBirth: parsedDob || new Date().toISOString().split('T')[0],
+ dateOfBirth: parsedDob || '',
  gender,
- religion: getVal('religion', 'Islam'),
- nationality: getVal('nationality', 'বাংলাদেশি'),
- bloodGroup: getVal('bloodGroup', 'পরীক্ষা করা হয় নাই'),
+ religion: getVal('religion'),
+ nationality: getVal('nationality'),
+ bloodGroup: getVal('bloodGroup'),
  village: getVal('village'),
  postOffice: getVal('postOffice'),
  upazila: getVal('upazila'),
@@ -190,26 +194,13 @@ export const AddStudentHubModal: React.FC<Props> = ({
  };
 
  const downloadSampleExcel = () => {
- const wsData = [
- ['Student ID', 'Form No', 'Application Date', 'Year', 'Session', 'Class', 'Group', 'Section', 'Roll', 'Name (English)', 'Name (Bangla)', 
- 'Birth Registration No', 'Date of Birth', 'Gender', 'Religion', 'Nationality', 'Blood Group',
- 'Permanent Village', 'Permanent Post Office', 'Permanent Upazila', 'Permanent District',
- 'Present Village', 'Present Post Office', 'Present Upazila', 'Present District',
- 'Father Name (English)', 'Father Name (Bangla)', 'Father NID', 'Father Mobile', 'Father Profession',
- 'Mother Name (English)', 'Mother Name (Bangla)', 'Mother NID', 'Mother Mobile', 'Mother Profession',
- 'Parents Status', 'Previous School', 'Previous Class', 'Admission Payment', 'Payment Method', 'Transaction No'],
- ['', '1001', '2026-01-01', targetYear, targetSession, targetClass, targetGroup, targetSection, '1', 'John Doe', 'জন ডো', 
- '12345678901234567', '2010-05-15', 'Male', 'Islam', 'বাংলাদেশি', 'A+',
- 'vil_sample', 'po_sample', 'upz_sample', 'dist_sample',
- 'vil_sample', 'po_sample', 'upz_sample', 'dist_sample',
- 'Richard Doe', 'রিচার্ড ডো', '9876543210', '01700000000', 'Business',
- 'Jane Doe', 'জেন ডো', '1234567890', '01800000000', 'Housewife',
- 'দুজনেই জীবিত', 'Sample Primary School', '5', '1000', 'বিকাশ', 'TRX123456']
- ];
- const ws = XLSX.utils.aoa_to_sheet(wsData);
+ const headerDefs = buildBlankStudentTemplateHeaders(language === 'bn' ? 'bn' : 'en');
+ const ws = XLSX.utils.aoa_to_sheet([headerDefs.map(h => h.header)]);
+ // Pre-configure text format '@' on text-formatted columns so Excel preserves leading zeros & 17-digit BRN
+ ws['!cols'] = headerDefs.map(h => ({ wch: Math.max(16, h.header.length + 4), ...(h.textFormat ? { z: '@' } : {}) }));
  const wb = XLSX.utils.book_new();
- XLSX.utils.book_append_sheet(wb, ws, 'Sample');
- XLSX.writeFile(wb, `student_import_${targetClass.replace(/\s+/g, '_')}_${targetSession}.xlsx`);
+ XLSX.utils.book_append_sheet(wb, ws, isBn ? 'শিক্ষার্থী_তালিকা' : 'Students_Template');
+ XLSX.writeFile(wb, `biddalok_student_template_${targetClass.replace(/\s+/g, '_')}_${targetSession}.xlsx`);
  };
 
  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -330,6 +321,12 @@ export const AddStudentHubModal: React.FC<Props> = ({
  }
 
  onExcelImportSubmit(finalValid);
+ setRawRows([]);
+ setRawHeaders([]);
+ setColumnMappings({});
+ setExcelData(null);
+ setPreviewPage(1);
+ if (fileInputRef.current) fileInputRef.current.value = '';
  toast.success(isBn ? `${finalValid.length} জন শিক্ষার্থীর তথ্য সফলভাবে সংরক্ষিত হয়েছে` : `Successfully imported ${finalValid.length} students`);
  onClose();
  };

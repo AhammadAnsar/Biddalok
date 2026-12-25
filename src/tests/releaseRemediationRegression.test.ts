@@ -378,7 +378,24 @@ describe('Release Readiness Remediation Regression Suite', () => {
         db.payrollSlips.clear(),
         db.payrollDisbursements.clear(),
         db.staff.clear(),
+        db.students.clear(),
+        db.accounts.clear(),
+        db.feeHeads.clear(),
+        db.fiscalPeriods.clear(),
       ]);
+      await db.students.put({ id: 'std_1', studentId: '2609001', name: 'Synthetic Student 1', class: 'Class 9', roll: '001' } as any);
+      await db.feeHeads.put({ id: 'fh_1', name: 'Tuition Fee', defaultAmountMinor: 1000 } as any);
+      await db.accounts.bulkPut([
+        { id: 'acc_inc', code: '4001', name: 'Income', type: 'income' },
+        { id: 'acc_ar', code: '1201', name: 'Receivable', type: 'asset' },
+        { id: 'acc_cash', code: '1001', name: 'Cash', type: 'asset' },
+        { id: 'acc_bank', code: '1002', name: 'Bank', type: 'asset' },
+        { id: 'acc_adv', code: '2101', name: 'Advance', type: 'liability' },
+      ] as any);
+      await db.fiscalPeriods.bulkPut([
+        { id: 'fp_2026', name: 'FY 2026', startDate: '2026-01-01', endDate: '2026-12-31', isClosed: false },
+        { id: 'fp_2026_05', name: 'May 2026', startDate: '2026-05-01', endDate: '2026-05-31', isClosed: false },
+      ] as any);
     });
 
     it('rejects negative/zero invoices, nonexistent invoice allocations, and over-allocations (P1-06)', async () => {

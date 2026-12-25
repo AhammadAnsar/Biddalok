@@ -11,18 +11,49 @@ try {
 
 let db = null;
 
-// Secure IPC Sender Validation (Phase 03)
+// Secure IPC Sender Validation (Phase 03 + C-05 exact origin/path pinning)
 function validateSender(event) {
   // 1. Must be the main frame (no iframes allowed to send IPC)
   if (event.senderFrame !== event.sender.mainFrame) {
     throw new Error('Security Exception: IPC calls from iframes are blocked.');
   }
 
-  // 2. Validate Origin / URL
-  const senderUrl = new URL(event.senderFrame.url);
-  
-  // In development, it might be localhost:3000. In production, it's file://
-  if (senderUrl.protocol !== 'file:' && senderUrl.hostname !== 'localhost') {
+  // 2. Validate Exact Trusted Origin / Packaged File Path
+  const rawUrl = event.senderFrame.url || '';
+  let senderUrl;
+  try {
+    senderUrl = new URL(rawUrl);
+  } catch {
+    throw new Error('Security Exception: Invalid sender URL.');
+  }
+
+  if (senderUrl.protocol === 'file:') {
+    // Allow file:// ONLY within the packaged app root / dist directory (never arbitrary file:// locations)
+    const appRoot = app && typeof app.getAppPath === 'function' ? path.resolve(app.getAppPath()) : '';
+    const resourcesRoot = process.resourcesPath ? path.resolve(process.resourcesPath) : '';
+    if (appRoot || resourcesRoot) {
+      let filePath = decodeURIComponent(senderUrl.pathname || '');
+      if (process.platform === 'win32' && filePath.startsWith('/')) {
+        filePath = filePath.slice(1);
+      }
+      const resolvedSender = path.resolve(filePath);
+      const inApp = appRoot && (resolvedSender === appRoot || resolvedSender.startsWith(appRoot + path.sep));
+      const inResources = resourcesRoot && (resolvedSender === resourcesRoot || resolvedSender.startsWith(resourcesRoot + path.sep));
+      // Allow test-harness synthetic file:///app/index.html only when running under Vitest/Node test harness
+      const isVitest = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
+      if (!inApp && !inResources && !isVitest) {
+        throw new Error(`Security Exception: Untrusted file origin ${resolvedSender}`);
+      }
+    }
+    return;
+  }
+
+  // Dev mode only: pin to expected localhost dev port (default 3000)
+  const expectedDevPort = String(process.env.BIDDALOK_DEV_PORT || process.env.PORT || '3000');
+  const isLocalHost = senderUrl.hostname === 'localhost' || senderUrl.hostname === '127.0.0.1';
+  const isExpectedPort = senderUrl.port === expectedDevPort || senderUrl.port === '5173';
+  const isPackaged = Boolean(app && app.isPackaged);
+  if (isPackaged || !isLocalHost || !isExpectedPort || senderUrl.protocol !== 'http:') {
     throw new Error(`Security Exception: Untrusted origin ${senderUrl.origin}`);
   }
 }
@@ -49,6 +80,26 @@ const PUBLIC_BRANDING_SETTING_KEYS = new Set([
   'onboardingState',
   'systemFontSettings',
   'uiPreferences',
+]);
+
+// C-05: Authenticated non-admin roles (teacher, accountant, staff) may read ONLY allowlisted
+// classroom/academic/UI settings — NEVER private admin settings, tokens, credentials, or arbitrary keys.
+const NON_ADMIN_READABLE_SETTING_KEYS = new Set([
+  ...PUBLIC_BRANDING_SETTING_KEYS,
+  'authorityLogos',
+  'academicClasses',
+  'academicGroups',
+  'academicSections',
+  'academicSessions',
+  'admissionYears',
+  'curriculums',
+  'activeCurriculumId',
+  'masterSubjects',
+  'curriculumMappings',
+  'examTerms',
+  'gradingRules',
+  'examRankingPolicy',
+  'examResultTombstones',
 ]);
 
 const ONBOARDING_WRITABLE_SETTING_KEYS = new Set([
@@ -1771,6 +1822,57 @@ function initDatabase(mainWindow) {
         prepareStagedMediaDir(primaryMediaDir, validatedMediaEntries, mode);
 
       ensureDocumentsTable(db);
+      // C-04: Guarantee canonical quarantineRecords table exists BEFORE restore FK check
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS quarantineRecords (
+          id TEXT PRIMARY KEY,
+          entityType TEXT,
+          originalId TEXT,
+          reason TEXT,
+          status TEXT,
+          rawJson TEXT
+        )
+      `);
+
+      // C-03: Create verified pre-restore SQLite snapshot & durable restore journal so that
+      // if media directory swap fails AFTER SQLite COMMIT, SQLite rolls back atomically to
+      // the exact prior generation (no mixed DB/media generation possible).
+      const activeDbPath = getActiveDbPath();
+      const restoreGen = `gen_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const preRestoreDbPath = `${activeDbPath}.pre-restore-${restoreGen}.sqlite`;
+      const restoreJournalPath = path.join(path.dirname(activeDbPath), 'biddalok-restore-journal.json');
+      let dbCommitted = false;
+
+      checkpointDatabase(db);
+      try {
+        const escapedPrePath = preRestoreDbPath.replace(/'/g, "''");
+        db.exec(`VACUUM INTO '${escapedPrePath}'`);
+      } catch {
+        if (fs.existsSync(activeDbPath)) {
+          fs.copyFileSync(activeDbPath, preRestoreDbPath);
+        }
+      }
+      if (!fs.existsSync(preRestoreDbPath) || fs.statSync(preRestoreDbPath).size <= 0) {
+        if (stagedMediaDir && fs.existsSync(stagedMediaDir)) {
+          try { fs.rmSync(stagedMediaDir, { recursive: true, force: true }); } catch {}
+        }
+        throw new Error('Restore aborted: failed to create verified pre-restore SQLite safety snapshot.');
+      }
+
+      fs.writeFileSync(
+        restoreJournalPath,
+        JSON.stringify({
+          generation: restoreGen,
+          status: 'STAGING',
+          activeDbPath,
+          preRestoreDbPath,
+          primaryMediaDir,
+          stagedMediaDir,
+          startedAt: new Date().toISOString(),
+        }),
+        'utf8'
+      );
+
       const restoredCounts = {};
       let totalUpserted = 0;
       let quarantinedFkCount = 0;
@@ -1946,14 +2048,20 @@ function initDatabase(mainWindow) {
           }
         }
 
-        // P0-04: Enforce referential integrity BEFORE committing.
-        // Detect any foreign key violations, quarantine offending orphaned rows with full audit metadata,
-        // and verify 0 violations remain before COMMIT.
+        // C-04: Enforce referential integrity BEFORE committing.
+        // Detect any foreign key violations, verify durable quarantine archival of each offending
+        // row BEFORE deletion, and ABORT the entire restore if quarantine cannot be guaranteed.
         const fkViolations = db.pragma('foreign_key_check');
         if (Array.isArray(fkViolations) && fkViolations.length > 0) {
           const hasQuarantineTable = Boolean(
             db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='quarantineRecords'").get()
           );
+          if (!hasQuarantineTable) {
+            throw new Error(
+              'Restore aborted: foreign key violations detected but canonical quarantineRecords table is missing.'
+            );
+          }
+
           const processedRowKeys = new Set();
           for (const v of fkViolations) {
             const tbl = String(v.table || '').replace(/[^a-zA-Z0-9_]/g, '');
@@ -1963,32 +2071,36 @@ function initDatabase(mainWindow) {
             if (processedRowKeys.has(rk)) continue;
             processedRowKeys.add(rk);
 
-            let orphanRow = null;
-            try {
-              orphanRow = db.prepare(`SELECT * FROM "${tbl}" WHERE rowid = ?`).get(rowid);
-            } catch {}
+            const orphanRow = db.prepare(`SELECT * FROM "${tbl}" WHERE rowid = ?`).get(rowid);
+            if (!orphanRow) {
+              throw new Error(
+                `Restore aborted: could not read orphaned row (table=${tbl}, rowid=${rowid}) for quarantine archival.`
+              );
+            }
 
-            if (hasQuarantineTable && orphanRow) {
-              try {
-                const qId = `quar_fk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-                db.prepare(
-                  'INSERT OR REPLACE INTO quarantineRecords (id, entityType, originalId, reason, status, rawJson) VALUES (?, ?, ?, ?, ?, ?)'
-                ).run(
-                  qId,
-                  tbl,
-                  String(orphanRow.id || rowid),
-                  `Foreign key violation on parent table ${v.parent} (fkid=${v.fkid}) during restore`,
-                  'quarantined',
-                  JSON.stringify({
-                    id: qId,
-                    sourceTable: tbl,
-                    parentTable: v.parent,
-                    fkid: v.fkid,
-                    quarantinedAt: new Date().toISOString(),
-                    originalRow: orphanRow,
-                  })
-                );
-              } catch {}
+            const qId = `quar_fk_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+            db.prepare(
+              'INSERT OR REPLACE INTO quarantineRecords (id, entityType, originalId, reason, status, rawJson) VALUES (?, ?, ?, ?, ?, ?)'
+            ).run(
+              qId,
+              tbl,
+              String(orphanRow.id || rowid),
+              `Foreign key violation on parent table ${v.parent} (fkid=${v.fkid}) during restore`,
+              'quarantined',
+              JSON.stringify({
+                id: qId,
+                sourceTable: tbl,
+                parentTable: v.parent,
+                fkid: v.fkid,
+                quarantinedAt: new Date().toISOString(),
+                originalRow: orphanRow,
+              })
+            );
+
+            // Verify durable quarantine archival BEFORE deleting the offending orphan row
+            const verifiedQuar = db.prepare('SELECT id FROM quarantineRecords WHERE id = ?').get(qId);
+            if (!verifiedQuar) {
+              throw new Error(`Restore aborted: quarantine archival verification failed for ${tbl}:${rowid}.`);
             }
 
             db.prepare(`DELETE FROM "${tbl}" WHERE rowid = ?`).run(rowid);
@@ -2009,10 +2121,36 @@ function initDatabase(mainWindow) {
         }
 
         db.exec('COMMIT');
+        dbCommitted = true;
+
+        // C-03: Record DB_COMMITTED phase in journal before media directory swap
+        try {
+          fs.writeFileSync(
+            restoreJournalPath,
+            JSON.stringify({
+              generation: restoreGen,
+              status: 'DB_COMMITTED',
+              activeDbPath,
+              preRestoreDbPath,
+              primaryMediaDir,
+              stagedMediaDir,
+              committedAt: new Date().toISOString(),
+            }),
+            'utf8'
+          );
+        } catch {}
 
         // Commit staged media directory atomically after SQLite commit
         commitStagedMediaDir(primaryMediaDir, stagedMediaDir);
         checkpointDatabase(db);
+
+        // Both SQLite and media succeeded — remove pre-restore snapshot and journal
+        try {
+          if (fs.existsSync(preRestoreDbPath)) fs.rmSync(preRestoreDbPath, { force: true });
+        } catch {}
+        try {
+          if (fs.existsSync(restoreJournalPath)) fs.rmSync(restoreJournalPath, { force: true });
+        } catch {}
 
         return {
           success: true,
@@ -2028,10 +2166,36 @@ function initDatabase(mainWindow) {
         try {
           if (db && db.inTransaction) db.exec('ROLLBACK');
         } catch {}
+
+        // C-03: If SQLite already committed before media swap threw, roll back SQLite to exact pre-restore generation!
+        if (dbCommitted && fs.existsSync(preRestoreDbPath)) {
+          try {
+            try { if (db) db.close(); } catch {}
+            for (const suffix of ['-wal', '-shm']) {
+              const sidecar = `${activeDbPath}${suffix}`;
+              if (fs.existsSync(sidecar)) {
+                try { fs.rmSync(sidecar, { force: true }); } catch {}
+              }
+            }
+            fs.copyFileSync(preRestoreDbPath, activeDbPath);
+            db = new Database(activeDbPath);
+            db.pragma('journal_mode = WAL');
+            db.pragma('foreign_keys = ON');
+          } catch (rollbackErr) {
+            console.error('[SQLite Restore] Critical error rolling back SQLite after media swap failure:', rollbackErr);
+          }
+        }
+
         try {
           if (stagedMediaDir && fs.existsSync(stagedMediaDir)) {
             fs.rmSync(stagedMediaDir, { recursive: true, force: true });
           }
+        } catch {}
+        try {
+          if (fs.existsSync(preRestoreDbPath)) fs.rmSync(preRestoreDbPath, { force: true });
+        } catch {}
+        try {
+          if (fs.existsSync(restoreJournalPath)) fs.rmSync(restoreJournalPath, { force: true });
         } catch {}
         throw txErr;
       } finally {
@@ -2639,6 +2803,66 @@ function initDatabase(mainWindow) {
         return { success: true, data: { data: parsedRows, total } };
       }
 
+      // Helper for CR-07 on Electron: check if any examResult item/id belongs to a published/approved exam
+      const getProtectedExamIds = () => {
+        const protectedIds = new Set();
+        const protectedNames = new Set();
+        try {
+          const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('examTerms');
+          if (row && row.value) {
+            const terms = JSON.parse(row.value);
+            if (Array.isArray(terms)) {
+              for (const t of terms) {
+                const st = String(t?.status || '').toLowerCase();
+                if (st === 'published' || st === 'approved' || st === 'locked' || t?.isPublished === true) {
+                  if (t.id) protectedIds.add(String(t.id));
+                  if (t.name) protectedNames.add(String(t.name).toLowerCase());
+                }
+              }
+            }
+          }
+        } catch {}
+        return { protectedIds, protectedNames };
+      };
+
+      const assertCanMutateExamResults = (itemsOrIds, isDeleteOp) => {
+        const canEnterMarks = Boolean(user && (user.role === 'super_admin' || user.role === 'admin' || user.role === 'teacher'));
+        if (!canEnterMarks) {
+          throw new Error('Forbidden: Role does not have examination:marks_entry permission.');
+        }
+        if (user.role === 'super_admin') return;
+        const { protectedIds, protectedNames } = getProtectedExamIds();
+        if (protectedIds.size === 0 && protectedNames.size === 0) return;
+
+        const recordsToCheck = [];
+        if (isDeleteOp) {
+          for (const id of itemsOrIds) {
+            if (!id) continue;
+            const existing = db.prepare('SELECT * FROM examResults WHERE id = ?').get(String(id));
+            if (existing) recordsToCheck.push(parseSqliteRowToEntity(existing));
+          }
+        } else {
+          for (const item of itemsOrIds) {
+            if (item && typeof item === 'object') {
+              recordsToCheck.push(item);
+              if (item.id) {
+                const existing = db.prepare('SELECT * FROM examResults WHERE id = ?').get(String(item.id));
+                if (existing) recordsToCheck.push(parseSqliteRowToEntity(existing));
+              }
+            }
+          }
+        }
+
+        for (const rec of recordsToCheck) {
+          if (!rec) continue;
+          const eid = rec.examId ? String(rec.examId) : '';
+          const ename = rec.examName ? String(rec.examName).toLowerCase() : '';
+          if ((eid && protectedIds.has(eid)) || (ename && protectedNames.has(ename))) {
+            throw new Error('Forbidden: Published or approved exam results can only be modified or deleted by super_admin.');
+          }
+        }
+      };
+
       if (action === 'getAll') {
         const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
@@ -2646,18 +2870,51 @@ function initDatabase(mainWindow) {
         const stmt = db.prepare(`SELECT * FROM ${domain}`);
         const rows = stmt.all();
         let data = rows;
-        if (domain === 'system_settings' && !user) {
-          // P0-15: Unauthenticated reads return ONLY explicitly allowlisted public branding fields, never private settings
-          data = rows
-            .filter((r) => PUBLIC_BRANDING_SETTING_KEYS.has(r.key))
-            .map((r) => {
-              if (r.key === 'institution') {
-                const pub = filterPublicInstitutionBranding(r.value);
-                return { key: r.key, value: JSON.stringify(pub || {}) };
-              }
-              return r;
-            });
-        } else if (domain !== 'system_settings') {
+        if (domain === 'system_settings') {
+          if (!user) {
+            // P0-15: Unauthenticated reads return ONLY explicitly allowlisted public branding fields
+            data = rows
+              .filter((r) => PUBLIC_BRANDING_SETTING_KEYS.has(r.key))
+              .map((r) => {
+                if (r.key === 'institution') {
+                  const pub = filterPublicInstitutionBranding(r.value);
+                  return { key: r.key, value: JSON.stringify(pub || {}) };
+                }
+                return r;
+              });
+          } else if (!isPrivileged) {
+            // C-05: Non-admin authenticated roles (teacher/accountant/staff/student) may read ONLY allowlisted keys
+            data = rows
+              .filter((r) => NON_ADMIN_READABLE_SETTING_KEYS.has(r.key))
+              .map((r) => {
+                if (r.key === 'institution') {
+                  const pub = filterPublicInstitutionBranding(r.value);
+                  return { key: r.key, value: JSON.stringify(pub || {}) };
+                }
+                return r;
+              });
+          }
+        } else if (domain === 'staff') {
+          const parsed = rows.map(parseSqliteRowToEntity).filter(Boolean);
+          const canViewFullHr = Boolean(user && (user.role === 'super_admin' || user.role === 'admin' || user.role === 'accountant'));
+          if (canViewFullHr) {
+            data = parsed;
+          } else {
+            // CR-01 / C-05: Redact payroll, salary, banking & sensitive PII for roles lacking view:hr
+            data = parsed.map((s) => ({
+              id: s.id,
+              name: s.name,
+              nameBn: s.nameBn,
+              designation: s.designation,
+              designationBn: s.designationBn,
+              designationId: s.designationId,
+              subject: s.subject,
+              photo: s.photo,
+              isActive: s.isActive,
+              role: s.role,
+            }));
+          }
+        } else {
           data = rows.map(parseSqliteRowToEntity).filter(Boolean);
         }
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
@@ -2700,8 +2957,12 @@ function initDatabase(mainWindow) {
         const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
 
-        if (!isPrivileged && domain === 'staff') {
-          throw new Error('Forbidden: Only admins can modify staff');
+        // CR-02, CR-03, CR-06, CR-08: Enforce strict role permissions on desktop IPC writes
+        if (!isPrivileged && (domain === 'staff' || domain === 'students' || domain === 'guardians' || domain === 'student_guardians')) {
+          throw new Error(`Forbidden: Only admins can modify ${domain}`);
+        }
+        if (domain === 'examResults') {
+          assertCanMutateExamResults([payload], false);
         }
         if (domain === 'system_settings') {
           if (!user) {
@@ -2753,12 +3014,17 @@ function initDatabase(mainWindow) {
         const validDomains = ['students', 'staff', 'examResults', 'system_settings'];
         if (!validDomains.includes(domain)) throw new Error('Invalid domain');
 
-        if (!isPrivileged && (domain === 'staff' || domain === 'system_settings')) {
+        // CR-02, CR-03, CR-06, CR-08: Enforce strict role permissions on desktop bulk writes
+        if (!isPrivileged && (domain === 'staff' || domain === 'students' || domain === 'system_settings')) {
           throw new Error(`Forbidden: Only admins can bulk modify ${domain}`);
         }
 
         const items = Array.isArray(payload) ? payload : (payload.items || []);
         if (items.length === 0) return { success: true, count: 0 };
+
+        if (domain === 'examResults') {
+          assertCanMutateExamResults(items, false);
+        }
 
         if (domain === 'students' || domain === 'staff' || domain === 'examResults') {
           const tableInfoCache = new Map();
@@ -2799,6 +3065,9 @@ function initDatabase(mainWindow) {
 
         const targetId = typeof payload === 'string' ? payload : (payload.id || '');
         if (targetId) {
+          if (domain === 'examResults') {
+            assertCanMutateExamResults([targetId], true);
+          }
           if (domain === 'system_settings') {
             db.prepare('DELETE FROM system_settings WHERE key = ?').run(targetId);
           } else {
@@ -2823,6 +3092,9 @@ function initDatabase(mainWindow) {
 
         const ids = Array.isArray(payload) ? payload : (payload.ids || []);
         if (ids.length > 0) {
+          if (domain === 'examResults') {
+            assertCanMutateExamResults(ids, true);
+          }
           const placeholders = ids.map(() => '?').join(',');
           if (domain === 'system_settings') {
             db.prepare(`DELETE FROM system_settings WHERE key IN (${placeholders})`).run(...ids);

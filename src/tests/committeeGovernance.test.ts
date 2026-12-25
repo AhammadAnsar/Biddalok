@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useAppStore } from '../store/useAppStore';
+import { useAuthStore } from '../store/useAuthStore';
 import { 
   calculateMandatoryCompliance, 
   validateSexualHarassmentCommittee, 
@@ -9,6 +10,11 @@ import { SubCommittee, SubCommitteeMember, ManagingCommitteeInfo } from '../type
 
 describe('Committee Governance & Sub-Committees Workspace', () => {
   beforeEach(() => {
+    useAuthStore.setState({
+      isAuthenticated: true,
+      activeRole: 'super_admin',
+      currentUser: { id: 'usr_admin_001', username: 'admin', name: 'Super Admin', role: 'super_admin', isActive: true } as any,
+    });
     useAppStore.setState({
       subCommittees: [],
       managingCommitteesList: [],

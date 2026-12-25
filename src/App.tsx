@@ -9,6 +9,7 @@ import { Toaster } from 'react-hot-toast';
 import { useAuthStore } from './store/useAuthStore';
 import { useAppStore } from './store/useAppStore';
 import { Role } from './types';
+import { hasRolePermission, Permission, MODULE_VIEW_PERMISSION_MAP } from './security/permissions';
 import Login from './pages/Login';
 import OnboardingWizard from './pages/OnboardingWizard';
 import Dashboard from './pages/Dashboard';
@@ -72,58 +73,60 @@ const PublicTransferApplicationPage = lazyWithRetry(() => import('./pages/Public
 const PublicWebsitePage = lazyWithRetry(() => import('./pages/PublicWebsitePage'));
 const PlannedModuleView = lazyWithRetry(() => import('./components/common/PlannedModuleView').then(m => ({ default: m.PlannedModuleView })));
 
-const RequireRole: React.FC<{ children: React.ReactNode; allowedRoles: Role[] }> = ({ children, allowedRoles }) => {
+const RequireRole: React.FC<{
+  children: React.ReactNode;
+  allowedRoles: Role[];
+  requiredPermission?: Permission;
+}> = ({ children, allowedRoles, requiredPermission }) => {
   const { activeRole, currentUser, isAuthenticated } = useAuthStore();
   const { designationPermissions } = useAppStore();
   const location = useLocation();
 
-  // Strict Default-Deny: If not authenticated or role is missing/corrupted, reject access
-  if (!isAuthenticated || !activeRole || !allowedRoles.includes(activeRole)) {
+  // Strict Default-Deny: If not authenticated, disabled, or role is missing/not permitted, reject access
+  if (!isAuthenticated || !activeRole || currentUser?.isActive === false || !allowedRoles.includes(activeRole)) {
     return <Navigate to="/" replace />;
   }
 
-  // RBAC checks for users other than super_admin
-  if (activeRole !== 'super_admin' && currentUser) {
-    let activeModules: string[] | undefined = currentUser.allowedModules;
+  // Resolve effective module allowlist for non-super_admin users
+  let activeModules: string[] | undefined = currentUser?.allowedModules;
+  if (activeRole !== 'super_admin' && !activeModules && currentUser?.designationId) {
+    const dp = designationPermissions?.find(p => p.designationId === currentUser.designationId);
+    if (dp) activeModules = dp.allowedModules;
+  }
 
-    if (!activeModules && currentUser.designationId) {
-      const dp = designationPermissions?.find(p => p.designationId === currentUser.designationId);
-      if (dp) activeModules = dp.allowedModules;
-    }
+  // Derive required view permission from explicit prop or route path
+  const path = location.pathname;
+  let requiredModuleId = '';
+  if (path.startsWith('/students')) requiredModuleId = 'students';
+  else if (path.startsWith('/academic')) requiredModuleId = 'academic';
+  else if (path.startsWith('/exam')) requiredModuleId = 'examination';
+  else if (path.startsWith('/testimonial')) requiredModuleId = 'testimonial';
+  else if (path.startsWith('/hr')) requiredModuleId = 'hr';
+  else if (path.startsWith('/committee')) requiredModuleId = 'committee';
+  else if (path.startsWith('/finance')) requiredModuleId = 'finance';
+  else if (path.startsWith('/communication')) requiredModuleId = 'communication';
+  else if (path.startsWith('/reports')) requiredModuleId = 'reports';
+  else if (path.startsWith('/activities')) requiredModuleId = 'activities';
+  else if (path.startsWith('/institution')) requiredModuleId = 'institution';
+  else if (path.startsWith('/website')) requiredModuleId = 'website';
+  else if (path.startsWith('/system')) requiredModuleId = 'system';
+  else if (path === '/') requiredModuleId = 'dashboard';
 
-    if (activeModules) {
-      const path = location.pathname;
-      let requiredModuleId = '';
+  const effectivePermission: Permission | undefined =
+    requiredPermission || (requiredModuleId ? MODULE_VIEW_PERMISSION_MAP[requiredModuleId] : undefined);
 
-      if (path.startsWith('/students')) requiredModuleId = 'students';
-      else if (path.startsWith('/academic')) requiredModuleId = 'academic';
-      else if (path.startsWith('/exam')) requiredModuleId = 'examination';
-      else if (path.startsWith('/testimonial')) requiredModuleId = 'testimonial';
-      else if (path.startsWith('/hr')) requiredModuleId = 'hr';
-      else if (path.startsWith('/committee')) requiredModuleId = 'committee';
-      else if (path.startsWith('/finance')) requiredModuleId = 'finance';
-      else if (path.startsWith('/communication')) requiredModuleId = 'communication';
-      else if (path.startsWith('/reports')) requiredModuleId = 'reports';
-      else if (path.startsWith('/activities')) requiredModuleId = 'activities';
-      else if (path.startsWith('/institution')) requiredModuleId = 'institution';
-      else if (path.startsWith('/website')) requiredModuleId = 'website';
-      else if (path.startsWith('/system')) requiredModuleId = 'system';
-      else if (path === '/') requiredModuleId = 'dashboard';
-
-      if (requiredModuleId && !activeModules.includes(requiredModuleId) && !(requiredModuleId === 'committee' && activeModules.includes('hr'))) {
-        return (
-          <div className="flex min-h-[calc(100dvh-9rem)] items-center justify-center p-4 sm:p-8">
-            <div className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-rose-200 dark:border-rose-900/60 p-6 sm:p-8 max-w-md w-full text-center space-y-4">
-              <div className="w-14 h-14 sm:w-16 sm:h-16 bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 rounded-full flex items-center justify-center mx-auto">
-                <svg className="w-7 h-7 sm:w-8 sm:h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
-              </div>
-              <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">Access Restricted</h2>
-              <p className="text-sm text-slate-500 dark:text-slate-400">You do not have permission to access this module based on your role/designation. Please contact your system administrator.</p>
-            </div>
+  if (effectivePermission && !hasRolePermission(activeRole, effectivePermission, activeModules)) {
+    return (
+      <div className="flex min-h-[calc(100dvh-9rem)] items-center justify-center p-4 sm:p-8">
+        <div className="bg-white dark:bg-slate-900 rounded-xl shadow-sm border border-rose-200 dark:border-rose-900/60 p-6 sm:p-8 max-w-md w-full text-center space-y-4">
+          <div className="w-14 h-14 sm:w-16 sm:h-16 bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 rounded-full flex items-center justify-center mx-auto">
+            <svg className="w-7 h-7 sm:w-8 sm:h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
           </div>
-        );
-      }
-    }
+          <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">Access Restricted</h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">You do not have permission to access this module based on your role/designation. Please contact your system administrator.</p>
+        </div>
+      </div>
+    );
   }
 
   return <>{children}</>;
@@ -341,7 +344,7 @@ export default function App() {
               <Route path="/students/alumni" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><StudentAlumniPage /></RequireRole>} />
               
               {/* Testimonial & Certificates */}
-              <Route path="/testimonial" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><Testimonial /></RequireRole>} />
+              <Route path="/testimonial" element={<RequireRole allowedRoles={['super_admin', 'admin']} requiredPermission="view:testimonial"><Testimonial /></RequireRole>} />
               <Route path="/communication" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><Communication /></RequireRole>} />
               
               {/* Academic - Teachers & Admins */}
@@ -359,15 +362,15 @@ export default function App() {
               <Route path="/exam/results" element={<Navigate to="/exam?tab=results" replace />} />
               <Route path="/exam/certificates" element={<Navigate to="/exam?tab=certificates" replace />} />
               
-              {/* HR / Admin / Finance */}
-              <Route path="/hr" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><HumanResources /></RequireRole>} />
-              <Route path="/hr/staff" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><HumanResources /></RequireRole>} />
+              {/* HR / Admin / Finance (CR-01: enforce view:hr) */}
+              <Route path="/hr" element={<RequireRole allowedRoles={['super_admin', 'admin', 'accountant']} requiredPermission="view:hr"><HumanResources /></RequireRole>} />
+              <Route path="/hr/staff" element={<RequireRole allowedRoles={['super_admin', 'admin', 'accountant']} requiredPermission="view:hr"><HumanResources /></RequireRole>} />
               <Route path="/hr/committee" element={<Navigate to="/committee" replace />} />
-              <Route path="/hr/*" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><HumanResources /></RequireRole>} />
+              <Route path="/hr/*" element={<RequireRole allowedRoles={['super_admin', 'admin', 'accountant']} requiredPermission="view:hr"><HumanResources /></RequireRole>} />
 
-              {/* Standalone Managing Committee (ব্যবস্থাপনা কমিটি) Module */}
-              <Route path="/committee" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'staff']}><CommitteeModule /></RequireRole>} />
-              <Route path="/committee/*" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'staff']}><CommitteeModule /></RequireRole>} />
+              {/* Standalone Managing Committee (ব্যবস্থাপনা কমিটি) Module (CR-09: enforce view:committee) */}
+              <Route path="/committee" element={<RequireRole allowedRoles={['super_admin', 'admin']} requiredPermission="view:committee"><CommitteeModule /></RequireRole>} />
+              <Route path="/committee/*" element={<RequireRole allowedRoles={['super_admin', 'admin']} requiredPermission="view:committee"><CommitteeModule /></RequireRole>} />
               
               <Route path="/administration" element={<RequireRole allowedRoles={['super_admin', 'admin']}><Administration /></RequireRole>} />
               <Route path="/finance" element={<RequireRole allowedRoles={['super_admin', 'admin', 'accountant']}><Finance /></RequireRole>} />

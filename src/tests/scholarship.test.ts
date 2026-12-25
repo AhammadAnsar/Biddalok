@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useAppStore } from '../store/useAppStore';
+import { useAuthStore } from '../store/useAuthStore';
 import { ScholarshipRecord, Student } from '../types';
 
 describe('Revenue Scholarship Module Characterization & Business Rules Tests', () => {
@@ -413,6 +414,11 @@ describe('Revenue Scholarship Module Characterization & Business Rules Tests', (
       guardianEmail: 'guardian@example.org'
     };
 
+    useAuthStore.setState({
+      isAuthenticated: true,
+      activeRole: 'super_admin',
+      currentUser: { id: 'usr_admin_001', username: 'admin', name: 'Super Admin', role: 'super_admin', isActive: true } as any,
+    });
     store.updateStudent('stud_sync_001', updatedStudentData);
 
     const syncedStudent = useAppStore.getState().students.find(s => s.id === 'stud_sync_001');

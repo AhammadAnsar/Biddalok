@@ -22,6 +22,7 @@ import {
   Printer
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { useAuthStore } from '../store/useAuthStore';
 import {
   calculateStudentExamSummary,
   calculateClassMeritList,
@@ -66,8 +67,13 @@ export const ProgressReportVerificationPage: React.FC = () => {
 
   const decodedSnapshot = useMemo(() => decodeMarksheetQrToken(paramToken), [paramToken]);
 
-  // Attempt live institutional DB verification (Authoritative Source of Truth)
+  // C-10: Fail closed on logged-out local device queries so private local student records
+  // are never disclosed to an unauthenticated public route via raw ?id= or ?roll= parameters.
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+
+  // Attempt live institutional DB verification (only when authenticated on this local device)
   const liveVerification = useMemo(() => {
+    if (!isAuthenticated) return null;
     const cleanId = paramId.trim();
     const cleanRoll = paramRoll.trim();
     const cleanTerm = paramTerm.trim();

@@ -58,6 +58,7 @@ import {
   isDesktopApp,
   DbLocationInfo,
 } from '../../store/sqliteBridge';
+import { DataProtectionPanel } from './DataProtectionPanel';
 import {
   getDatabaseManifest,
   executeControlledReset,
@@ -807,6 +808,9 @@ export const BackupRestoreWorkspace: React.FC<BackupRestoreWorkspaceProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 1b. Zero-Cost User-Owned Data Protection (Local Folder + Optional Google Drive) */}
+      <DataProtectionPanel />
 
       {/* 2. Core Operations: Full Encrypted Backup (.bdlk) & Staged Transactional Restore */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">

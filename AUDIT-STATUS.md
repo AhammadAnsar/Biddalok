@@ -30,17 +30,19 @@
 
 ## 2. Schema & Migration Evidence
 - **SQLite (`electron/database.cjs`)**: No breaking DDL changes; existing v2–v10 upgrade paths preserved; added `onboardingState` key in `system_settings`, atomic `auth:setup` transaction + read-back verification, pre-commit `PRAGMA foreign_key_check` + `PRAGMA quick_check` during restore, and staged media directory swap.
-- **Dexie (`src/db/database.ts`)**: Schema v20 preserved with full backward compatibility; added `throwOnError` propagation for migration/reconciliation writes and read-back count verification before committing `dataMigrationLedger`.
+- **Dexie (`src/db/database.ts`)**: Additive schema **v21** (`systemSettings`, `studentDocumentVerifications`, `studentIdCardRecords`) preserving full backward compatibility; added `throwOnError` propagation for migration/reconciliation writes and read-back verification before committing `dataMigrationLedger`.
 
 ---
 
 ## 3. Verification & Unverified Environments
+- **Latest Master Remediation Tracker:** See [`docs/BIDDALOK-REMEDIATION-STATUS.md`](docs/BIDDALOK-REMEDIATION-STATUS.md) for full `C-01`–`C-10`, `CR-01`–`CR-09`, Student Master `§§4–13` (including `StudentProfileModal.tsx`, `StudentEnrollmentModal.tsx`, `AddStudentHubModal.tsx`, `SmartImportModal.tsx`), and Local Folder / Google Drive Encrypted Backup (`DataProtectionPanel.tsx` in `BackupRestoreWorkspace.tsx`) remediation details.
 - **TypeScript (`npm run typecheck`)**: PASS (0 errors)
 - **ESLint (`npm run lint`)**: PASS (0 errors, 0 warnings)
-- **Full Automated Test Suite (`npx vitest run --testTimeout 60000`)**: **56 / 56 test files PASSED, 396 / 396 tests PASSED** (including 13/13 new remediation regression tests in `src/tests/releaseRemediationRegression.test.ts`)
-- **Production Build (`npm run build`)**: PASS (`dist/index.html`, PWA service worker, icons, `dist/server.cjs`)
+- **Full Automated Test Suite (`npx vitest run --testTimeout 60000`)**: **58 / 58 test files PASSED, 436 / 436 tests PASSED** (including 20 master remediation regression tests in `src/tests/masterRemediationRegression.test.ts` covering C-01..C-09, CR-01..CR-09, native SQLite atomic restore/quarantine/IPC RBAC, Finance/Payroll integrity, Student registry/validation/Smart Import/Excel template, Dexie v21 verification & ID card tables, and AES-256-GCM Local Folder & Drive backup)
+- **Production Build (`npm run build`)**: PASS (Vite + PWA + `dist/server.cjs`)
 - **Dependency Security Audit (`npm audit --omit=dev`)**: PASS (0 known vulnerabilities)
-- **Not Yet Executed in This Session (Explicitly Declared)**:
-  1. Interactive Windows NSIS installer execution upgrading in-place over an actual older installed `Biddalok Setup 1.1.1.exe` binary on a clean Windows test VM (P1-12 release gate).
-  2. Live physical mobile/tablet PWA browser testing (Android Chrome / iOS Safari) and physical A4 Bengali PDF print inspection.
-  3. Publishing a new signed/checksummed GitHub release asset or pushing to `origin/main` (held pending owner approval).
+- **Not Yet Executed in This Session (Explicitly Declared — NO-GO for Unrestricted Release / Store Submission Until Verified)**:
+  1. Interactive Windows NSIS installer execution upgrading in-place over an actual older installed `Biddalok Setup 1.1.1.exe` binary on a clean Windows test VM + code signing / Microsoft Store verification (P1-12).
+  2. Live physical mobile/tablet PWA browser testing (Android Chrome / iOS Safari), Playwright E2E, and physical A4 Bengali PDF print inspection.
+  3. 5-year scale quota stress test (7,500 students × 5 × 150 KB SVG = 5.625 GB) & unavailable external CLI scanners (`semgrep`, `gitleaks`, `coderabbit`).
+  4. Publishing a new signed/checksummed GitHub release asset or pushing to `origin/main` (held strictly pending explicit owner approval).

@@ -159,103 +159,48 @@ class Orchestrator {
           console.warn('[Startup] Could not read websiteConfig from DatabaseProvider:', e);
         }
 
-        // 1. Students: In Desktop mode, SQLite is primary source of truth
-        let loadedStudents = null;
+        // 1. Students: Single authoritative DB per platform (SQLite on Desktop, Dexie on Browser/PWA).
+        // A successful empty array [] is authoritative and must NEVER be refilled from stale cache.
         if (isDesktop) {
           try {
             const sqliteStudents = await DatabaseProvider.getAll<any>('students');
-            if (Array.isArray(sqliteStudents) && sqliteStudents.length > 0) {
-              loadedStudents = sqliteStudents;
-              await syncStudentsToDexie(sqliteStudents);
+            if (Array.isArray(sqliteStudents)) {
+              patch.students = sqliteStudents;
             }
           } catch (e) {
-            console.warn('[Startup] Error reading students from SQLite:', e);
+            console.warn('[Startup] Error reading students from SQLite (will retry post-login):', e);
           }
+        } else if (Array.isArray(dexieData.students)) {
+          patch.students = dexieData.students;
         }
 
-        if (!loadedStudents) {
-          if (dexieData.students && dexieData.students.length > 0) {
-            loadedStudents = dexieData.students;
-            if (isDesktop) {
-              await DatabaseProvider.bulkInsertOrReplace('students', dexieData.students).catch(() => {});
-            }
-          } else if (currentStore.students && currentStore.students.length > 0) {
-            loadedStudents = currentStore.students;
-            await syncStudentsToDexie(currentStore.students);
-            if (isDesktop) {
-              await DatabaseProvider.bulkInsertOrReplace('students', currentStore.students).catch(() => {});
-            }
-          }
-        }
-
-        if (loadedStudents && loadedStudents.length > 0) {
-          patch.students = loadedStudents;
-        }
-
-        // 2. Staff: In Desktop mode, SQLite is primary source of truth
-        let loadedStaff = null;
+        // 2. Staff: Single authoritative DB per platform (SQLite on Desktop, Dexie on Browser/PWA).
         if (isDesktop) {
           try {
             const sqliteStaff = await DatabaseProvider.getAll<any>('staff');
-            if (Array.isArray(sqliteStaff) && sqliteStaff.length > 0) {
-              loadedStaff = sqliteStaff;
-              await syncStaffToDexie(sqliteStaff);
+            if (Array.isArray(sqliteStaff)) {
+              patch.staff = sqliteStaff;
             }
           } catch (e) {
-            console.warn('[Startup] Error reading staff from SQLite:', e);
+            console.warn('[Startup] Error reading staff from SQLite (will retry post-login):', e);
           }
+        } else if (Array.isArray(dexieData.staff)) {
+          patch.staff = dexieData.staff;
         }
 
-        if (!loadedStaff) {
-          if (dexieData.staff && dexieData.staff.length > 0) {
-            loadedStaff = dexieData.staff;
-            if (isDesktop) {
-              await DatabaseProvider.bulkInsertOrReplace('staff', dexieData.staff).catch(() => {});
-            }
-          } else if (currentStore.staff && currentStore.staff.length > 0) {
-            loadedStaff = currentStore.staff;
-            await syncStaffToDexie(currentStore.staff);
-            if (isDesktop) {
-              await DatabaseProvider.bulkInsertOrReplace('staff', currentStore.staff).catch(() => {});
-            }
-          }
-        }
-
-        if (loadedStaff && loadedStaff.length > 0) {
-          patch.staff = loadedStaff;
-        }
-
-        // 3. Exam Results: In Desktop mode, crash-safe SQLite is primary source of truth (tombstone-aware)
+        // 3. Exam Results: Single authoritative DB per platform (tombstone-aware).
         const startupTombstones = await getExamResultTombstones();
-        let loadedExamResults: any[] | null = null;
         if (isDesktop) {
           try {
             const sqliteResults = await DatabaseProvider.getAll<any>('examResults');
-            if (Array.isArray(sqliteResults) && sqliteResults.length > 0) {
-              loadedExamResults = sqliteResults.filter(r => r?.id && !startupTombstones.has(r.id));
-              await syncExamResultsToDexie(loadedExamResults);
+            if (Array.isArray(sqliteResults)) {
+              patch.examResults = sqliteResults.filter(r => r?.id && !startupTombstones.has(r.id));
             }
           } catch (e) {
             console.warn('[Startup] Error reading examResults from SQLite (will retry post-login):', e);
           }
-        }
-
-        if (!loadedExamResults) {
-          if (dexieData.examResults && dexieData.examResults.length > 0) {
-            loadedExamResults = dexieData.examResults.filter(r => r?.id && !startupTombstones.has(r.id));
-            if (isDesktop && loadedExamResults.length > 0) {
-              await DatabaseProvider.bulkInsertOrReplace('examResults', loadedExamResults).catch(() => {});
-            }
-          } else if (currentStore.examResults && currentStore.examResults.length > 0) {
-            loadedExamResults = currentStore.examResults.filter(r => r?.id && !startupTombstones.has(r.id));
-            if (loadedExamResults.length > 0) {
-              await syncExamResultsToDexie(loadedExamResults);
-            }
-          }
-        }
-
-        if (loadedExamResults) {
-          patch.examResults = loadedExamResults;
+        } else if (Array.isArray(dexieData.examResults)) {
+          patch.examResults = dexieData.examResults.filter(r => r?.id && !startupTombstones.has(r.id));
         }
 
         // 4. Academic Classes

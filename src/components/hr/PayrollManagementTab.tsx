@@ -13,23 +13,26 @@ import {
   Filter, CheckCircle, Clock, AlertCircle, X, ChevronRight, Zap
 } from 'lucide-react';
 import { toast } from '../../utils/toast';
+import { checkPermission } from '../../security/guard';
 
 export const PayrollManagementTab: React.FC = () => {
+  const canAccessPayroll = checkPermission('hr:payroll');
   const { staff, institution, whiteLabel, payrollMonthlySheets, addPayrollSheet, updatePayrollSheet } = useAppStore();
 
   const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [activeSheet, setActiveSheet] = useState<any>(null);
   
-  // Fetch active run for month using valid compound key array [month, runScope]
+  // Fetch active run for month using valid compound key array [month, runScope] (gated on hr:payroll)
   const activeRun = useLiveQuery(async () => {
+    if (!canAccessPayroll) return null;
     const runs = await db.payrollRuns.where('[month+runScope]').equals([selectedMonth, 'all']).toArray();
     return runs.find(r => r.state !== 'reversed') || runs[0] || null;
-  }, [selectedMonth]);
+  }, [selectedMonth, canAccessPayroll]);
 
   const activeSlips = useLiveQuery(async () => {
-    if (!activeRun) return [];
+    if (!canAccessPayroll || !activeRun) return [];
     return await db.payrollSlips.where('runId').equals(activeRun.id).toArray();
-  }, [activeRun]);
+  }, [activeRun, canAccessPayroll]);
 
   useEffect(() => {
     setActiveSheet(null);
@@ -257,7 +260,9 @@ export const PayrollManagementTab: React.FC = () => {
     });
   };
 
-  const currentSheet = activeSheet || (payrollMonthlySheets || []).find(s => s.month === selectedMonth) || null;
+  const currentSheet = canAccessPayroll
+    ? (activeSheet || (payrollMonthlySheets || []).find(s => s.month === selectedMonth) || null)
+    : null;
 
   // Filtered items
   const filteredItems = (currentSheet?.items || []).filter(item => {
@@ -276,7 +281,10 @@ export const PayrollManagementTab: React.FC = () => {
 
   // Export Payroll to CSV
   const handleExportPayrollCSV = () => {
-    if (!currentSheet) return;
+    if (!canAccessPayroll || !currentSheet) {
+      toast.error('বেতন-ভাতা রপ্তানি করার অনুমতি আপনার নেই।');
+      return;
+    }
 
     const headers = [
       'Staff ID',
@@ -320,6 +328,15 @@ export const PayrollManagementTab: React.FC = () => {
     link.click();
     document.body.removeChild(link);
   };
+
+  if (!canAccessPayroll) {
+    return (
+      <div className="bg-white p-8 rounded-2xl border border-rose-200 text-center space-y-2">
+        <h3 className="text-base font-bold text-slate-900">বেতন-ভাতা ব্যবস্থাপনায় প্রবেশাধিকার সংরক্ষিত</h3>
+        <p className="text-sm text-slate-500">আপনার ভূমিকায় (Role) পে-রোল বা ব্যাংক/বেতন তথ্য দেখার অনুমতি নেই।</p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">

@@ -61,6 +61,29 @@ export function assertPermission(
     );
   }
 
+  // 1b. Active Account Check
+  if (authState.currentUser && authState.currentUser.isActive === false) {
+    authState.logout();
+    recordAuditEvent({
+      eventType: 'PERMISSION_DENIED_MUTATION',
+      userId: authState.currentUser.id,
+      username: authState.currentUser.username,
+      role: authState.activeRole,
+      action: actionDescription || permission,
+      status: 'DENIED',
+      details: {
+        reason: 'Account is disabled',
+        requiredPermission: permission,
+        ...extraDetails,
+      },
+    });
+    throw new AuthorizationError(
+      'ACCOUNT_DISABLED',
+      `Access denied: Your account is disabled.`,
+      permission
+    );
+  }
+
   // 2. Session Expiry Check
   if (authState.sessionExpiresAt && Date.now() > authState.sessionExpiresAt) {
     authState.logout();
@@ -130,6 +153,9 @@ export function assertPermission(
 export function checkPermission(permission: Permission): boolean {
   const authState = useAuthStore.getState();
   if (!authState.isAuthenticated || !authState.activeRole) {
+    return false;
+  }
+  if (authState.currentUser && authState.currentUser.isActive === false) {
     return false;
   }
   if (authState.sessionExpiresAt && Date.now() > authState.sessionExpiresAt) {

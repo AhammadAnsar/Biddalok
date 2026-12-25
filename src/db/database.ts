@@ -152,6 +152,11 @@ export class BiddalokDB extends Dexie {
   designationSubjectMappings!: Table<DesignationRecruitmentSubjectMapping, string>;
   institutionDesignationActivations!: Table<InstitutionDesignationActivation, string>;
   institutionSubjectActivations!: Table<InstitutionSubjectActivation, string>;
+
+  // Canonical Browser/PWA Settings, Document Verification & Issued ID Card Linkage (Version 21)
+  systemSettings!: Table<{ key: string; value: string; updatedAt?: string }, string>;
+  studentDocumentVerifications!: Table<any, string>;
+  studentIdCardRecords!: Table<any, string>;
   
   constructor() {
     super('BiddalokDB');
@@ -599,6 +604,13 @@ export class BiddalokDB extends Dexie {
       institutionDesignationActivations: 'id, institutionId, designationId, isActive, &[institutionId+designationId]',
       institutionSubjectActivations: 'id, institutionId, subjectId, wingId, isActive, &[institutionId+subjectId]'
     });
+
+    // Version 21 (Canonical Durable System Settings, Field-Level Document Verifications & Student ID Card Records)
+    this.version(21).stores({
+      systemSettings: 'key',
+      studentDocumentVerifications: 'id, studentId, fieldKey, documentId, status, [studentId+fieldKey]',
+      studentIdCardRecords: 'id, studentId, institutionId, cardNumber, status, issuedAt, [studentId+status]'
+    });
   }
 }
 
@@ -666,7 +678,7 @@ export function normalizeStudentForDexie(student: Student): Student {
     year: student.year || '',
     section: student.section || '',
     group: student.group || '',
-    gender: student.gender || 'Male',
+    gender: (student.gender || '') as Student['gender'],
     registrationNo: student.registrationNo || '',
     birthRegistrationNo: student.birthRegistrationNo || '',
     fatherMobile: student.fatherMobile || '',
@@ -871,49 +883,65 @@ export async function queryExamResultsIndexed(filters: ExamResultQueryFilters): 
 /**
  * Fast bulk synchronization of students into Dexie DB with compound index normalization
  */
-export async function syncStudentsToDexie(students: Student[]): Promise<void> {
+export async function syncStudentsToDexie(
+  students: Student[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!students || students.length === 0) return;
   try {
     const normalized = students.map(normalizeStudentForDexie);
     await db.students.bulkPut(normalized);
   } catch (err) {
     console.warn('[DexieSync] Failed to bulk put students:', err);
+    if (options?.throwOnError) throw err;
   }
 }
 
 /**
  * Fast bulk deletion of students from Dexie
  */
-export async function deleteStudentsFromDexie(ids: string[]): Promise<void> {
+export async function deleteStudentsFromDexie(
+  ids: string[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!ids || ids.length === 0) return;
   try {
     await db.students.bulkDelete(ids);
   } catch (err) {
     console.warn('[DexieSync] Failed to bulk delete students:', err);
+    if (options?.throwOnError) throw err;
   }
 }
 
 /**
  * Fast sync single student
  */
-export async function syncStudentToDexie(student: Student): Promise<void> {
+export async function syncStudentToDexie(
+  student: Student,
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!student) return;
   try {
     await db.students.put(normalizeStudentForDexie(student));
   } catch (err) {
     console.warn('[DexieSync] Failed to put student:', err);
+    if (options?.throwOnError) throw err;
   }
 }
 
 /**
  * Fast delete single student
  */
-export async function deleteStudentFromDexie(id: string): Promise<void> {
+export async function deleteStudentFromDexie(
+  id: string,
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!id) return;
   try {
     await db.students.delete(id);
   } catch (err) {
     console.warn('[DexieSync] Failed to delete student:', err);
+    if (options?.throwOnError) throw err;
   }
 }
 

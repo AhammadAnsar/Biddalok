@@ -100,60 +100,66 @@ export function resolveClassCodeCC(
 }
 
 /**
- * Formats roll portion (RRR):
- * - Roll 1 -> '001'
- * - Roll 15 -> '015'
- * - Roll 101 -> '101'
- * - Roll 1250 -> '1250'
+ * Formats roll portion (RRR) strictly per Student Master §5:
+ * - Roll 1 -> '001', Roll 15 -> '015', Roll 999 -> '999'
+ * - Rejects 0, 000, 1000+, letters, decimals, negatives (NEVER strips letters to yield a number).
  */
 export function formatRollRRR(roll: string | number | undefined | null): string | null {
   if (roll === undefined || roll === null) return null;
   const ascii = toAsciiDigits(roll).trim();
   if (!ascii) return null;
-  const digitsOnly = ascii.replace(/\D/g, '');
-  if (!digitsOnly) return null;
-  const numeric = parseInt(digitsOnly, 10);
-  if (Number.isFinite(numeric) && numeric > 0) {
-    return String(numeric).padStart(3, '0');
+  if (!/^\d+$/.test(ascii)) return null;
+  const numeric = Number(ascii);
+  if (!Number.isSafeInteger(numeric) || numeric < 1 || numeric > 999) {
+    return null;
   }
-  return digitsOnly.padStart(3, '0');
+  return String(numeric).padStart(3, '0');
 }
 
 /**
- * Generates Student ID strictly in YYCCRRR format:
+ * Generates Student ID strictly in 7-digit YYCCRRR format (§5):
  * - YY: 2-digit short Admission Year / Academic Session (e.g. 2026 -> 26)
  * - CC: 2-digit Class Order (e.g. Class 6 -> 06, Class 10 -> 10)
- * - RRR: 3+ digit zero-padded Class Roll (e.g. Roll 1 -> 001, Roll 101 -> 101)
+ * - RRR: 3-digit zero-padded Class Roll (001–999)
  *
- * If roll is not entered yet, computes the next available 3-digit serial for that YYCC prefix.
+ * Collision protection: if YYCC+roll is already occupied in currentStudents (e.g. across
+ * different sections/groups), allocates the lowest free 3-digit serial 001–999 within YYCC.
+ * Throws if all 999 slots are exhausted — NEVER overflows to 8 digits.
  */
 export function generateStudentId(
   className: string,
   currentStudents: Student[] = [],
   options?: StudentIdGenerationOptions
 ): string {
-  const yy = resolveShortYearYY(options?.year, options?.session);
-  const cc = resolveClassCodeCC(className, options?.academicClasses);
+  const yy = resolveShortYearYY(options?.year, options?.session).slice(-2).padStart(2, '0');
+  const cc = resolveClassCodeCC(className, options?.academicClasses).slice(-2).padStart(2, '0');
   const prefix = `${yy}${cc}`;
+
+  const occupiedIds = new Set(
+    (currentStudents || [])
+      .map((s) => String(s?.studentId || '').trim())
+      .filter(Boolean)
+  );
 
   const explicitRoll = formatRollRRR(options?.roll);
   if (explicitRoll !== null) {
-    return `${prefix}${explicitRoll}`;
-  }
-
-  let maxSerial = 0;
-  for (const s of currentStudents || []) {
-    if (s?.studentId && s.studentId.startsWith(prefix)) {
-      const serialPart = s.studentId.substring(prefix.length);
-      const num = parseInt(serialPart, 10);
-      if (!isNaN(num) && num > maxSerial) {
-        maxSerial = num;
-      }
+    const candidate = `${prefix}${explicitRoll}`;
+    if (!occupiedIds.has(candidate)) {
+      return candidate;
     }
   }
 
-  const nextSerial = (maxSerial + 1).toString().padStart(3, '0');
-  return `${prefix}${nextSerial}`;
+  // Allocate next free 3-digit serial (001–999) within prefix without ever exceeding 7 digits
+  for (let serial = 1; serial <= 999; serial++) {
+    const candidate = `${prefix}${String(serial).padStart(3, '0')}`;
+    if (!occupiedIds.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  throw new Error(
+    `Student ID capacity exhausted for prefix ${prefix} (all 001–999 slots are occupied). Cannot exceed 7 digits.`
+  );
 }
 
 export function generateId(prefix = ''): string {

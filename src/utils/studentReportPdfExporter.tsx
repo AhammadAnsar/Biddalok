@@ -635,7 +635,7 @@ const SectionHeading: React.FC<{ title: string }> = ({ title }) => (
   </div>
 );
 
-const InfoGrid: React.FC<{ rows: Array<{ label: string; value: string }> }> = ({ rows }) => (
+const InfoGrid: React.FC<{ rows: Array<{ label: string; value: React.ReactNode }> }> = ({ rows }) => (
   <table
     style={{
       width: '100%',
@@ -870,8 +870,15 @@ const FullStudentReportDocument: React.FC<FullStudentReportProps> = ({
                 ? isBn ? 'শহুরে' : 'Urban'
                 : '—',
           },
-          { label: isBn ? 'পিতার নাম (বাংলা)' : 'Father Name (Bn)', value: student.fatherNameBn || '—' },
-          { label: isBn ? 'পিতার নাম (ইংরেজি)' : 'Father Name (En)', value: student.fatherName || '—' },
+          {
+            label: isBn ? 'পিতার নাম (বাংলা / ইংরেজি)' : 'Father Name (BN / EN)',
+            value: (
+              <div style={{ lineHeight: 1.3 }}>
+                <div>{student.fatherNameBn || '—'}</div>
+                <div style={{ fontSize: '9.5px', color: '#334155' }}>{student.fatherName || '—'}</div>
+              </div>
+            ),
+          },
           {
             label: isBn ? 'পিতার এনআইডি' : 'Father NID',
             value:
@@ -880,10 +887,26 @@ const FullStudentReportDocument: React.FC<FullStudentReportProps> = ({
                 : formatNum(student.fatherNid, isBn),
           },
           { label: isBn ? 'পিতার মোবাইল' : 'Father Mobile', value: formatNum(student.fatherMobile, isBn) },
-          { label: isBn ? 'পিতার পেশা' : 'Father Profession', value: student.fatherProfession || '—' },
-          { label: isBn ? 'পিতার মাসিক আয়' : 'Father Income', value: student.fatherIncome ? `৳ ${formatNum(student.fatherIncome, isBn)}` : '—' },
-          { label: isBn ? 'মাতার নাম (বাংলা)' : 'Mother Name (Bn)', value: student.motherNameBn || '—' },
-          { label: isBn ? 'মাতার নাম (ইংরেজি)' : 'Mother Name (En)', value: student.motherName || '—' },
+          {
+            label: isBn ? 'পিতার পেশা ও আয়' : 'Father Profession & Income',
+            value: [
+              student.fatherProfession || '—',
+              student.fatherIncome !== undefined && student.fatherIncome !== ''
+                ? `৳ ${formatNum(student.fatherIncome, isBn)}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' | '),
+          },
+          {
+            label: isBn ? 'মাতার নাম (বাংলা / ইংরেজি)' : 'Mother Name (BN / EN)',
+            value: (
+              <div style={{ lineHeight: 1.3 }}>
+                <div>{student.motherNameBn || '—'}</div>
+                <div style={{ fontSize: '9.5px', color: '#334155' }}>{student.motherName || '—'}</div>
+              </div>
+            ),
+          },
           {
             label: isBn ? 'মাতার এনআইডি' : 'Mother NID',
             value:
@@ -892,8 +915,17 @@ const FullStudentReportDocument: React.FC<FullStudentReportProps> = ({
                 : formatNum(student.motherNid, isBn),
           },
           { label: isBn ? 'মাতার মোবাইল' : 'Mother Mobile', value: formatNum(student.motherMobile, isBn) },
-          { label: isBn ? 'মাতার পেশা' : 'Mother Profession', value: student.motherProfession || '—' },
-          { label: isBn ? 'মাতার মাসিক আয়' : 'Mother Income', value: student.motherIncome !== undefined && student.motherIncome !== '' ? `৳ ${formatNum(student.motherIncome, isBn)}` : '—' },
+          {
+            label: isBn ? 'মাতার পেশা ও আয়' : 'Mother Profession & Income',
+            value: [
+              student.motherProfession || '—',
+              student.motherIncome !== undefined && student.motherIncome !== ''
+                ? `৳ ${formatNum(student.motherIncome, isBn)}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' | '),
+          },
         ]}
       />
 

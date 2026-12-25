@@ -254,6 +254,14 @@ describe('Activated ERP Modules — End-to-End Relational Workflows', () => {
       allocateHostelSeat({ buildingId: building.id, roomId: room.id, bedNo: 'B2', studentId: 's2', joinDate: '2026-01-05', mealIncluded: false })
     ).rejects.toThrow();
 
+    await db.students.put({ id: 's1', studentId: '2606001', name: 'Hostel Student 1', class: 'Class 6', roll: '001' } as any);
+    await db.feeHeads.put({ id: 'fh_hostel', name: 'Hostel Fee', defaultAmountMinor: 400000 } as any);
+    await db.accounts.bulkPut([
+      { id: 'acc_hostel_income', code: '4005', name: 'Hostel Income', type: 'income' },
+      { id: 'acc_ar', code: '1201', name: 'Receivable', type: 'asset' },
+    ] as any);
+    await db.fiscalPeriods.put({ id: 'fp_2026', name: 'FY 2026', startDate: '2026-01-01', endDate: '2026-12-31', isClosed: false } as any);
+
     const billing = await generateHostelMonthlyInvoices('2026-02');
     expect(billing.billedCount).toBe(1);
     expect(billing.totalBilledBdt).toBe(4000);

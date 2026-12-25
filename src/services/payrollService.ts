@@ -177,38 +177,56 @@ export async function disburseSalary(
     throw new Error('Disbursement amountMinor must be a positive safe integer.');
   }
 
-  return db.transaction('rw', db.payrollSlips, db.payrollDisbursements, db.journals, db.journalLines, db.payrollRuns, async () => {
-    // Idempotency check with strict intent verification
-    const existing = await db.payrollDisbursements.where('idempotencyKey').equals(idempotencyKey).first();
-    if (existing) {
-      if (
-        existing.slipId !== slipId ||
-        existing.amountMinor !== amountMinor ||
-        existing.accountId !== accountId
-      ) {
+  return db.transaction(
+    'rw',
+    [db.accounts, db.fiscalPeriods, db.payrollSlips, db.payrollDisbursements, db.journals, db.journalLines, db.payrollRuns],
+    async () => {
+      // Idempotency check with strict intent verification
+      const existing = await db.payrollDisbursements.where('idempotencyKey').equals(idempotencyKey).first();
+      if (existing) {
+        if (
+          existing.slipId !== slipId ||
+          existing.amountMinor !== amountMinor ||
+          existing.accountId !== accountId
+        ) {
+          throw new Error(
+            `Idempotency key conflict: "${idempotencyKey}" was already used for a different disbursement payload.`
+          );
+        }
+        return existing; // Safe retry for identical intent
+      }
+
+      const slip = await db.payrollSlips.get(slipId);
+      if (!slip || (slip.state !== 'payment_pending' && slip.state !== 'partly_paid')) {
+        throw new Error('Slip is not eligible for disbursement');
+      }
+
+      const remainingUnpaid = slip.netSalaryMinor - slip.paidAmountMinor;
+      if (amountMinor > remainingUnpaid) {
         throw new Error(
-          `Idempotency key conflict: "${idempotencyKey}" was already used for a different disbursement payload.`
+          `Overpayment rejected: requested ${amountMinor} exceeds remaining unpaid salary ${remainingUnpaid}.`
         );
       }
-      return existing; // Safe retry for identical intent
-    }
 
-    const slip = await db.payrollSlips.get(slipId);
-    if (!slip || (slip.state !== 'payment_pending' && slip.state !== 'partly_paid')) {
-      throw new Error('Slip is not eligible for disbursement');
-    }
+      const run = await db.payrollRuns.get(slip.runId);
+      if (!run || !run.periodId) {
+        throw new Error(`Parent payroll run (${slip.runId}) or fiscal period not found.`);
+      }
 
-    const remainingUnpaid = slip.netSalaryMinor - slip.paidAmountMinor;
-    if (amountMinor > remainingUnpaid) {
-      throw new Error(
-        `Overpayment rejected: requested ${amountMinor} exceeds remaining unpaid salary ${remainingUnpaid}.`
-      );
-    }
-
-    const run = await db.payrollRuns.get(slip.runId);
-    if (!run || !run.periodId) {
-      throw new Error(`Parent payroll run (${slip.runId}) or fiscal period not found.`);
-    }
+      // C-07: Validate disbursement account and open fiscal period
+      const account = await db.accounts.get(accountId);
+      if (!account) {
+        throw new Error(`Invalid disbursement account reference: "${accountId}" does not exist.`);
+      }
+      const period = await db.fiscalPeriods.get(run.periodId);
+      if (
+        period &&
+        (period.isClosed === true ||
+          String(period.status || '').toLowerCase() === 'closed' ||
+          String(period.status || '').toLowerCase() === 'locked')
+      ) {
+        throw new Error(`Fiscal period "${run.periodId}" is closed; salary disbursement is blocked.`);
+      }
 
     const disbursement: PayrollDisbursement = {
       id: generateId('disb_'),

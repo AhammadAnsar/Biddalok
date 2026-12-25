@@ -64,6 +64,8 @@ interface StoredLocalAdminAuth {
   username: string;
   passHash: string;
   salt?: string;
+  revision?: number;
+  updatedAt?: string;
 }
 
 export interface PersistedAuthVault {
@@ -196,6 +198,77 @@ function readStoredLocalAdminAuth(): StoredLocalAdminAuth | null {
   return null;
 }
 
+function isValidAdminAuthRecord(rec: unknown): rec is StoredLocalAdminAuth {
+  return Boolean(
+    rec &&
+      typeof rec === 'object' &&
+      typeof (rec as StoredLocalAdminAuth).username === 'string' &&
+      (rec as StoredLocalAdminAuth).username.trim().length > 0 &&
+      typeof (rec as StoredLocalAdminAuth).passHash === 'string' &&
+      (rec as StoredLocalAdminAuth).passHash.length > 0
+  );
+}
+
+function selectNewerAdminAuth(
+  a: StoredLocalAdminAuth | null,
+  b: StoredLocalAdminAuth | null
+): StoredLocalAdminAuth | null {
+  if (!a) return b;
+  if (!b) return a;
+  const revA = typeof a.revision === 'number' ? a.revision : 0;
+  const revB = typeof b.revision === 'number' ? b.revision : 0;
+  if (revA !== revB) return revA > revB ? a : b;
+  const tsA = a.updatedAt ? Date.parse(a.updatedAt) : 0;
+  const tsB = b.updatedAt ? Date.parse(b.updatedAt) : 0;
+  if (tsA !== tsB) return tsA > tsB ? a : b;
+  return a;
+}
+
+/**
+ * Resolves the SINGLE canonical authoritative local admin credential.
+ * Once a durable canonical credential exists in Dexie systemSettings or IDB vault,
+ * stale localStorage entries are NEVER accepted as fallback candidates (C-02).
+ */
+async function resolveCanonicalLocalAdminAuth(
+  hydratedVault?: PersistedAuthVault | null
+): Promise<{ record: StoredLocalAdminAuth | null; durableReadFailed: boolean }> {
+  let dexieRec: StoredLocalAdminAuth | null = null;
+  let vaultRec: StoredLocalAdminAuth | null = null;
+  let durableReadFailed = false;
+
+  try {
+    const backup = await DatabaseProvider.getSettings('localAdminAuthBackup');
+    if (isValidAdminAuthRecord(backup)) {
+      dexieRec = backup;
+    }
+  } catch {
+    durableReadFailed = true;
+  }
+
+  try {
+    const vault = hydratedVault !== undefined ? hydratedVault : await readIdbAuthVault();
+    if (vault && isValidAdminAuthRecord(vault.localAdminAuth)) {
+      vaultRec = vault.localAdminAuth;
+    }
+  } catch {
+    durableReadFailed = true;
+  }
+
+  const canonical = selectNewerAdminAuth(dexieRec, vaultRec);
+  if (canonical) {
+    return { record: canonical, durableReadFailed: false };
+  }
+
+  // Fail closed if durable storage read threw an error — never fall back to stale localStorage on DB read failure
+  if (durableReadFailed) {
+    return { record: null, durableReadFailed: true };
+  }
+
+  // Only when durable storage genuinely has no record (legacy pre-upgrade install), inspect localStorage
+  const legacyLocal = readStoredLocalAdminAuth();
+  return { record: isValidAdminAuthRecord(legacyLocal) ? legacyLocal : null, durableReadFailed: false };
+}
+
 async function saveHashedLocalAdminAuth(
   username: string,
   password: string,
@@ -204,24 +277,69 @@ async function saveHashedLocalAdminAuth(
   const cleanPass = (password || '').trim();
   const salt = generateSalt(16);
   const passHash = await hashPassword(cleanPass, salt);
-  const record: StoredLocalAdminAuth = { username, salt, passHash };
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(record));
-      localStorage.setItem(LAST_LOGIN_USERNAME_KEY, username);
-    } catch {}
+
+  // Compute monotonic revision across all stores so the new credential strictly supersedes any older hash
+  let currentMaxRev = 0;
+  try {
+    const existingDexie = await DatabaseProvider.getSettings('localAdminAuthBackup');
+    if (isValidAdminAuthRecord(existingDexie) && typeof existingDexie.revision === 'number') {
+      currentMaxRev = Math.max(currentMaxRev, existingDexie.revision);
+    }
+  } catch {}
+  try {
+    const existingVault = await readIdbAuthVault();
+    if (existingVault && isValidAdminAuthRecord(existingVault.localAdminAuth) && typeof existingVault.localAdminAuth.revision === 'number') {
+      currentMaxRev = Math.max(currentMaxRev, existingVault.localAdminAuth.revision);
+    }
+  } catch {}
+  const existingLocal = readStoredLocalAdminAuth();
+  if (existingLocal && typeof existingLocal.revision === 'number') {
+    currentMaxRev = Math.max(currentMaxRev, existingLocal.revision);
   }
+
+  const record: StoredLocalAdminAuth = {
+    username,
+    salt,
+    passHash,
+    revision: currentMaxRev + 1,
+    updatedAt: new Date().toISOString(),
+  };
+
   // Persist atomically into serialized IndexedDB vault AND awaited canonical Dexie settings
   await writeIdbAuthVault({
     localAdminAuth: record,
     lastUsername: username,
     ...(extraVaultPatch || {}),
   });
-  try {
+
+  if (typeof indexedDB !== 'undefined') {
     await DatabaseProvider.saveSettings('localAdminAuthBackup', record);
-  } catch {
-    // non-fatal in headless test environments without Dexie
+    // Durable read-back verification from authoritative storage
+    const readBack = await DatabaseProvider.getSettings('localAdminAuthBackup');
+    if (
+      !isValidAdminAuthRecord(readBack) ||
+      readBack.passHash !== passHash ||
+      readBack.salt !== salt ||
+      readBack.revision !== record.revision
+    ) {
+      throw new Error('Durable credential read-back verification failed.');
+    }
+  } else {
+    try {
+      await DatabaseProvider.saveSettings('localAdminAuthBackup', record);
+    } catch {
+      // Pure Node unit test without IndexedDB
+    }
   }
+
+  // Update localStorage cache ONLY AFTER durable commit & read-back succeeded
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(record));
+      localStorage.setItem(LAST_LOGIN_USERNAME_KEY, username);
+    } catch {}
+  }
+
   return { salt, passHash, record };
 }
 
@@ -928,71 +1046,57 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return false;
       }
 
-      // Browser / offline mode: collect candidate admin records from canonical Dexie, IndexedDB vault, and localStorage
-      // so a stale localStorage entry can NEVER reject a valid password persisted in the canonical DB!
-      const candidateAdmins: StoredLocalAdminAuth[] = [];
-      const seenHashes = new Set<string>();
-      const pushCandidate = (rec: StoredLocalAdminAuth | null | undefined) => {
-        if (!rec || typeof rec.username !== 'string' || typeof rec.passHash !== 'string' || !rec.passHash) return;
-        const key = `${rec.username.toLowerCase()}::${rec.salt || ''}::${rec.passHash}`;
-        if (!seenHashes.has(key)) {
-          seenHashes.add(key);
-          candidateAdmins.push(rec);
-        }
-      };
-
-      try {
-        const backup = await DatabaseProvider.getSettings('localAdminAuthBackup');
-        if (backup && typeof backup.username === 'string' && typeof backup.passHash === 'string') {
-          pushCandidate(backup as StoredLocalAdminAuth);
-        }
-      } catch {
-        // ignore
-      }
-
+      // Browser / offline mode (C-02): Resolve the SINGLE canonical authoritative admin credential.
+      // Never accept stale/previous password hashes from localStorage once a canonical credential exists.
       const vault = await get().hydrateAuthVault();
-      if (vault?.localAdminAuth) {
-        pushCandidate(vault.localAdminAuth);
-      }
-      pushCandidate(readStoredLocalAdminAuth());
+      const { record: canonicalAdmin, durableReadFailed } = await resolveCanonicalLocalAdminAuth(vault);
 
-      for (const stored of candidateAdmins) {
+      if (durableReadFailed && !canonicalAdmin) {
+        // Fail closed when durable credential storage failed to read
+        return false;
+      }
+
+      if (canonicalAdmin && matchesAdminIdentifier(canonicalAdmin.username, cleanUser, instEiin)) {
         const verified =
-          (await verifyAndMigrateLocalAdmin(stored, cleanUser, cleanPass, instEiin)) ||
-          (rawPass !== cleanPass && (await verifyAndMigrateLocalAdmin(stored, cleanUser, rawPass, instEiin)));
-        if (verified) {
-          // Preserve freshly migrated PBKDF2 record if verifyAndMigrateLocalAdmin upgraded a legacy hash
-          const latestLocal = readStoredLocalAdminAuth();
-          const finalRecord =
-            latestLocal && latestLocal.salt && latestLocal.passHash?.startsWith('pbkdf2:')
-              ? latestLocal
-              : stored;
-          if (typeof localStorage !== 'undefined') {
-            try {
-              localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(finalRecord));
-              localStorage.setItem('isOnboarded', 'true');
-            } catch {}
-          }
-          rememberLoginUsername(finalRecord.username);
-          set({
-            isAuthenticated: true,
-            isOnboarded: true,
-            onboardingStatus: 'COMPLETED',
-            onboardingStep: 4,
-            currentUser: {
-              id: 'usr_admin_001',
-              username: finalRecord.username,
-              name: 'Super Admin',
-              role: 'super_admin',
-              passHash: finalRecord.passHash || '',
-              salt: finalRecord.salt || '',
-              isActive: true,
-              mustChangePassword: false,
-            },
-            activeRole: 'super_admin',
-          });
-          return true;
+          (await verifyAndMigrateLocalAdmin(canonicalAdmin, cleanUser, cleanPass, instEiin)) ||
+          (rawPass !== cleanPass && (await verifyAndMigrateLocalAdmin(canonicalAdmin, cleanUser, rawPass, instEiin)));
+
+        if (!verified) {
+          // Strict rejection: never fall through to stale localStorage or older user array hashes for this admin
+          return false;
         }
+
+        const latestResolved = (await resolveCanonicalLocalAdminAuth()).record || canonicalAdmin;
+        const finalRecord =
+          latestResolved.salt && latestResolved.passHash?.startsWith('pbkdf2:')
+            ? latestResolved
+            : canonicalAdmin;
+
+        if (typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(LOCAL_ADMIN_AUTH_KEY, JSON.stringify(finalRecord));
+            localStorage.setItem('isOnboarded', 'true');
+          } catch {}
+        }
+        rememberLoginUsername(finalRecord.username);
+        set({
+          isAuthenticated: true,
+          isOnboarded: true,
+          onboardingStatus: 'COMPLETED',
+          onboardingStep: 4,
+          currentUser: {
+            id: 'usr_admin_001',
+            username: finalRecord.username,
+            name: 'Super Admin',
+            role: 'super_admin',
+            passHash: finalRecord.passHash || '',
+            salt: finalRecord.salt || '',
+            isActive: true,
+            mustChangePassword: false,
+          },
+          activeRole: 'super_admin',
+        });
+        return true;
       }
 
       // Hydrate canonical users from Dexie if not already present

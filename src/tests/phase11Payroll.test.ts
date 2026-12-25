@@ -16,7 +16,14 @@ describe('Phase 11: Payroll calculation and disbursement', () => {
     await db.employmentTerms.clear();
     await db.staff.clear();
 
-    // 1 Staff Member
+    // 1 Staff Member & Chart of Accounts / Open Fiscal Period
+    await db.accounts.clear();
+    await db.fiscalPeriods.clear();
+    await db.accounts.bulkAdd([
+      { id: 'acc_bank_1', code: '1002', name: 'Bank 1', type: 'asset' },
+      { id: 'acc_salary_payable', code: '2001', name: 'Salary Payable', type: 'liability' },
+    ]);
+    await db.fiscalPeriods.add({ id: 'fp_1', name: 'FY 2026', startDate: '2026-01-01', endDate: '2026-12-31', isClosed: false });
     await db.staff.add({ id: 'stf_100', customStaffId: 'STF-100', staffType: 'teaching', name: 'Hasib', designation: 'Teacher', role: 'teacher', contact: '' });
     await db.employmentTerms.add({ id: 'term_100', staffId: 'stf_100', startDate: '2026-01-01', status: 'active' });
 
