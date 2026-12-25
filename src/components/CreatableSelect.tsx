@@ -21,6 +21,8 @@ interface Props {
   mode?: 'select' | 'combobox';
   /** Show a clear (X) button when a value is selected/entered (default: true). */
   allowClear?: boolean;
+  /** When true in combobox mode, do not auto-commit to Master Data on blur; parent commits on next-tab or save. */
+  deferAddNewUntilCommit?: boolean;
 }
 
 export const CreatableSelect: React.FC<Props> = React.memo(({
@@ -34,6 +36,7 @@ export const CreatableSelect: React.FC<Props> = React.memo(({
   language = 'bn',
   mode = 'select',
   allowClear = true,
+  deferAddNewUntilCommit = false,
 }) => {
   const isBn = language === 'bn';
   const effectivePlaceholder = placeholder || (isBn ? 'নির্বাচন করুন বা লিখুন' : 'Select or type');
@@ -279,6 +282,10 @@ export const CreatableSelect: React.FC<Props> = React.memo(({
               }
             }}
             onBlur={() => {
+              if (deferAddNewUntilCommit) {
+                setIsOpen(false);
+                return;
+              }
               // Auto-record newly typed non-empty value into Master Data cleanly on blur
               const trimmed = (value || '').trim();
               if (trimmed && !findExactBaseMatch(trimmed) && onAddNew) {
@@ -348,20 +355,26 @@ export const CreatableSelect: React.FC<Props> = React.memo(({
             {(value || '').trim() && !hasExactSearchMatch && (
               <div className="border-t border-slate-100 px-3 py-1.5 bg-indigo-50/50 text-[11px] text-indigo-700 flex items-center justify-between gap-2">
                 <span className="truncate">
-                  {isBn
-                    ? `নতুন তথ্য "${(value || '').trim()}" স্বয়ংক্রিয়ভাবে সংরক্ষিত হবে`
-                    : `New entry "${(value || '').trim()}" will auto-save`}
+                  {deferAddNewUntilCommit
+                    ? (isBn
+                        ? `পরের ট্যাবে গেলে বা সেভ করলে "${(value || '').trim()}" সংরক্ষিত হবে`
+                        : `"${(value || '').trim()}" will save on next tab or save`)
+                    : (isBn
+                        ? `নতুন তথ্য "${(value || '').trim()}" স্বয়ংক্রিয়ভাবে সংরক্ষিত হবে`
+                        : `New entry "${(value || '').trim()}" will auto-save`)}
                 </span>
-                <button
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    commitNewValue(value || '');
-                  }}
-                  className="font-semibold text-indigo-700 hover:text-indigo-900 underline shrink-0 cursor-pointer"
-                >
-                  {isBn ? 'সংরক্ষণ' : 'Save'}
-                </button>
+                {!deferAddNewUntilCommit && (
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      commitNewValue(value || '');
+                    }}
+                    className="font-semibold text-indigo-700 hover:text-indigo-900 underline shrink-0 cursor-pointer"
+                  >
+                    {isBn ? 'সংরক্ষণ' : 'Save'}
+                  </button>
+                )}
               </div>
             )}
           </div>

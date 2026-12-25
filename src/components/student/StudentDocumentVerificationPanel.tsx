@@ -14,9 +14,13 @@ import {
 } from 'lucide-react';
 import { Student } from '../../types';
 import { db } from '../../db/database';
+import { executeCommand } from '../../store/commandBridge';
 import { useAuthStore } from '../../store/useAuthStore';
+import { useAppStore } from '../../store/useAppStore';
 import { checkPermission } from '../../security/guard';
-import { STUDENT_FIELD_REGISTRY } from '../../utils/studentFieldRegistry';
+import { resolveBilingualLocationPair } from '../../services/layoutAndSchemaMergeService';
+import { findClass, findGroup, findSection, findSession } from '../../utils/academicRelations';
+import { toBengaliNumber } from '../../utils/bengaliUtils';
 import { toast } from '../../utils/toast';
 
 export type FieldVerificationStatus = 'matched' | 'mismatched' | 'unverified' | 'not_applicable';
@@ -24,12 +28,111 @@ export type FieldVerificationStatus = 'matched' | 'mismatched' | 'unverified' | 
 export interface FieldVerificationRecord {
   id: string;
   studentId: string;
+  documentType?: string;
   fieldKey: string;
   status: FieldVerificationStatus;
   enrolledValue: string;
+  recordedValue?: string;
   note?: string;
   reviewer?: string;
+  verifiedBy?: string;
   reviewedAt: string;
+  verifiedAt?: string;
+}
+
+export interface OfficialVerificationRowDef {
+  key: string;
+  sectionBn: string;
+  sectionEn: string;
+  labelBn: string;
+  labelEn: string;
+  value: string;
+  alwaysShow?: boolean;
+}
+
+export function buildOfficialStudentVerificationRows(
+  student: Student,
+  isBn: boolean,
+  ctx?: {
+    academicClasses?: any[];
+    academicGroups?: any[];
+    academicSections?: any[];
+    academicSessions?: any[];
+    learnedLocations?: any[];
+  }
+): OfficialVerificationRowDef[] {
+  const fmt = (v: unknown) => {
+    if (v === undefined || v === null || String(v).trim() === '') return '';
+    return String(v).trim();
+  };
+  const fmtNum = (v: unknown) => {
+    const s = fmt(v);
+    return s ? (isBn ? toBengaliNumber(s) : s) : '';
+  };
+
+  const cls = findClass(student.classId || student.class, ctx?.academicClasses || []);
+  const grp = findGroup(student.groupId || student.group, ctx?.academicGroups || []);
+  const sec = findSection(student.sectionId || student.section, ctx?.academicSections || []);
+  const sess = findSession(student.sessionId || student.session, ctx?.academicSessions || []);
+  const locs = ctx?.learnedLocations || [];
+
+  const vil = resolveBilingualLocationPair(student.villageId, student.village, student.villageBn, locs);
+  const po = resolveBilingualLocationPair(student.postOfficeId, student.postOffice, student.postOfficeBn, locs);
+  const uni = resolveBilingualLocationPair(student.unionId, student.union, student.unionBn, locs);
+  const upz = resolveBilingualLocationPair(student.upazilaId, student.upazila, student.upazilaBn, locs);
+  const dist = resolveBilingualLocationPair(student.districtId, student.district, student.districtBn, locs);
+
+  const permAddr = [
+    student.houseNo,
+    student.para,
+    isBn ? vil.bn || vil.en : vil.en || vil.bn,
+    isBn ? po.bn || po.en : po.en || po.bn,
+    isBn ? uni.bn || uni.en : uni.en || uni.bn,
+    isBn ? upz.bn || upz.en : upz.en || upz.bn,
+    isBn ? dist.bn || dist.en : dist.en || dist.bn,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  const allCandidates: OfficialVerificationRowDef[] = [
+    // 1. Student Identity & Academic
+    { key: 'studentId', sectionBn: 'শিক্ষার্থীর তথ্য', sectionEn: 'Student Details', labelBn: 'শিক্ষার্থী আইডি', labelEn: 'Student ID', value: fmtNum(student.studentId), alwaysShow: true },
+    { key: 'nameBn', sectionBn: 'শিক্ষার্থীর তথ্য', sectionEn: 'Student Details', labelBn: 'শিক্ষার্থীর নাম (বাংলা)', labelEn: 'Student Name (Bangla)', value: fmt(student.nameBn), alwaysShow: true },
+    { key: 'name', sectionBn: 'শিক্ষার্থীর তথ্য', sectionEn: 'Student Details', labelBn: 'শিক্ষার্থীর নাম (ইংরেজি)', labelEn: 'Student Name (English)', value: fmt(student.name), alwaysShow: true },
+    { key: 'birthRegistrationNo', sectionBn: 'শিক্ষার্থীর তথ্য', sectionEn: 'Student Details', labelBn: 'অনলাইন জন্ম নিবন্ধন নম্বর (১৭ ডিজিট)', labelEn: 'Online Birth Reg. No (17-digit)', value: fmt(student.birthRegistrationNo), alwaysShow: true },
+    { key: 'dateOfBirth', sectionBn: 'শিক্ষার্থীর তথ্য', sectionEn: 'Student Details', labelBn: 'জন্ম তারিখ', labelEn: 'Date of Birth', value: fmtNum(student.dateOfBirth), alwaysShow: true },
+    { key: 'class_roll', sectionBn: 'শিক্ষার্থীর তথ্য', sectionEn: 'Student Details', labelBn: 'শ্রেণি, শাখা, বিভাগ ও রোল', labelEn: 'Class, Section, Group & Roll', value: [isBn ? cls?.nameBn || student.class : cls?.name || student.class, isBn ? sec?.nameBn || student.section : sec?.name || student.section, isBn ? grp?.nameBn || student.group : grp?.name || student.group, student.roll ? `${isBn ? 'রোল:' : 'Roll:'} ${fmtNum(student.roll)}` : ''].filter(Boolean).join(' • '), alwaysShow: true },
+    { key: 'session_year', sectionBn: 'শিক্ষার্থীর তথ্য', sectionEn: 'Student Details', labelBn: 'ভর্তি সাল ও সেশন', labelEn: 'Admission Year & Session', value: [fmtNum(student.year), isBn ? sess?.nameBn || fmtNum(student.session) : sess?.name || student.session].filter(Boolean).join(' / ') },
+    { key: 'gender_religion_blood', sectionBn: 'শিক্ষার্থীর তথ্য', sectionEn: 'Student Details', labelBn: 'লিঙ্গ, ধর্ম ও রক্তের গ্রুপ', labelEn: 'Gender, Religion & Blood Group', value: [student.gender, student.religion, student.bloodGroup].filter(Boolean).join(' • ') },
+    { key: 'permanentAddress', sectionBn: 'শিক্ষার্থীর তথ্য', sectionEn: 'Student Details', labelBn: 'স্থায়ী ঠিকানা', labelEn: 'Permanent Address', value: permAddr, alwaysShow: true },
+
+    // 2. Father Details (Always shown per official attestation policy)
+    { key: 'fatherNameBn', sectionBn: 'পিতার তথ্য', sectionEn: "Father's Details", labelBn: 'পিতার নাম (বাংলা)', labelEn: "Father's Name (Bangla)", value: fmt(student.fatherNameBn), alwaysShow: true },
+    { key: 'fatherName', sectionBn: 'পিতার তথ্য', sectionEn: "Father's Details", labelBn: 'পিতার নাম (ইংরেজি)', labelEn: "Father's Name (English)", value: fmt(student.fatherName), alwaysShow: true },
+    { key: 'fatherNid', sectionBn: 'পিতার তথ্য', sectionEn: "Father's Details", labelBn: 'পিতার এনআইডি (NID) নম্বর', labelEn: "Father's NID Number", value: student.fatherNidStatus === 'unavailable' ? (isBn ? 'এনআইডি নেই' : 'Unavailable') : fmtNum(student.fatherNid), alwaysShow: true },
+    { key: 'fatherDob', sectionBn: 'পিতার তথ্য', sectionEn: "Father's Details", labelBn: 'পিতার জন্ম তারিখ', labelEn: "Father's Date of Birth", value: fmtNum(student.fatherDob), alwaysShow: true },
+    { key: 'fatherMobile', sectionBn: 'পিতার তথ্য', sectionEn: "Father's Details", labelBn: 'পিতার মোবাইল নম্বর', labelEn: "Father's Mobile", value: fmtNum(student.fatherMobile) },
+
+    // 3. Mother Details (Always shown per official attestation policy)
+    { key: 'motherNameBn', sectionBn: 'মাতার তথ্য', sectionEn: "Mother's Details", labelBn: 'মাতার নাম (বাংলা)', labelEn: "Mother's Name (Bangla)", value: fmt(student.motherNameBn), alwaysShow: true },
+    { key: 'motherName', sectionBn: 'মাতার তথ্য', sectionEn: "Mother's Details", labelBn: 'মাতার নাম (ইংরেজি)', labelEn: "Mother's Name (English)", value: fmt(student.motherName), alwaysShow: true },
+    { key: 'motherNid', sectionBn: 'মাতার তথ্য', sectionEn: "Mother's Details", labelBn: 'মাতার এনআইডি (NID) নম্বর', labelEn: "Mother's NID Number", value: student.motherNidStatus === 'unavailable' ? (isBn ? 'এনআইডি নেই' : 'Unavailable') : fmtNum(student.motherNid), alwaysShow: true },
+    { key: 'motherDob', sectionBn: 'মাতার তথ্য', sectionEn: "Mother's Details", labelBn: 'মাতার জন্ম তারিখ', labelEn: "Mother's Date of Birth", value: fmtNum(student.motherDob), alwaysShow: true },
+    { key: 'motherMobile', sectionBn: 'মাতার তথ্য', sectionEn: "Mother's Details", labelBn: 'মাতার মোবাইল নম্বর', labelEn: "Mother's Mobile", value: fmtNum(student.motherMobile) },
+
+    // 4. Legal Guardian Details (Always shown per official attestation policy)
+    { key: 'guardianName', sectionBn: 'অভিভাবকের তথ্য', sectionEn: "Guardian's Details", labelBn: 'অভিভাবকের নাম (বাংলা) ও সম্পর্ক', labelEn: 'Guardian Name (Bangla) & Relation', value: [fmt(student.guardianName), fmt(student.guardianRelation) ? `(${fmt(student.guardianRelation)})` : ''].filter(Boolean).join(' '), alwaysShow: true },
+    { key: 'guardianNameEn', sectionBn: 'অভিভাবকের তথ্য', sectionEn: "Guardian's Details", labelBn: 'অভিভাবকের নাম (ইংরেজি)', labelEn: 'Guardian Name (English)', value: fmt(student.guardianNameEn), alwaysShow: true },
+    { key: 'guardianNid', sectionBn: 'অভিভাবকের তথ্য', sectionEn: "Guardian's Details", labelBn: 'অভিভাবকের এনআইডি (NID) নম্বর', labelEn: 'Guardian NID Number', value: fmtNum((student as any).guardianNid || (student.guardianRelationId === 'rel_father' ? student.fatherNid : student.guardianRelationId === 'rel_mother' ? student.motherNid : '')), alwaysShow: true },
+    { key: 'guardianDob', sectionBn: 'অভিভাবকের তথ্য', sectionEn: "Guardian's Details", labelBn: 'অভিভাবকের জন্ম তারিখ', labelEn: 'Guardian Date of Birth', value: fmtNum((student as any).guardianDob || (student.guardianRelationId === 'rel_father' ? student.fatherDob : student.guardianRelationId === 'rel_mother' ? student.motherDob : '')), alwaysShow: true },
+    { key: 'guardianMobile', sectionBn: 'অভিভাবকের তথ্য', sectionEn: "Guardian's Details", labelBn: 'অভিভাবকের মোবাইল', labelEn: 'Guardian Mobile', value: fmtNum(student.guardianMobile) },
+
+    // 5. Previous Academic / Admission Info (shown when entered)
+    { key: 'prevSchoolName', sectionBn: 'পূর্ববর্তী শিক্ষা তথ্য', sectionEn: 'Previous Education', labelBn: 'পূর্ববর্তী শিক্ষা প্রতিষ্ঠান ও শ্রেণি', labelEn: 'Previous School & Class', value: [fmt(student.prevSchoolName), fmt(student.prevClass)].filter(Boolean).join(' • ') },
+    { key: 'registrationNo', sectionBn: 'পূর্ববর্তী শিক্ষা তথ্য', sectionEn: 'Previous Education', labelBn: 'বোর্ড রেজিস্ট্রেশন ও রোল', labelEn: 'Board Reg & Roll', value: [fmt(student.registrationNo), fmt(student.board)].filter(Boolean).join(' • ') },
+  ];
+
+  return allCandidates.filter((row) => row.alwaysShow || row.value !== '');
 }
 
 const STATUS_META: Record<
@@ -69,6 +172,7 @@ interface Props {
 
 export const StudentDocumentVerificationPanel: React.FC<Props> = ({ student, isBn }) => {
   const { currentUser } = useAuthStore();
+  const { academicClasses, academicGroups, academicSections, academicSessions, learnedLocations } = useAppStore();
   const canVerify = checkPermission('students:edit') || checkPermission('testimonial:verify');
   const canDownloadMedia = checkPermission('media:read');
 
@@ -98,28 +202,45 @@ export const StudentDocumentVerificationPanel: React.FC<Props> = ({ student, isB
     };
   }, [student.id]);
 
-  // Build field rows from canonical STUDENT_FIELD_REGISTRY (never omits father/mother/guardian BN+EN/NID/DOB)
-  const enteredFields = STUDENT_FIELD_REGISTRY.filter((spec) => {
-    const val = (student as any)[spec.key];
-    return val !== undefined && val !== null && String(val).trim() !== '';
+  const verificationRows = buildOfficialStudentVerificationRows(student, isBn, {
+    academicClasses,
+    academicGroups,
+    academicSections,
+    academicSessions,
+    learnedLocations,
   });
 
   const handleSetStatus = async (fieldKey: string, enrolledValue: string, status: FieldVerificationStatus) => {
     if (!canVerify) {
-      toast.error(isBn ? 'ডকুমেন্ট যাচাই পরিবর্তনের অনুমতি আপনার নেই।' : 'You do not have permission to update verification status.');
+      toast.error(
+        isBn
+          ? 'ডকুমেন্ট যাচাই পরিবর্তনের অনুমতি আপনার নেই।'
+          : 'You do not have permission to update verification status.'
+      );
       return;
     }
+    const nowIso = new Date().toISOString();
+    const actor = currentUser?.username || 'authorized_user';
     const rec: FieldVerificationRecord = {
       id: `ver_${student.id}_${fieldKey}`,
       studentId: student.id,
+      documentType: 'profile_reconciliation',
       fieldKey,
       status,
       enrolledValue,
-      reviewer: currentUser?.username || 'authorized_user',
-      reviewedAt: new Date().toISOString(),
+      recordedValue: enrolledValue,
+      reviewer: actor,
+      verifiedBy: actor,
+      reviewedAt: nowIso,
+      verifiedAt: nowIso,
     };
     try {
-      await db.studentDocumentVerifications.put(rec);
+      await db.studentDocumentVerifications.put(rec as any);
+      try {
+        await executeCommand('insertOrReplace', 'studentDocumentVerifications', rec);
+      } catch {
+        // ignore if desktop IPC unavailable
+      }
       setRecords((prev) => ({ ...prev, [fieldKey]: rec }));
     } catch {
       toast.error(isBn ? 'যাচাই স্ট্যাটাস সংরক্ষণ ব্যর্থ হয়েছে।' : 'Failed to save verification status.');
@@ -141,9 +262,9 @@ export const StudentDocumentVerificationPanel: React.FC<Props> = ({ student, isB
       <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs">
         <h3 className="text-sm font-bold text-slate-800 mb-3 flex items-center gap-2">
           <FileText className="w-4 h-4 text-indigo-600" />
-          <span>{isBn ? 'সংযুক্ত ডকুমেন্টসমূহ (বড় করে দেখতে ক্লিক করুন)' : 'Attached Documents (Click to Zoom)'}</span>
+          <span>{isBn ? 'আপলোডকৃত ডকুমেন্টসমূহ (বড় করে দেখতে ক্লিক করুন)' : 'Uploaded Documents (Click to Enlarge)'}</span>
         </h3>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {docEntries.map((doc) => (
             <div key={doc.id} className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/40">
               <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 flex items-center justify-between">
@@ -152,39 +273,38 @@ export const StudentDocumentVerificationPanel: React.FC<Props> = ({ student, isB
                   <button
                     type="button"
                     onClick={() => {
+                      setPreviewDoc({ label: doc.label, src: doc.src! });
                       setZoom(1);
                       setRotation(0);
-                      setPreviewDoc({ label: doc.label, src: doc.src! });
                     }}
-                    className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:text-indigo-800 font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 cursor-pointer"
                   >
                     <Maximize2 className="w-3 h-3" />
-                    {isBn ? 'বড় দেখুন' : 'Zoom'}
+                    <span>{isBn ? 'বড় করে দেখুন' : 'Enlarge'}</span>
                   </button>
                 )}
               </div>
-              <div className="p-3 flex items-center justify-center min-h-[130px]">
+              <div className="p-3 h-36 flex items-center justify-center">
                 {doc.src ? (
                   <button
                     type="button"
                     onClick={() => {
+                      setPreviewDoc({ label: doc.label, src: doc.src! });
                       setZoom(1);
                       setRotation(0);
-                      setPreviewDoc({ label: doc.label, src: doc.src! });
                     }}
-                    className="group relative cursor-zoom-in focus:outline-none"
+                    className="w-full h-full flex items-center justify-center cursor-zoom-in group"
                   >
                     <img
                       src={doc.src}
                       alt={doc.label}
-                      className="max-w-full max-h-32 object-contain rounded shadow-xs group-hover:opacity-90 transition"
+                      className="max-h-full max-w-full object-contain rounded transition-transform group-hover:scale-105"
                     />
                   </button>
                 ) : (
-                  <div className="text-center text-slate-400">
-                    <FileText className="w-5 h-5 mx-auto mb-1 opacity-40" />
-                    <p className="text-xs">{isBn ? 'আপলোড করা হয়নি' : 'Not uploaded'}</p>
-                  </div>
+                  <span className="text-xs text-slate-400">
+                    {isBn ? 'সংযুক্ত নেই' : 'Not attached'}
+                  </span>
                 )}
               </div>
             </div>
@@ -192,82 +312,98 @@ export const StudentDocumentVerificationPanel: React.FC<Props> = ({ student, isB
         </div>
       </div>
 
-      {/* 2. Per-Field Evidence-Based Reconciliation Table (§13.4) */}
-      <div className="bg-white p-4 sm:p-5 rounded-xl border border-slate-200 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+      {/* 2. Official Per-Field Verification Table (Student + Father/Mother/Guardian Name BN/EN, NID, DOB) */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-bold text-slate-800">
-              {isBn ? 'ফিল্ড-ভিত্তিক ডকুমেন্ট যাচাই তালিকা' : 'Field-by-Field Document Verification'}
-            </h3>
-            <p className="text-xs text-slate-500">
+            <h3 className="text-sm font-bold text-slate-900">
               {isBn
-                ? 'প্রতিটি তথ্য মূল ডকুমেন্টের সাথে মিলিয়ে অনুমোদিত যাচাইকারী স্ট্যাটাস নির্ধারণ করবেন (স্বয়ংক্রিয়ভাবে মিল আছে ধরা হয় না)।'
-                : 'Each field starts unverified and must be explicitly confirmed against source documents.'}
+                ? 'এন্ট্রিকৃত তথ্য ও ডকুমেন্ট মিলকরণ তালিকা (শিক্ষার্থী, পিতা, মাতা ও অভিভাবক)'
+                : 'Entered Data & Document Reconciliation (Student, Father, Mother & Guardian)'}
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              {isBn
+                ? 'মূল সনদ ও এনআইডি দেখে প্রতিটি তথ্যের পাশে “মিল আছে” অথবা “মিল নেই” চিহ্নিত করুন।'
+                : 'Compare against original certificates & NIDs and mark Matched or Mismatch.'}
             </p>
           </div>
-          <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-lg">
-            {isBn
-              ? `মোট এন্ট্রিকৃত ফিল্ড: ${enteredFields.length}`
-              : `Entered Fields: ${enteredFields.length}`}
-          </span>
         </div>
 
-        <div className="overflow-x-auto border border-slate-200 rounded-lg">
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left border-collapse">
+            <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
               <tr>
-                <th className="px-3 py-2">{isBn ? 'তথ্যের ক্ষেত্র' : 'Field'}</th>
-                <th className="px-3 py-2">{isBn ? 'ভর্তিকৃত মান' : 'Enrolled Value'}</th>
-                <th className="px-3 py-2">{isBn ? 'যাচাই স্ট্যাটাস' : 'Verification Status'}</th>
-                {canVerify && <th className="px-3 py-2 text-right">{isBn ? 'সিদ্ধান্ত' : 'Action'}</th>}
+                <th className="py-2.5 px-3 w-40 border-r border-slate-200">{isBn ? 'বিভাগ' : 'Category'}</th>
+                <th className="py-2.5 px-3 w-56 border-r border-slate-200">{isBn ? 'তথ্যের নাম' : 'Field'}</th>
+                <th className="py-2.5 px-3 border-r border-slate-200">{isBn ? 'এন্ট্রিকৃত ডাটা' : 'Entered Value'}</th>
+                <th className="py-2.5 px-3 w-52 text-center">{isBn ? 'মন্তব্য (মিল আছে / মিল নেই)' : 'Verification Remark'}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
-              {enteredFields.map((spec) => {
-                const rawVal = String((student as any)[spec.key] ?? '').trim();
-                const saved = records[spec.key];
-                // Stale check: if student field value changed after verification, reset visual status to unverified
-                const isStale = saved && saved.enrolledValue !== rawVal;
-                const status: FieldVerificationStatus = isStale ? 'unverified' : saved?.status || 'unverified';
-                const meta = STATUS_META[status];
+            <tbody className="divide-y divide-slate-200">
+              {verificationRows.map((row) => {
+                const rec = records[row.key];
+                const storedVal = rec?.enrolledValue ?? rec?.recordedValue;
+                const isStale = Boolean(rec && storedVal !== undefined && storedVal !== row.value);
+                const effectiveStatus: FieldVerificationStatus = isStale
+                  ? 'unverified'
+                  : rec?.status || 'unverified';
+                const meta = STATUS_META[effectiveStatus];
 
                 return (
-                  <tr key={spec.key} className="hover:bg-slate-50/70">
-                    <td className="px-3 py-2 font-medium text-slate-700 whitespace-nowrap">
-                      {isBn ? spec.labelBn : spec.labelEn}
+                  <tr key={row.key} className="hover:bg-slate-50/70">
+                    <td className="py-2 px-3 font-semibold text-slate-600 border-r border-slate-100">
+                      {isBn ? row.sectionBn : row.sectionEn}
                     </td>
-                    <td className="px-3 py-2 text-slate-800 break-words max-w-xs">{rawVal}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">
-                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold ${meta.cls}`}>
-                        {meta.icon}
-                        {isBn ? meta.labelBn : meta.labelEn}
-                      </span>
+                    <td className="py-2 px-3 font-medium text-slate-800 border-r border-slate-100">
+                      {isBn ? row.labelBn : row.labelEn}
+                    </td>
+                    <td className="py-2 px-3 font-semibold text-slate-900 border-r border-slate-100">
+                      {row.value || (
+                        <span className="text-slate-400 font-normal">
+                          {isBn ? 'তথ্য দেওয়া হয়নি' : 'Not provided'}
+                        </span>
+                      )}
                       {isStale && (
-                        <span className="ml-1.5 text-[10px] text-amber-700 font-medium">
-                          ({isBn ? 'মান পরিবর্তিত — পুনরায় যাচাই করুন' : 'Changed — re-verify'})
+                        <span className="ml-2 text-[10px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                          {isBn ? 'তথ্য পরিবর্তিত — পুনরায় যাচাই করুন' : 'Changed — re-verify'}
                         </span>
                       )}
                     </td>
-                    {canVerify && (
-                      <td className="px-3 py-2 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          {(['matched', 'mismatched', 'unverified', 'not_applicable'] as FieldVerificationStatus[]).map((st) => (
-                            <button
-                              key={st}
-                              type="button"
-                              onClick={() => handleSetStatus(spec.key, rawVal, st)}
-                              className={`px-2 py-1 rounded text-[11px] font-medium border cursor-pointer transition ${
-                                status === st
-                                  ? STATUS_META[st].cls + ' ring-1 ring-offset-1 ring-slate-300'
-                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                              }`}
-                            >
-                              {isBn ? STATUS_META[st].labelBn : STATUS_META[st].labelEn}
-                            </button>
-                          ))}
+                    <td className="py-2 px-3">
+                      {canVerify ? (
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleSetStatus(row.key, row.value, 'matched')}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition cursor-pointer ${
+                              effectiveStatus === 'matched'
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-emerald-50 hover:border-emerald-300'
+                            }`}
+                          >
+                            {isBn ? 'মিল আছে' : 'Matched'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSetStatus(row.key, row.value, 'mismatched')}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition cursor-pointer ${
+                              effectiveStatus === 'mismatched'
+                                ? 'bg-rose-600 text-white border-rose-600'
+                                : 'bg-white text-slate-700 border-slate-300 hover:bg-rose-50 hover:border-rose-300'
+                            }`}
+                          >
+                            {isBn ? 'মিল নেই' : 'Mismatch'}
+                          </button>
                         </div>
-                      </td>
-                    )}
+                      ) : (
+                        <div className="flex justify-center">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-bold ${meta.cls}`}>
+                            {meta.icon}
+                            <span>{isBn ? meta.labelBn : meta.labelEn}</span>
+                          </span>
+                        </div>
+                      )}
+                    </td>
                   </tr>
                 );
               })}
@@ -276,76 +412,76 @@ export const StudentDocumentVerificationPanel: React.FC<Props> = ({ student, isB
         </div>
       </div>
 
-      {/* 3. Large Secure Document Preview Lightbox (§13.4) */}
+      {/* 3. Accessible Full-Screen Document Lightbox */}
       {previewDoc && (
         <div
-          className="fixed inset-0 z-70 flex items-center justify-center bg-slate-950/80 p-4"
           role="dialog"
           aria-modal="true"
-          aria-label={previewDoc.label}
+          className="fixed inset-0 z-70 bg-slate-950/85 flex flex-col"
         >
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 bg-slate-50">
-              <span className="font-bold text-sm text-slate-800">{previewDoc.label}</span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700"
-                  title="Zoom Out"
+          <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between border-b border-slate-800">
+            <span className="font-bold text-sm">{previewDoc.label}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                title="Zoom Out"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <span className="text-xs font-mono w-12 text-center">{Math.round(zoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(3.5, Number((z + 0.25).toFixed(2))))}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                title="Zoom In"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setRotation((r) => (r + 90) % 360)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                title="Rotate 90°"
+              >
+                <RotateCw className="w-4 h-4" />
+              </button>
+              {canDownloadMedia && (
+                <a
+                  href={previewDoc.src}
+                  download={`${student.studentId || student.id}_${previewDoc.label}.svg`}
+                  className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white"
+                  title="Download"
                 >
-                  <ZoomOut className="w-4 h-4" />
-                </button>
-                <span className="text-xs font-semibold text-slate-600 min-w-[44px] text-center">
-                  {Math.round(zoom * 100)}%
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
-                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700"
-                  title="Zoom In"
-                >
-                  <ZoomIn className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRotation((r) => (r + 90) % 360)}
-                  className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700"
-                  title="Rotate 90°"
-                >
-                  <RotateCw className="w-4 h-4" />
-                </button>
-                {canDownloadMedia && (
-                  <a
-                    href={previewDoc.src}
-                    download={`${student.studentId || student.id}_${previewDoc.label}.svg`}
-                    className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-indigo-700"
-                    title={isBn ? 'ডাউনলোড' : 'Download'}
-                  >
-                    <Download className="w-4 h-4" />
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setPreviewDoc(null)}
-                  className="p-1.5 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700"
-                  aria-label="Close preview"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+                  <Download className="w-4 h-4" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setPreviewDoc(null)}
+                className="p-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <div className="flex-1 overflow-auto bg-slate-900 flex items-center justify-center p-6 min-h-[60vh]">
-              <img
-                src={previewDoc.src}
-                alt={previewDoc.label}
-                style={{
-                  transform: `scale(${zoom}) rotate(${rotation}deg)`,
-                  transition: 'transform 150ms ease',
-                }}
-                className="max-w-full max-h-[75vh] object-contain rounded shadow-lg"
-              />
-            </div>
+          </div>
+
+          <div
+            className="flex-1 overflow-auto flex items-center justify-center p-6"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setPreviewDoc(null);
+            }}
+          >
+            <img
+              src={previewDoc.src}
+              alt={previewDoc.label}
+              style={{
+                transform: `scale(${zoom}) rotate(${rotation}deg)`,
+                transition: 'transform 150ms ease-out',
+              }}
+              className="max-w-full max-h-full object-contain bg-white rounded shadow-2xl"
+            />
           </div>
         </div>
       )}

@@ -11,8 +11,18 @@ import {
   getMfsProviderLabelBn,
   getParentNidUnavailableReasonLabelBn,
 } from '../pages/scholarships/hsp/hspFormDefinition';
-import { StudentMarksheetCard } from './exam/StudentMarksheetCard';
-import { isClassMatch, filterSubjectsForStudent, isReligionSubject } from '../utils/academicRelations';
+import { StudentSingleMarksheetModal } from './student/StudentSingleMarksheetModal';
+import {
+  isClassMatch,
+  filterSubjectsForStudent,
+  isReligionSubject,
+  findClass,
+  findGroup,
+  findSection,
+  findSession,
+} from '../utils/academicRelations';
+import { auditClassCaSelectionState } from '../services/curriculumActivationService';
+import { resolveBilingualLocationPair } from '../services/layoutAndSchemaMergeService';
 import { calculateStudentExamSummary } from '../utils/examCalculations';
 import { WhatsAppButton } from './common/WhatsAppButton';
 import { DocumentVerificationReportModal } from './DocumentVerificationReportModal';
@@ -49,6 +59,11 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  examTerms, 
  academicClasses, 
  academicGroups,
+ academicSections,
+ academicSessions,
+ learnedLocations,
+ masterGenders,
+ masterBloodGroups,
  masterReligions,
  curriculums,
  curriculumMappings, 
@@ -96,13 +111,66 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
    }
  };
 
- // §13.2: Resolve ONLY active class curriculum subjects with electiveGroupId preserved
- const defaultCurrId = (curriculums || []).find(c => c.isDefault)?.id || curriculums?.[0]?.id;
- const rawClassMappings = (curriculumMappings || []).filter(cm =>
-   cm.isActive !== false &&
-   (!defaultCurrId || cm.curriculumId === defaultCurrId) &&
-   isClassMatch({ class: cm.className, classId: cm.classId }, student.classId || student.class, academicClasses)
- );
+ // §13.2: Resolve ONLY active class curriculum subjects + ONLY the explicitly configured class Continuous Assessment subject
+ const defaultCurrId = (curriculums || []).find(c => c.isDefault)?.id || curriculums?.[0]?.id || 'curr_nctb_2012';
+ const caAudit = auditClassCaSelectionState({
+   curriculumId: defaultCurrId,
+   classId: student.classId,
+   className: student.class || '',
+   curriculumMappings: curriculumMappings || [],
+   academicClasses: academicClasses || [],
+ });
+ const explicitStudentCaCode = String((student as any).subjectSelection?.continuousAssessmentCode || '').trim();
+
+ const rawClassMappings = (curriculumMappings || []).filter(cm => {
+   if (cm.isActive === false) return false;
+   if (defaultCurrId && cm.curriculumId && cm.curriculumId !== defaultCurrId) return false;
+   if (!isClassMatch({ class: cm.className, classId: cm.classId }, student.classId || student.class, academicClasses)) {
+     return false;
+   }
+   const isCaPool =
+     (cm as any).electiveGroupId === 'continuous_elective_6_8' ||
+     cm.subjectType === 'continuous_assessment' ||
+     cm.subjectType === 'continuous_non_gpa';
+   // If class still has multiple unconfigured CA pool items and student has no explicit CA code, do NOT dump all 6 pool subjects
+   if (isCaPool && caAudit.status === 'multiple' && !explicitStudentCaCode) {
+     return false;
+   }
+   return true;
+ });
+
+ const resolvedCls = findClass(student.classId || student.class, academicClasses || []);
+ const resolvedGrp = findGroup(student.groupId || student.group, academicGroups || []);
+ const resolvedSec = findSection(student.sectionId || student.section, academicSections || []);
+ const resolvedSess = findSession(student.sessionId || student.session, academicSessions || []);
+
+ const localizedClassLabel = isBn
+   ? resolvedCls?.nameBn || student.class || '—'
+   : resolvedCls?.name || student.class || '—';
+ const localizedGroupLabel = isBn
+   ? resolvedGrp?.nameBn || student.group || 'সাধারণ'
+   : resolvedGrp?.name || student.group || 'General';
+ const localizedSectionLabel = isBn
+   ? resolvedSec?.nameBn || student.section || '—'
+   : resolvedSec?.name || student.section || '—';
+ const localizedSessionLabel = isBn
+   ? resolvedSess?.nameBn || (student.session ? toBengaliNumber(student.session) : '—')
+   : resolvedSess?.name || student.session || '—';
+ const localizedYearLabel = student.year
+   ? isBn
+     ? toBengaliNumber(student.year)
+     : student.year
+   : '—';
+ const localizedRollLabel = student.roll
+   ? isBn
+     ? toBengaliNumber(student.roll)
+     : student.roll
+   : '—';
+ const localizedIdLabel = student.studentId
+   ? isBn
+     ? toBengaliNumber(student.studentId)
+     : student.studentId
+   : '—';
 
  const baseClassSubjects = rawClassMappings.length > 0
    ? rawClassMappings.map(cm => ({
@@ -167,10 +235,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  </div>
  <div className="min-w-0 flex-1">
  <h2 className="text-base sm:text-2xl font-bold text-slate-800 truncate">
- {isBn && student.nameBn ? student.nameBn : student.name}
+ {isBn ? (student.nameBn || 'তথ্য দেওয়া হয়নি') : (student.name || 'Not provided')}
  </h2>
  <p className="text-[11px] sm:text-sm text-slate-500 truncate">
- {isBn ? BN_DICT['id'] : EN_DICT['id']} {student.studentId} | {isBn ? BN_DICT['roll_1'] : EN_DICT['roll_1']} {student.roll || '-'} | {isBn ? BN_DICT['class_1'] : EN_DICT['class_1']} {student.class || '-'}
+ {isBn ? BN_DICT['id'] : EN_DICT['id']} {localizedIdLabel} | {isBn ? BN_DICT['roll_1'] : EN_DICT['roll_1']} {localizedRollLabel} | {isBn ? BN_DICT['class_1'] : EN_DICT['class_1']} {localizedClassLabel}
  </p>
  <div className="flex items-center gap-1.5 mt-1 flex-wrap">
    {(student.stipendEligible || student.isStipend || (hspStipends || []).some(s => s.studentId === student.id)) && (
@@ -310,7 +378,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  }`}
  >
  <CreditCard className="w-3.5 h-3.5" />
- <span>{isBn ? 'আইডি কার্ড' : 'ID Card'}</span>
+ <span>{isBn ? 'আইডি' : 'ID'}</span>
  </button>
  </div>
  </div>
@@ -324,31 +392,39 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  <User className="w-4 h-4 text-indigo-600" />
  <span>{isBn ? BN_DICT['basic_family_details'] : EN_DICT['basic_family_details']}</span>
  </h3>
+ {(() => {
+   const genderObj = (masterGenders || []).find(
+     (g) => g.id === student.genderId || g.name?.toLowerCase() === String(student.gender || '').toLowerCase() || g.nameBn === student.gender
+   );
+   const relObj = (masterReligions || []).find(
+     (r) => r.id === student.religionId || r.name?.toLowerCase() === String(student.religion || '').toLowerCase() || r.nameBn === student.religion
+   );
+   const bgObj = (masterBloodGroups || []).find(
+     (b) => b.id === student.bloodGroupId || b.name?.toLowerCase() === String(student.bloodGroup || '').toLowerCase() || b.nameBn === student.bloodGroup
+   );
+   const genderLabel = genderObj ? (isBn ? genderObj.nameBn || genderObj.name : genderObj.name) : student.gender || '';
+   const religionLabel = relObj ? (isBn ? relObj.nameBn || relObj.name : relObj.name) : student.religion || '';
+   const bloodLabel = bgObj ? (isBn ? bgObj.nameBn || bgObj.name : bgObj.name) : student.bloodGroup || '';
+
+   return (
  <div className="space-y-2.5 text-xs sm:text-sm">
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
- <span className="text-slate-500 font-medium">{isBn ? BN_DICT['name_eng'] : EN_DICT['name_eng']}</span>
- <span className="col-span-2 font-semibold text-slate-800">{student.name || '-'}</span>
- </div>
- <div className="grid grid-cols-3 py-1 border-b border-slate-50">
- <span className="text-slate-500 font-medium">{isBn ? BN_DICT['name_bn_1'] : EN_DICT['name_bn_1']}</span>
- <span className="col-span-2 font-semibold text-slate-800">{student.nameBn || '-'}</span>
+ <span className="text-slate-500 font-medium">{isBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}</span>
+ <span className="col-span-2 font-semibold text-slate-800">
+   {isBn ? student.nameBn || 'তথ্য দেওয়া হয়নি' : student.name || 'Not provided'}
+ </span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['father_name'] : EN_DICT['father_name']}</span>
  <div className="col-span-2 flex flex-wrap items-center gap-1.5">
- <span className="font-medium text-slate-700">{student.fatherNameBn || student.fatherName || '-'}</span>
+ <span className="font-medium text-slate-700">
+   {isBn ? student.fatherNameBn || 'তথ্য দেওয়া হয়নি' : student.fatherName || 'Not provided'}
+ </span>
   {student.fatherNidStatus === 'unavailable' && (
  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
  {isBn ? 'এনআইডি নেই' : 'No NID'}
  {student.fatherNidUnavailableReason
  ? ` (${getParentNidUnavailableReasonLabelBn(student.fatherNidUnavailableReason)})`
- : ''}
- {student.fatherNidUnavailableReason === 'deceased'
- ? student.fatherDeathRegistrationNo
- ? ` • মৃত্যু নিবন্ধন: ${toBengaliDigitsPreserveLeadingZeros(student.fatherDeathRegistrationNo)}`
- : ''
- : student.fatherBirthRegistrationNo
- ? ` • জন্ম নিবন্ধন: ${toBengaliDigitsPreserveLeadingZeros(student.fatherBirthRegistrationNo)}`
  : ''}
  </span>
  )}
@@ -359,10 +435,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  <div className="col-span-2 flex items-center justify-between">
  {student.fatherMobile ? (
  <a href={`tel:${student.fatherMobile}`} className="font-semibold text-indigo-600 hover:underline">
- {student.fatherMobile}
+ {isBn ? toBengaliNumber(student.fatherMobile) : student.fatherMobile}
  </a>
  ) : (
- <span className="text-slate-400">-</span>
+ <span className="text-slate-400">—</span>
  )}
  {student.fatherMobile && (
  <WhatsAppButton mobile={student.fatherMobile} name={student.fatherName || student.name} />
@@ -372,19 +448,14 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['mother_name'] : EN_DICT['mother_name']}</span>
  <div className="col-span-2 flex flex-wrap items-center gap-1.5">
- <span className="font-medium text-slate-700">{student.motherNameBn || student.motherName || '-'}</span>
+ <span className="font-medium text-slate-700">
+   {isBn ? student.motherNameBn || 'তথ্য দেওয়া হয়নি' : student.motherName || 'Not provided'}
+ </span>
  {student.motherNidStatus === 'unavailable' && (
  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold">
  {isBn ? 'এনআইডি নেই' : 'No NID'}
  {student.motherNidUnavailableReason
  ? ` (${getParentNidUnavailableReasonLabelBn(student.motherNidUnavailableReason)})`
- : ''}
- {student.motherNidUnavailableReason === 'deceased'
- ? student.motherDeathRegistrationNo
- ? ` • মৃত্যু নিবন্ধন: ${toBengaliDigitsPreserveLeadingZeros(student.motherDeathRegistrationNo)}`
- : ''
- : student.motherBirthRegistrationNo
- ? ` • জন্ম নিবন্ধন: ${toBengaliDigitsPreserveLeadingZeros(student.motherBirthRegistrationNo)}`
  : ''}
  </span>
  )}
@@ -395,10 +466,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  <div className="col-span-2 flex items-center justify-between">
  {student.motherMobile ? (
  <a href={`tel:${student.motherMobile}`} className="font-semibold text-indigo-600 hover:underline">
- {student.motherMobile}
+ {isBn ? toBengaliNumber(student.motherMobile) : student.motherMobile}
  </a>
  ) : (
- <span className="text-slate-400">-</span>
+ <span className="text-slate-400">—</span>
  )}
  {student.motherMobile && (
  <WhatsAppButton mobile={student.motherMobile} name={student.motherName || student.name} />
@@ -408,7 +479,9 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['guardian'] : EN_DICT['guardian']}</span>
  <span className="col-span-2 font-medium text-slate-700">
- {student.guardianName || student.guardianNameEn || student.fatherName || '-'}
+ {isBn
+   ? student.guardianName || student.fatherNameBn || 'তথ্য দেওয়া হয়নি'
+   : student.guardianNameEn || student.fatherName || 'Not provided'}
  {student.guardianRelation ? ` (${student.guardianRelation})` : ''}
  </span>
  </div>
@@ -417,10 +490,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  <div className="col-span-2 flex items-center justify-between">
  {student.guardianMobile ? (
  <a href={`tel:${student.guardianMobile}`} className="font-semibold text-indigo-600 hover:underline">
- {student.guardianMobile}
+ {isBn ? toBengaliNumber(student.guardianMobile) : student.guardianMobile}
  </a>
  ) : (
- <span className="text-slate-400">-</span>
+ <span className="text-slate-400">—</span>
  )}
  {student.guardianMobile && (
  <WhatsAppButton mobile={student.guardianMobile} name={student.guardianName || student.guardianNameEn || student.name} />
@@ -429,18 +502,22 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['date_of_birth_1'] : EN_DICT['date_of_birth_1']}</span>
- <span className="col-span-2 font-medium text-slate-700">{student.dateOfBirth || '-'}</span>
+ <span className="col-span-2 font-medium text-slate-700">
+   {student.dateOfBirth ? (isBn ? toBengaliNumber(student.dateOfBirth) : student.dateOfBirth) : '—'}
+ </span>
  </div>
  <div className="grid grid-cols-3 py-1">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['gender_blood'] : EN_DICT['gender_blood']}</span>
  <span className="col-span-2 font-medium text-slate-700">
- {[student.gender, student.bloodGroup, student.religion].filter(Boolean).join(' | ') || '-'}
+ {[genderLabel, bloodLabel, religionLabel].filter(Boolean).join(' | ') || '—'}
  </span>
  </div>
  </div>
+   );
+ })()}
  </div>
 
- {/* Right Column: Address & Location Details (§13.1 Strict Locale-Correct Rendering) */}
+ {/* Right Column: Address & Location Details (§13.1 Strict Relational Locale Rendering via learnedLocations) */}
  <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
  <h3 className="text-xs font-bold text-indigo-700 uppercase tracking-wider mb-3.5 pb-2 border-b border-slate-100 flex items-center gap-1.5">
  <MapPin className="w-4 h-4 text-indigo-600" />
@@ -448,66 +525,75 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  </h3>
  {(() => {
    const missingLabel = isBn ? 'তথ্য দেওয়া হয়নি' : 'Not provided';
-   const locField = (bnVal?: string, enVal?: string) => {
-     const chosen = isBn ? bnVal : enVal;
-     return (chosen && String(chosen).trim()) ? String(chosen).trim() : missingLabel;
+   const locs = learnedLocations || [];
+   const pickLoc = (idVal?: string, enVal?: string, bnVal?: string) => {
+     const pair = resolveBilingualLocationPair(idVal, enVal, bnVal, locs);
+     return isBn ? pair.bn : pair.en;
    };
-   const locRaw = (bnVal?: string, enVal?: string) => {
-     const chosen = isBn ? bnVal : enVal;
-     return (chosen && String(chosen).trim()) ? String(chosen).trim() : '';
-   };
-   const permParts = [
-     locRaw((student as any).houseNoBn || student.houseNo, student.houseNo),
-     locRaw((student as any).paraBn || student.para, student.para),
-     locRaw(student.villageBn, student.village),
-     locRaw(student.postOfficeBn, student.postOffice),
-     locRaw(student.unionBn, student.union),
-     locRaw(student.upazilaBn, student.upazila),
-     locRaw(student.districtBn, student.district),
-   ].filter(Boolean);
+   const disp = (v: string) => (v && v.trim() ? v.trim() : missingLabel);
 
-   const isSameAsPerm = Boolean((student as any).sameAsPermanent || (student as any).presentSameAsPermanent);
+   const vil = pickLoc(student.villageId, student.village, student.villageBn);
+   const po = pickLoc(student.postOfficeId, student.postOffice, student.postOfficeBn);
+   const uni = pickLoc(student.unionId, student.union, student.unionBn);
+   const upz = pickLoc(student.upazilaId, student.upazila, student.upazilaBn);
+   const dist = pickLoc(student.districtId, student.district, student.districtBn);
+   const paraVal = isBn
+     ? ((student as any).paraBn || (/[\u0980-\u09FF]/.test(student.para || '') ? student.para : '')) || ''
+     : (!/[\u0980-\u09FF]/.test(student.para || '') ? student.para : '') || '';
+   const houseVal = isBn
+     ? ((student as any).houseNoBn || (/[\u0980-\u09FF]/.test(student.houseNo || '') ? student.houseNo : '')) || ''
+     : (!/[\u0980-\u09FF]/.test(student.houseNo || '') ? student.houseNo : '') || '';
+
+   const permParts = [houseVal, paraVal, vil, po, uni, upz, dist].filter(Boolean);
+
+   const isSameAsPerm = Boolean(
+     student.isAddressSame || (student as any).sameAsPermanent || (student as any).presentSameAsPermanent
+   );
    const presParts = isSameAsPerm
      ? permParts
      : [
-         locRaw((student as any).presentHouseNoBn || student.presentHouseNo, student.presentHouseNo),
-         locRaw((student as any).presentParaBn || student.presentPara, student.presentPara),
-         locRaw((student as any).presentVillageBn, student.presentVillage),
-         locRaw((student as any).presentPostOfficeBn, student.presentPostOffice),
-         locRaw((student as any).presentUnionBn, student.presentUnion),
-         locRaw((student as any).presentUpazilaBn, student.presentUpazila),
-         locRaw((student as any).presentDistrictBn, student.presentDistrict),
+         isBn
+           ? ((student as any).presentHouseNoBn || (/[\u0980-\u09FF]/.test(student.presentHouseNo || '') ? student.presentHouseNo : '')) || ''
+           : (!/[\u0980-\u09FF]/.test(student.presentHouseNo || '') ? student.presentHouseNo : '') || '',
+         isBn
+           ? ((student as any).presentParaBn || (/[\u0980-\u09FF]/.test(student.presentPara || '') ? student.presentPara : '')) || ''
+           : (!/[\u0980-\u09FF]/.test(student.presentPara || '') ? student.presentPara : '') || '',
+         pickLoc(student.presentVillageId, student.presentVillage, (student as any).presentVillageBn),
+         pickLoc(student.presentPostOfficeId, student.presentPostOffice, (student as any).presentPostOfficeBn),
+         pickLoc(student.presentUnionId, student.presentUnion, (student as any).presentUnionBn),
+         pickLoc(student.presentUpazilaId, student.presentUpazila, (student as any).presentUpazilaBn),
+         pickLoc(student.presentDistrictId, student.presentDistrict, (student as any).presentDistrictBn),
        ].filter(Boolean);
 
    return (
  <div className="space-y-2.5 text-xs sm:text-sm">
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['village_ward'] : EN_DICT['village_ward']}</span>
- <span className="col-span-2 font-semibold text-slate-800">{locField(student.villageBn, student.village)}</span>
+ <span className="col-span-2 font-semibold text-slate-800">{disp(vil)}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? 'পাড়া / মহল্লা' : 'Para / Area'}</span>
- <span className="col-span-2 font-medium text-slate-700">{locField((student as any).paraBn || student.para, student.para)}</span>
+ <span className="col-span-2 font-medium text-slate-700">{disp(paraVal)}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? 'বাড়ীর নাম' : 'House Name'}</span>
- <span className="col-span-2 font-medium text-slate-700">{locField((student as any).houseNoBn || student.houseNo, student.houseNo)}</span>
+ <span className="col-span-2 font-medium text-slate-700">{disp(houseVal)}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['post_office_1'] : EN_DICT['post_office_1']}</span>
- <span className="col-span-2 font-medium text-slate-700">{locField(student.postOfficeBn, student.postOffice)}</span>
+ <span className="col-span-2 font-medium text-slate-700">{disp(po)}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['union_pourashava'] : EN_DICT['union_pourashava']}</span>
- <span className="col-span-2 font-medium text-slate-700">{locField(student.unionBn, student.union)}</span>
+ <span className="col-span-2 font-medium text-slate-700">{disp(uni)}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['upazila_thana'] : EN_DICT['upazila_thana']}</span>
- <span className="col-span-2 font-medium text-slate-700">{locField(student.upazilaBn, student.upazila)}</span>
+ <span className="col-span-2 font-medium text-slate-700">{disp(upz)}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['district_1'] : EN_DICT['district_1']}</span>
- <span className="col-span-2 font-medium text-slate-700">{locField(student.districtBn, student.district)}</span>
+ <span className="col-span-2 font-medium text-slate-700">{disp(dist)}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500 font-medium">{isBn ? BN_DICT['full_perm_addr'] : EN_DICT['full_perm_addr']}</span>
@@ -536,11 +622,15 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
            : `Siblings Information (${siblingList.length})`}
        </h3>
        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-         {siblingList.map((sb, idx) => (
+         {siblingList.map((sb, idx) => {
+           const sbCls = findClass(sb.classId || sb.className, academicClasses || []);
+           const sbGrp = findGroup(sb.groupId || sb.groupName, academicGroups || []);
+           const sbSec = findSection(sb.sectionId || sb.sectionName, academicSections || []);
+           return (
            <div key={sb.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col gap-1">
              <div className="font-semibold text-slate-800 flex items-center gap-2">
                <span>{isBn ? `${toBengaliNumber(idx + 1)}.` : `${idx + 1}.`}</span>
-               <span>{isBn ? (sb.nameBn || sb.name) : (sb.name || sb.nameBn)}</span>
+               <span>{isBn ? (sb.nameBn || 'তথ্য দেওয়া হয়নি') : (sb.name || 'Not provided')}</span>
                {sb.relation && (
                  <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-medium">
                    {sb.relation}
@@ -548,13 +638,14 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
                )}
              </div>
              <div className="text-slate-600 flex flex-wrap gap-2">
-               <span>{isBn ? 'শ্রেণি' : 'Class'}: <strong>{sb.className || '-'}</strong></span>
-               {sb.groupName && <span>• {isBn ? 'বিভাগ' : 'Group'}: <strong>{sb.groupName}</strong></span>}
-               {sb.sectionName && <span>• {isBn ? 'শাখা' : 'Section'}: <strong>{sb.sectionName}</strong></span>}
+               <span>{isBn ? 'শ্রেণি' : 'Class'}: <strong>{isBn ? sbCls?.nameBn || sb.className || '—' : sbCls?.name || sb.className || '—'}</strong></span>
+               {sb.groupName && <span>• {isBn ? 'বিভাগ' : 'Group'}: <strong>{isBn ? sbGrp?.nameBn || sb.groupName : sbGrp?.name || sb.groupName}</strong></span>}
+               {sb.sectionName && <span>• {isBn ? 'শাখা' : 'Section'}: <strong>{isBn ? sbSec?.nameBn || sb.sectionName : sbSec?.name || sb.sectionName}</strong></span>}
                {sb.roll && <span>• {isBn ? 'রোল' : 'Roll'}: <strong>{isBn ? toBengaliNumber(sb.roll) : sb.roll}</strong></span>}
              </div>
            </div>
-         ))}
+           );
+         })}
        </div>
      </div>
    );
@@ -572,31 +663,38 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  <div className="space-y-3 text-sm">
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500">{isBn ? BN_DICT['class_1'] : EN_DICT['class_1']}</span>
- <span className="col-span-2 font-semibold text-slate-800">{student.class}</span>
+ <span className="col-span-2 font-semibold text-slate-800">{localizedClassLabel}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500">{isBn ? BN_DICT['roll_no'] : EN_DICT['roll_no']}</span>
- <span className="col-span-2 font-mono font-bold text-indigo-700">{student.roll}</span>
+ <span className="col-span-2 font-mono font-bold text-indigo-700">{localizedRollLabel}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500">{isBn ? BN_DICT['admission_year_1'] : EN_DICT['admission_year_1']}</span>
- <span className="col-span-2 font-medium">{student.year || '-'}</span>
+ <span className="col-span-2 font-medium">{localizedYearLabel}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500">{isBn ? BN_DICT['session_1'] : EN_DICT['session_1']}</span>
- <span className="col-span-2 font-medium">{student.session || '-'}</span>
+ <span className="col-span-2 font-medium">{localizedSessionLabel}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500">{isBn ? BN_DICT['group_1'] : EN_DICT['group_1']}</span>
- <span className="col-span-2 font-medium">{student.group || (isBn ? 'সাধারণ' : 'General')}</span>
+ <span className="col-span-2 font-medium">{localizedGroupLabel}</span>
  </div>
  <div className="grid grid-cols-3 py-1 border-b border-slate-50">
  <span className="text-slate-500">{isBn ? BN_DICT['section_1'] : EN_DICT['section_1']}</span>
- <span className="col-span-2 font-medium">{student.section || '-'}</span>
+ <span className="col-span-2 font-medium">{localizedSectionLabel}</span>
  </div>
  <div className="grid grid-cols-3 py-1">
- <span className="text-slate-500">{isBn ? 'ধর্ম (ডাটাবেজ)' : 'Religion (DB)'}</span>
- <span className="col-span-2 font-semibold text-emerald-700">{student.religion || (isBn ? 'ইসলাম' : 'Islam')}</span>
+ <span className="text-slate-500">{isBn ? 'ধর্ম' : 'Religion'}</span>
+ <span className="col-span-2 font-semibold text-emerald-700">
+   {(() => {
+     const rObj = (masterReligions || []).find(
+       (r) => r.id === student.religionId || r.name?.toLowerCase() === String(student.religion || '').toLowerCase() || r.nameBn === student.religion
+     );
+     return rObj ? (isBn ? rObj.nameBn || rObj.name : rObj.name) : student.religion || '—';
+   })()}
+ </span>
  </div>
  </div>
 
@@ -619,23 +717,25 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  )}
  </div>
 
- {/* Assigned Curriculum Subjects Card (Mapped by Class, Group & Religion) */}
+ {/* Assigned Curriculum Subjects Card (Mapped by Class, Group, Religion & Configured CA) */}
  <div className="lg:col-span-7 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
  <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5 pb-2 border-b border-slate-100">
  <h3 className="text-xs font-bold text-indigo-700 uppercase tracking-wider flex items-center gap-1.5">
  <BookOpen className="w-4 h-4 text-indigo-600" />
  <span>
  {isBn
-   ? `নির্ধারিত পাঠ্যবিষয় তালিকা (${studentMappedSubjects.length}টি বিষয়)`
+   ? `নির্ধারিত পাঠ্যবিষয় তালিকা (${toBengaliNumber(studentMappedSubjects.length)}টি বিষয়)`
    : `Assigned Curriculum Subjects (${studentMappedSubjects.length})`}
  </span>
  </h3>
- <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
- {isBn
-   ? `ধর্ম ও বিভাগ অনুযায়ী স্বয়ংক্রিয় ম্যাপকৃত`
-   : `Auto-Mapped by Religion & Group`}
- </span>
  </div>
+ {caAudit.status === 'multiple' && !explicitStudentCaCode && (
+   <div className="mb-3 px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
+     {isBn
+       ? 'এই শ্রেণির জন্য ধারাবাহিক মূল্যায়নের বিষয় এখনো নির্ধারিত হয়নি। একাডেমিক > কারিকুলাম ও বিষয় মডিউল থেকে শ্রেণির ধারাবাহিক মূল্যায়ন বিষয় নির্বাচন করলে এখানে প্রদর্শিত হবে।'
+       : 'Continuous Assessment subject is not yet selected for this class. Select it in Academic > Curriculum to display here.'}
+   </div>
+ )}
 
  {studentMappedSubjects.length === 0 ? (
  <div className="text-center py-8 text-xs text-slate-400">
@@ -703,113 +803,24 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  )}
 
  {activeTab === 'documents' && (
- <div className="space-y-6">
- {/* Document Verification Section Header & Print Action */}
- <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
- <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+ <div className="space-y-4">
+ <div className="bg-white px-5 py-3.5 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
  <div className="flex items-center gap-2">
  <FileCheck className="w-5 h-5 text-indigo-600" />
- <h3 className="text-base font-bold text-slate-800">
- {isBn ? BN_DICT['student_document_verification_1'] : EN_DICT['student_document_verification_1']}
+ <h3 className="text-sm sm:text-base font-bold text-slate-800">
+ {isBn ? 'শিক্ষার্থী ডকুমেন্ট যাচাই ও প্রত্যয়ন প্রতিবেদন' : 'Student Document Verification & Attestation Report'}
  </h3>
  </div>
  <button
  onClick={() => setShowVerificationReport(true)}
- className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
+ className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors cursor-pointer"
  >
  <Download className="w-3.5 h-3.5" />
- <span>{isBn ? 'ডকুমেন্ট যাচাই প্রতিবেদন PDF' : 'Verification Report PDF'}</span>
+ <span>{isBn ? 'অফিসিয়াল প্রত্যয়ন প্রতিবেদন ও PDF' : 'Official Attestation Report & PDF'}</span>
  </button>
  </div>
 
- {/* 5-point verification details */}
- {(() => {
- const dv = student.documentVerification || {};
- return (
- <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
- <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-2">
- <div className="flex items-center justify-between">
- <span className="text-slate-600 font-medium">{isBn ? BN_DICT['k_1_birth_certificate_bn_en'] : EN_DICT['k_1_birth_certificate_bn_en']}</span>
- {dv.hasBirthCertBnEn === true ? (
- <span className="inline-flex items-center gap-1 text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
- <CheckCircle2 className="w-3 h-3" /> {isBn ? BN_DICT['yes'] : EN_DICT['yes']}
- </span>
- ) : dv.hasBirthCertBnEn === false ? (
- <span className="inline-flex items-center gap-1 text-rose-700 font-bold bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
- <XCircle className="w-3 h-3" /> {isBn ? BN_DICT['no'] : EN_DICT['no']}
- </span>
- ) : (
- <span className="text-slate-400">{isBn ? BN_DICT['not_verified_1'] : EN_DICT['not_verified_1']}</span>
- )}
- </div>
-
- <div className="flex items-center justify-between">
- <span className="text-slate-600 font-medium">{isBn ? BN_DICT['k_2_father_nid_match'] : EN_DICT['k_2_father_nid_match']}</span>
- {dv.fatherNidMatch === true ? (
- <span className="inline-flex items-center gap-1 text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
- <CheckCircle2 className="w-3 h-3" /> {isBn ? BN_DICT['yes'] : EN_DICT['yes']}
- </span>
- ) : dv.fatherNidMatch === false ? (
- <span className="inline-flex items-center gap-1 text-rose-700 font-bold bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
- <XCircle className="w-3 h-3" /> {isBn ? BN_DICT['no'] : EN_DICT['no']}
- </span>
- ) : (
- <span className="text-slate-400">{isBn ? BN_DICT['not_verified_1'] : EN_DICT['not_verified_1']}</span>
- )}
- </div>
-
- <div className="flex items-center justify-between">
- <span className="text-slate-600 font-medium">{isBn ? BN_DICT['k_3_mother_nid_match'] : EN_DICT['k_3_mother_nid_match']}</span>
- {dv.motherNidMatch === true ? (
- <span className="inline-flex items-center gap-1 text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
- <CheckCircle2 className="w-3 h-3" /> {isBn ? BN_DICT['yes'] : EN_DICT['yes']}
- </span>
- ) : dv.motherNidMatch === false ? (
- <span className="inline-flex items-center gap-1 text-rose-700 font-bold bg-rose-50 px-2 py-0.5 rounded border border-rose-200">
- <XCircle className="w-3 h-3" /> {isBn ? BN_DICT['no'] : EN_DICT['no']}
- </span>
- ) : (
- <span className="text-slate-400">{isBn ? BN_DICT['not_verified_1'] : EN_DICT['not_verified_1']}</span>
- )}
- </div>
- </div>
-
- <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 space-y-2">
- <div>
- <div className="flex items-center justify-between">
- <span className="text-slate-600 font-medium">{isBn ? BN_DICT['k_4_specific_anomalies'] : EN_DICT['k_4_specific_anomalies']}</span>
- {dv.hasAnomalies === true ? (
- <span className="inline-flex items-center gap-1 text-amber-800 font-bold bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
- <AlertCircle className="w-3 h-3" /> {isBn ? BN_DICT['yes'] : EN_DICT['yes']}
- </span>
- ) : dv.hasAnomalies === false ? (
- <span className="inline-flex items-center gap-1 text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
- <CheckCircle2 className="w-3 h-3" /> {isBn ? BN_DICT['no'] : EN_DICT['no']}
- </span>
- ) : (
- <span className="text-slate-400">{isBn ? BN_DICT['n_a'] : EN_DICT['n_a']}</span>
- )}
- </div>
- {dv.hasAnomalies && dv.anomaliesDetails && (
- <p className="mt-1 text-[11px] text-amber-900 bg-amber-50/70 p-1.5 rounded border border-amber-200/60">
- {dv.anomaliesDetails}
- </p>
- )}
- </div>
-
- <div>
- <span className="text-slate-600 font-medium">{isBn ? BN_DICT['k_5_special_note'] : EN_DICT['k_5_special_note']}</span>
- <p className="mt-0.5 text-slate-700 italic">
- {dv.specialNote || (isBn ? BN_DICT['no_special_note'] : EN_DICT['no_special_note'])}
- </p>
- </div>
- </div>
- </div>
- );
- })()}
- </div>
-
- {/* §13.4: Uploaded Documents (Click-to-Zoom Lightbox) + Per-Field Verification Table */}
+ {/* Uploaded Documents (Click-to-Enlarge Lightbox) + Complete Student & Parent/Guardian Reconciliation Table */}
  <StudentDocumentVerificationPanel student={student} isBn={isBn} />
  </div>
  )}
@@ -1144,40 +1155,26 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
 
  </div>
 
- {/* Marksheet Sub-Modal */}
+ {/* Single-Student Official Marksheet & Progress Report Modal (No Multi-Student Studio Chrome) */}
  {selectedExamForMarksheet && (
- <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
- <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[95vh] flex flex-col border border-slate-200 overflow-hidden">
- <div className="flex items-center justify-between p-4 border-b border-slate-200 bg-slate-50">
- <div className="font-bold text-slate-800 text-sm">
- {isBn ? BN_DICT['student_academic_marksheet'] : EN_DICT['student_academic_marksheet']}
- </div>
- <button
- onClick={() => setSelectedExamForMarksheet(null)}
- className="p-1.5 hover:bg-slate-200 rounded-lg transition-colors text-slate-500 cursor-pointer"
- >
- <X className="w-5 h-5" />
- </button>
- </div>
-
- <div className="p-4 sm:p-6 overflow-y-auto">
- <StudentMarksheetCard
- institution={institution}
- exam={selectedExamForMarksheet}
- className={student.class || ''}
- sectionName={student.section}
- groupName={student.group}
- sessionName={student.session || student.year}
- subjects={studentMappedSubjects}
- students={[student]}
- gradingRules={gradingRules}
- examResults={examResults}
- initialStudentId={student.id}
- isBn={isBn}
- />
- </div>
- </div>
- </div>
+   <StudentSingleMarksheetModal
+     isOpen={Boolean(selectedExamForMarksheet)}
+     onClose={() => setSelectedExamForMarksheet(null)}
+     student={student}
+     institution={institution}
+     selectedExam={selectedExamForMarksheet}
+     allStudentExamIds={distinctExamIds}
+     examTerms={examTerms || []}
+     mappedSubjects={studentMappedSubjects}
+     examResults={examResults || []}
+     gradingRules={gradingRules || []}
+     academicClasses={academicClasses || []}
+     academicGroups={academicGroups || []}
+     academicSections={academicSections || []}
+     academicSessions={academicSessions || []}
+     masterReligions={masterReligions || []}
+     isBn={isBn}
+   />
  )}
 
  {/* Document Verification Report Modal */}

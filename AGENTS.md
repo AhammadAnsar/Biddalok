@@ -3,6 +3,7 @@
 This file is automatically loaded at the start of every new session to guarantee 100% architectural continuity, relational data consistency, and exact module understanding across fresh module-focused conversations.
 
 > **Deep Historical Context & Module File Map:** See [`docs/PROJECT_MEMORY.md`](./docs/PROJECT_MEMORY.md) for the full consolidated history across all development sessions, module-by-module file maps, and open follow-ups.
+> **Mandatory Database, Localization & Student Policy:** Always follow [`docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`](./docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md) across every edit, migration, import/export, and UI customization.
 
 ---
 

@@ -12,7 +12,8 @@ import { hasRolePermission } from '../security/permissions';
 import { HSP_PARENT_NID_UNAVAILABLE_REASONS } from '../pages/scholarships/hsp/hspFormDefinition';
 import { LocationSelect } from './LocationSelect';
 import { CreatableSelect } from './CreatableSelect';
-import { compressImageBase64 } from '../utils/imageUtils';
+import { GovtSvgImageCropperModal } from './student/GovtSvgImageCropperModal';
+import { formatRollRRR } from '../utils/generateId';
 import { slugifyLocationId } from '../utils/locationUtils';
 import { uploadDocumentSecurely } from '../utils/apiClient';
 import { translations, TranslationKey } from '../locales';
@@ -340,8 +341,9 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
     setShowManualSiblingEditor(false);
 
     const defaultAddressPatch = buildDefaultAddressFields();
+    setActiveTab('basic');
 
-    if (student) {
+    if (student?.id) {
       let merged: Partial<Student> = { ...student };
       try {
         const draft = localStorage.getItem(`biddalok_student_draft_${student.id}`);
@@ -520,14 +522,36 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
             academicClasses: academicClasses || [],
           }
         );
-        setFormData(mergedDraft);
+        const smartOverlay: Partial<Student> = {};
+        if (student && !student.id) {
+          for (const [k, v] of Object.entries(student)) {
+            if (v !== undefined && v !== null && String(v).trim() !== '') {
+              (smartOverlay as any)[k] = v;
+            }
+          }
+        }
+        setFormData({ ...mergedDraft, ...smartOverlay });
       } else {
+        const smartOverlay: Partial<Student> = {};
+        if (student && !student.id) {
+          for (const [k, v] of Object.entries(student)) {
+            if (v !== undefined && v !== null && String(v).trim() !== '') {
+              (smartOverlay as any)[k] = v;
+            }
+          }
+        }
+        const effectiveClass = smartOverlay.class || defaultClass;
+        const effectiveYear = smartOverlay.year || defaultYr;
+        const effectiveSess = smartOverlay.session || defaultSess;
         setFormData({
-          studentId: generateStudentId(defaultClass, allStudents || [], {
-            year: defaultYr,
-            session: defaultSess,
-            academicClasses: academicClasses || [],
-          }),
+          studentId:
+            smartOverlay.studentId ||
+            generateStudentId(effectiveClass, allStudents || [], {
+              year: effectiveYear,
+              session: effectiveSess,
+              roll: smartOverlay.roll,
+              academicClasses: academicClasses || [],
+            }),
           class: defaultClass,
           group: defaultGroup,
           section: defaultSection,
@@ -544,10 +568,11 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
           guardianRelationId: 'rel_father',
           siblings: [],
           ...defaultAddressPatch,
+          ...smartOverlay,
         });
       }
     }
-  }, [isOpen, student?.id, institution, academicClasses, academicGroups, academicSections, academicSessions, admissionYears, buildDefaultAddressFields, isBn, dbClassFive, dbDpeBoard]);
+  }, [isOpen, student, institution, academicClasses, academicGroups, academicSections, academicSessions, admissionYears, buildDefaultAddressFields, isBn, dbClassFive, dbDpeBoard]);
 
   // Debounced background silent draft save on form changes
   useEffect(() => {
@@ -962,9 +987,95 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       handleHouseNameChange(target, isBn ? existing.nameBn || existing.name : existing.name, existing.id);
       return;
     }
-    // Stage free-text value in form state only; persist to masterData on explicit form submit
+    // Stage free-text value in form state only; persist to masterData on next-tab or explicit form submit
     handleHouseNameChange(target, trimmed, '');
   };
+
+  const commitStagedAddressToMasterData = useCallback(() => {
+    setFormData(prev => {
+      let changed = false;
+      const next = { ...prev };
+
+      const commitOne = (
+        type: 'para' | 'houseName',
+        rawVal: string | undefined,
+        currentId: string | undefined
+      ): string => {
+        const trimmed = (rawVal || '').trim();
+        if (!trimmed) return '';
+        const existing =
+          (currentId ? masterData.getItemById(type, currentId) : undefined) ||
+          masterData.getItemByName(type, trimmed);
+        if (existing) return existing.id;
+        const created = masterData.addItem(type, { name: trimmed, nameBn: trimmed });
+        return created.id;
+      };
+
+      const pParaId = commitOne('para', prev.para, prev.paraId);
+      if (pParaId && pParaId !== prev.paraId) {
+        next.paraId = pParaId;
+        if (prev.isAddressSame) next.presentParaId = pParaId;
+        changed = true;
+      }
+      const pHouseId = commitOne('houseName', prev.houseNo, prev.houseNameId);
+      if (pHouseId && pHouseId !== prev.houseNameId) {
+        next.houseNameId = pHouseId;
+        if (prev.isAddressSame) next.presentHouseNameId = pHouseId;
+        changed = true;
+      }
+      if (!prev.isAddressSame) {
+        const presParaId = commitOne('para', prev.presentPara, prev.presentParaId);
+        if (presParaId && presParaId !== prev.presentParaId) {
+          next.presentParaId = presParaId;
+          changed = true;
+        }
+        const presHouseId = commitOne('houseName', prev.presentHouseNo, prev.presentHouseNameId);
+        if (presHouseId && presHouseId !== prev.presentHouseNameId) {
+          next.presentHouseNameId = presHouseId;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [masterData]);
+
+  const getBnFieldWarning = useCallback((val?: string): string | null => {
+    const trimmed = (val || '').trim();
+    if (!trimmed) return null;
+    if (/[A-Za-z]/.test(trimmed)) {
+      return isBn
+        ? 'সতর্কতা: বাংলা ফিল্ডে ইংরেজি অক্ষর লেখা যাবে না। অনুগ্রহ করে বাংলায় লিখুন।'
+        : 'Warning: English letters are not allowed in Bangla fields. Please write in Bangla.';
+    }
+    return null;
+  }, [isBn]);
+
+  const getEnFieldWarning = useCallback((val?: string): string | null => {
+    const trimmed = (val || '').trim();
+    if (!trimmed) return null;
+    if (/[\u0980-\u09FF]/.test(trimmed)) {
+      return isBn
+        ? 'সতর্কতা: ইংরেজি ফিল্ডে বাংলা অক্ষর লেখা যাবে না। অনুগ্রহ করে ইংরেজিতে লিখুন।'
+        : 'Warning: Bangla characters are not allowed in English fields. Please write in English.';
+    }
+    return null;
+  }, [isBn]);
+
+  const getBirthRegWarning = useCallback((val?: string): string | null => {
+    const raw = (val || '').trim();
+    if (!raw) return null;
+    if (/[\u09E6-\u09EF]/.test(raw) || /[^0-9]/.test(raw)) {
+      return isBn
+        ? 'সতর্কতা: অনলাইন জন্ম নিবন্ধন নম্বর অবশ্যই ইংরেজি সংখ্যায় (0-9) হতে হবে।'
+        : 'Warning: Online Birth Registration No. must use English digits (0-9) only.';
+    }
+    if (raw.length !== 17) {
+      return isBn
+        ? `সতর্কতা: অনলাইন জন্ম নিবন্ধন নম্বর অবশ্যই ঠিক ১৭ ডিজিট হতে হবে (বর্তমানে ${toBengaliNumber(raw.length)} ডিজিট)।`
+        : `Warning: Online Birth Registration No. must be exact 17 digits (currently ${raw.length} digits).`;
+    }
+    return null;
+  }, [isBn]);
 
   // Rural / Urban Family Context Preset Handler (respects live Master Data & deceased parent N/A lock)
   const handleApplyFamilyContext = (context: 'rural' | 'urban') => {
@@ -1013,8 +1124,25 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
-    const { name, value, type } = e.target as HTMLInputElement;
+    const { name, type } = e.target as HTMLInputElement;
+    let value = (e.target as HTMLInputElement).value;
     const checked = (e.target as HTMLInputElement).checked;
+
+    if (name === 'roll') {
+      // Convert any Bengali digits to ASCII and cap strictly at 3 digits
+      value = value
+        .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+        .replace(/[^0-9]/g, '')
+        .slice(0, 3);
+    } else if (name === 'studentId') {
+      // Strictly cap Student ID at 7 digits
+      value = value
+        .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+        .replace(/[^0-9A-Za-z]/g, '')
+        .slice(0, 7);
+    } else if (name === 'birthRegistrationNo') {
+      value = value.slice(0, 17);
+    }
 
     if (name === 'year' || name === 'session') {
       const resolvedPrevYr = resolvePrevPassingYearFromDb(
@@ -1054,7 +1182,8 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       }
 
       if (name === 'studentId') {
-        const trimmedId = String(value || '').trim();
+        const trimmedId = String(value || '').trim().slice(0, 7);
+        next.studentId = trimmedId;
         if (trimmedId) {
           isCustomStudentIdRef.current = true;
         } else {
@@ -1162,7 +1291,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
         (name === 'fatherNameBn' || name === 'fatherName' || name === 'fatherNid' || name === 'fatherDob' || name === 'fatherMobile' || name === 'fatherIncome') &&
         (next.guardianRelation === 'পিতা' || next.guardianRelation === 'Father' || next.guardianRelationId === 'rel_father')
       ) {
-        next.guardianName = next.fatherNameBn || next.fatherName || '';
+        next.guardianName = next.fatherNameBn || '';
         next.guardianNameEn = next.fatherName || '';
         next.guardianNid = next.fatherNid || '';
         next.guardianDob = next.fatherDob || '';
@@ -1172,7 +1301,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
         (name === 'motherNameBn' || name === 'motherName' || name === 'motherNid' || name === 'motherDob' || name === 'motherMobile' || name === 'motherIncome') &&
         (next.guardianRelation === 'মাতা' || next.guardianRelation === 'Mother' || next.guardianRelationId === 'rel_mother')
       ) {
-        next.guardianName = next.motherNameBn || next.motherName || '';
+        next.guardianName = next.motherNameBn || '';
         next.guardianNameEn = next.motherName || '';
         next.guardianNid = next.motherNid || '';
         next.guardianDob = next.motherDob || '';
@@ -1219,7 +1348,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       };
       if (rel === 'পিতা' || rel === 'Father' || selectedId === 'rel_father') {
         updated.guardianRelationId = 'rel_father';
-        updated.guardianName = prev.fatherNameBn || prev.fatherName || '';
+        updated.guardianName = prev.fatherNameBn || '';
         updated.guardianNameEn = prev.fatherName || '';
         updated.guardianNid = prev.fatherNid || '';
         updated.guardianDob = prev.fatherDob || '';
@@ -1229,7 +1358,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
         updated.guardianMobile = prev.fatherMobile || '';
       } else if (rel === 'মাতা' || rel === 'Mother' || selectedId === 'rel_mother') {
         updated.guardianRelationId = 'rel_mother';
-        updated.guardianName = prev.motherNameBn || prev.motherName || '';
+        updated.guardianName = prev.motherNameBn || '';
         updated.guardianNameEn = prev.motherName || '';
         updated.guardianNid = prev.motherNid || '';
         updated.guardianDob = prev.motherDob || '';
@@ -1435,35 +1564,96 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
     }
   };
 
+  const [pendingCropTarget, setPendingCropTarget] = useState<{
+    file: File;
+    fieldName: keyof Student;
+    titleBn: string;
+    titleEn: string;
+  } | null>(null);
+
+  const getUploadFieldLabels = (fieldName: keyof Student): { bn: string; en: string } => {
+    switch (fieldName) {
+      case 'photo':
+        return { bn: 'শিক্ষার্থীর ছবি (সরকারি ফরম্যাট ৩৫×৪৫ মি.মি.)', en: 'Student Photo (BD Govt 35×45mm)' };
+      case 'documentBirthCertificate':
+        return { bn: 'জন্ম নিবন্ধন সনদ', en: 'Birth Certificate' };
+      case 'documentFatherNid':
+        return { bn: 'পিতার জাতীয় পরিচয়পত্র (NID)', en: 'Father NID' };
+      case 'documentMotherNid':
+        return { bn: 'মাতার জাতীয় পরিচয়পত্র (NID)', en: 'Mother NID' };
+      case 'documentRegistrationCard':
+        return { bn: 'রেজিস্ট্রেশন কার্ড', en: 'Registration Card' };
+      case 'documentTc':
+        return { bn: 'ছাড়পত্র (TC)', en: 'Transfer Certificate (TC)' };
+      default:
+        return { bn: 'ডকুমেন্ট ক্রপ ও সংরক্ষণ', en: 'Crop & Save Document' };
+    }
+  };
+
+  const persistValidatedSvgDataUrl = async (svgDataUrl: string, fieldName: keyof Student) => {
+    try {
+      const base64Part = svgDataUrl.split(',')[1] || '';
+      const decodedSvg = decodeURIComponent(escape(atob(base64Part)));
+      const svgFile = new File([decodedSvg], `${String(fieldName)}.svg`, { type: 'image/svg+xml' });
+      const result = await uploadDocumentSecurely({
+        file: svgFile,
+        type: 'student',
+        id: formData.studentId || formData.id || 'Unknown',
+        docType: fieldName,
+      });
+      if (result.success && result.filepath) {
+        setFormData(prev => ({ ...prev, [fieldName]: result.filepath }));
+        return;
+      }
+    } catch {
+      // Offline / browser IndexedDB mode stores the validated <=150KB inert SVG data URL directly
+    }
+    setFormData(prev => ({ ...prev, [fieldName]: svgDataUrl }));
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>, fieldName: keyof Student) => {
     const file = e.target.files?.[0];
-    if (file) {
-      try {
-        const result = await uploadDocumentSecurely({
-          file,
-          type: 'student',
-          id: formData.studentId || formData.id || 'Unknown',
-          docType: fieldName,
-        });
+    e.target.value = '';
+    if (!file) return;
 
-        if (result.success && result.filepath) {
-          setFormData(prev => ({ ...prev, [fieldName]: result.filepath }));
-          return;
-        }
-      } catch (err) {
-        console.warn('Backend API upload failed, falling back to Base64', err);
-      }
+    if (!file.type.startsWith('image/')) {
+      toast.error(
+        isBn
+          ? 'অনুগ্রহ করে ছবি ফরম্যাটের ফাইল (JPG, PNG, WebP বা SVG) নির্বাচন করুন যাতে সিস্টেমে ক্রপ করে .svg (≤ ১৫০ KB) হিসেবে সংরক্ষণ করা যায়।'
+          : 'Please select an image file (JPG, PNG, WebP, or SVG) to crop and save as .svg (<= 150 KB).'
+      );
+      return;
+    }
 
-      try {
-        const compressed = await compressImageBase64(file, 400, 400, 0.85);
-        setFormData(prev => ({ ...prev, [fieldName]: compressed }));
-      } catch {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          setFormData(prev => ({ ...prev, [fieldName]: reader.result as string }));
-        };
-        reader.readAsDataURL(file);
-      }
+    const labels = getUploadFieldLabels(fieldName);
+    setPendingCropTarget({
+      file,
+      fieldName,
+      titleBn: labels.bn,
+      titleEn: labels.en,
+    });
+  };
+
+  const handleRecropExistingAsset = async (fieldName: keyof Student) => {
+    const currentSrc = formData[fieldName];
+    if (!currentSrc || typeof currentSrc !== 'string') return;
+    try {
+      const resp = await fetch(currentSrc);
+      const blob = await resp.blob();
+      const file = new File([blob], `${String(fieldName)}.svg`, { type: blob.type || 'image/svg+xml' });
+      const labels = getUploadFieldLabels(fieldName);
+      setPendingCropTarget({
+        file,
+        fieldName,
+        titleBn: labels.bn,
+        titleEn: labels.en,
+      });
+    } catch {
+      toast.error(
+        isBn
+          ? 'বর্তমান ফাইলটি পুনরায় ক্রপ করা যাচ্ছে না। নতুন ছবি নির্বাচন করুন।'
+          : 'Could not reload existing image for cropping. Please upload a fresh image.'
+      );
     }
   };
 
@@ -1473,7 +1663,12 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
     const cleanNameBn = (formData.nameBn || '').trim();
     const cleanClass = (formData.class || '').trim();
     const cleanSession = (formData.session || '').trim();
-    const cleanRoll = (formData.roll || '').trim();
+    const rawRoll = (formData.roll || '')
+      .trim()
+      .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+      .replace(/[^0-9]/g, '');
+    const cleanRoll = rawRoll ? formatRollRRR(rawRoll) : '';
+    const cleanStudentId = (formData.studentId || '').trim();
 
     if (!cleanName && !cleanNameBn) {
       setActiveTab('basic');
@@ -1499,17 +1694,84 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       return;
     }
 
+    if (rawRoll.length > 3 || Number(rawRoll) < 1 || Number(rawRoll) > 999) {
+      setActiveTab('basic');
+      setFormError(
+        isBn
+          ? 'শ্রেণি রোল নম্বর ১ থেকে ৯৯৯ (সর্বোচ্চ ৩ ডিজিট) এর মধ্যে হতে হবে।'
+          : 'Class Roll Number must be between 001 and 999 (max 3 digits).'
+      );
+      return;
+    }
+
+    if (cleanStudentId.length > 7) {
+      setActiveTab('basic');
+      setFormError(
+        isBn
+          ? 'শিক্ষার্থী আইডি কোনোভাবেই ৭ ডিজিটের বেশি হতে পারবে না।'
+          : 'Student ID cannot exceed 7 digits.'
+      );
+      return;
+    }
+
+    // Strict Bangla vs English field script validation
+    if (getBnFieldWarning(cleanNameBn) || getEnFieldWarning(cleanName)) {
+      setActiveTab('basic');
+      setFormError(getBnFieldWarning(cleanNameBn) || getEnFieldWarning(cleanName));
+      return;
+    }
+
+    const brnWarn = getBirthRegWarning(formData.birthRegistrationNo);
+    if (brnWarn) {
+      setActiveTab('demographics');
+      setFormError(brnWarn);
+      return;
+    }
+
+    const parentScriptWarn =
+      getBnFieldWarning(formData.fatherNameBn) ||
+      getEnFieldWarning(formData.fatherName) ||
+      getBnFieldWarning(formData.motherNameBn) ||
+      getEnFieldWarning(formData.motherName);
+    if (parentScriptWarn) {
+      setActiveTab('parents');
+      setFormError(parentScriptWarn);
+      return;
+    }
+
+    const guardianScriptWarn =
+      getBnFieldWarning(formData.guardianName) ||
+      getEnFieldWarning(formData.guardianNameEn);
+    if (guardianScriptWarn) {
+      setActiveTab('guardian');
+      setFormError(guardianScriptWarn);
+      return;
+    }
+
+    // Commit staged Para / House Name to Master Data strictly on explicit save
+    commitStagedAddressToMasterData();
+
     setFormError(null);
     const sanitizedSiblings = formData.hasSibling ? currentSiblings : [];
     const firstSibling = sanitizedSiblings[0];
+    const resolvedStudentId = !student?.id && !isCustomStudentIdRef.current
+      ? generateStudentId(cleanClass, allStudents || [], {
+          year: formData.year,
+          session: cleanSession,
+          roll: cleanRoll,
+          academicClasses: academicClasses || [],
+        }).slice(0, 7)
+      : cleanStudentId.slice(0, 7);
 
     const sanitizedData: Partial<Student> = {
       ...formData,
+      studentId: resolvedStudentId || formData.studentId,
       name: cleanName,
       nameBn: cleanNameBn,
       class: cleanClass,
       session: cleanSession,
       roll: cleanRoll,
+      birthRegistrationNo: (formData.birthRegistrationNo || '').trim(),
       hasSibling: Boolean(formData.hasSibling && sanitizedSiblings.length > 0),
       siblings: sanitizedSiblings,
       siblingId: firstSibling?.studentDbId || firstSibling?.studentId || undefined,
@@ -1592,6 +1854,9 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   };
 
   const handleTabClick = (tabId: string) => {
+    if (activeTab === 'address' && tabId !== 'address') {
+      commitStagedAddressToMasterData();
+    }
     saveDraftSilently(formData);
     setActiveTab(tabId);
     if (formContainerRef.current) {
@@ -1600,6 +1865,9 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   };
 
   const handleNextTab = () => {
+    if (activeTab === 'address') {
+      commitStagedAddressToMasterData();
+    }
     saveDraftSilently(formData);
     if (currentTabIndex < tabs.length - 1) {
       setActiveTab(tabs[currentTabIndex + 1].id);
@@ -1748,7 +2016,11 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500"
  >
  <option value="" disabled>{isBn ? BN_DICT['select_session'] : EN_DICT['select_session']}</option>
- {(academicSessions || []).map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+ {(academicSessions || []).map(s => (
+ <option key={s.id} value={s.name}>
+ {isBn ? (s.nameBn || toBengaliNumber(s.name)) : s.name} {s.isDefault ? `(${isBn ? BN_DICT['default'] : EN_DICT['default']})` : ''}
+ </option>
+ ))}
  </select>
  </div>
 
@@ -1762,7 +2034,11 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  onChange={handleChange} 
  className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500"
  >
- {(academicClasses || []).map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+ {(academicClasses || []).map(c => (
+ <option key={c.id} value={c.name}>
+ {isBn ? (c.nameBn || c.name) : c.name} {c.isDefault ? `(${isBn ? BN_DICT['default'] : EN_DICT['default']})` : ''}
+ </option>
+ ))}
  </select>
  </div>
 
@@ -1778,7 +2054,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  >
  {(academicGroups || []).map(g => (
  <option key={g.id} value={g.name}>
- {g.name} {g.isDefault ? `(${isBn ? BN_DICT['default'] : EN_DICT['default']})` : ''}
+ {isBn ? (g.nameBn || g.name) : g.name} {g.isDefault ? `(${isBn ? BN_DICT['default'] : EN_DICT['default']})` : ''}
  </option>
  ))}
  </select>
@@ -1796,7 +2072,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  >
  {(academicSections || []).map(s => (
  <option key={s.id} value={s.name}>
- {s.name} {s.isDefault ? `(${isBn ? BN_DICT['default'] : EN_DICT['default']})` : ''}
+ {isBn ? (s.nameBn || s.name) : s.name} {s.isDefault ? `(${isBn ? BN_DICT['default'] : EN_DICT['default']})` : ''}
  </option>
  ))}
  </select>
@@ -1809,10 +2085,33 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <input 
  type="text" 
  name="roll" 
+ inputMode="numeric"
+ maxLength={3}
  value={formData.roll || ''} 
  onChange={handleChange} 
- placeholder="e.g. 1"
- className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" 
+ onBlur={(e) => {
+   const digits = (e.target.value || '')
+     .replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)))
+     .replace(/[^0-9]/g, '')
+     .slice(0, 3);
+   if (digits && Number(digits) >= 1) {
+     const padded = formatRollRRR(digits);
+     setFormData(prev => {
+       const next: Partial<Student> = { ...prev, roll: padded };
+       if (!student && !isCustomStudentIdRef.current) {
+         next.studentId = generateStudentId(next.class || '', allStudents || [], {
+           year: next.year,
+           session: next.session,
+           roll: padded,
+           academicClasses: academicClasses || [],
+         }).slice(0, 7);
+       }
+       return next;
+     });
+   }
+ }}
+ placeholder={isBn ? 'যেমন: 001 (১ লিখলে স্বয়ংক্রিয়ভাবে 001 হবে)' : 'e.g. 001 (typing 1 auto-formats to 001)'}
+ className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 font-mono focus:ring-indigo-500 focus:border-indigo-500" 
  />
  </div>
 
@@ -1823,8 +2122,10 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <input 
  type="text" 
  name="studentId" 
+ maxLength={7}
  value={formData.studentId || ''} 
  onChange={handleChange}
+ placeholder={isBn ? 'সর্বোচ্চ ৭ ডিজিট' : 'Max 7 digits'}
  className="w-full rounded-lg border-slate-300 bg-slate-100/80 shadow-sm px-3 py-2 text-slate-700 font-mono text-sm" 
  />
  </div>
@@ -1839,8 +2140,13 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  value={formData.nameBn || ''} 
  onChange={handleChange} 
  placeholder={isBn ? BN_DICT['e_g_1'] : EN_DICT['e_g_1']}
- className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" 
+ className={`w-full rounded-lg shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500 ${
+   getBnFieldWarning(formData.nameBn) ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'
+ }`} 
  />
+ {getBnFieldWarning(formData.nameBn) && (
+ <p className="mt-1 text-xs font-medium text-amber-700">{getBnFieldWarning(formData.nameBn)}</p>
+ )}
  </div>
 
  <div>
@@ -1859,8 +2165,13 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  }
  }}
  placeholder="e.g. Nusrat Jahan"
- className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" 
+ className={`w-full rounded-lg shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500 ${
+   getEnFieldWarning(formData.name) ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'
+ }`} 
  />
+ {getEnFieldWarning(formData.name) && (
+ <p className="mt-1 text-xs font-medium text-amber-700">{getEnFieldWarning(formData.name)}</p>
+ )}
  </div>
 
  <div>
@@ -1899,7 +2210,21 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <label className="block text-sm font-medium text-slate-700 mb-1">
  {isBn ? BN_DICT['birth_registration_no'] : EN_DICT['birth_registration_no']}
  </label>
- <input type="text" name="birthRegistrationNo" value={formData.birthRegistrationNo || ''} onChange={handleChange} className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" />
+ <input
+ type="text"
+ name="birthRegistrationNo"
+ inputMode="numeric"
+ maxLength={17}
+ value={formData.birthRegistrationNo || ''}
+ onChange={handleChange}
+ placeholder={isBn ? '১৭ ডিজিটের অনলাইন জন্ম নিবন্ধন নম্বর (ইংরেজিতে)' : '17-digit Online Birth Registration No. (English digits)'}
+ className={`w-full rounded-lg shadow-sm px-3 py-2 font-mono focus:ring-indigo-500 focus:border-indigo-500 ${
+   getBirthRegWarning(formData.birthRegistrationNo) ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'
+ }`}
+ />
+ {getBirthRegWarning(formData.birthRegistrationNo) && (
+ <p className="mt-1 text-xs font-medium text-amber-700">{getBirthRegWarning(formData.birthRegistrationNo)}</p>
+ )}
  </div>
  <div>
  <label className="block text-sm font-medium text-slate-700 mb-1">
@@ -2098,7 +2423,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  onAdd={(name, nameBn) => handleLocAdd('village', 'vil', permUniId || permUpzId, name, nameBn)}
  />
  </div>
-  {/* 7. পাড়া / মহল্লা / রাস্তা (Text-based Autocomplete + Clearable + Auto-Save) */}
+  {/* 7. পাড়া / মহল্লা / রাস্তা (Text-based Autocomplete + Clearable + Deferred Save on Next Tab/Submit) */}
   <div>
   <label className="block text-sm font-medium text-slate-700 mb-1">
   {isBn ? BN_DICT['para_road_area'] : EN_DICT['para_road_area']}
@@ -2106,6 +2431,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   <CreatableSelect
   mode="combobox"
   allowClear={true}
+  deferAddNewUntilCommit={true}
   language={language}
   options={paraOptions}
   value={formData.para || ''}
@@ -2114,7 +2440,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   placeholder={isBn ? 'পাড়ার নাম লিখুন বা তালিকা থেকে নির্বাচন করুন' : 'Type para name or pick from suggestions'}
   />
   </div>
-  {/* 8. বাড়ীর নাম / হোল্ডিং নম্বর (Text-based Autocomplete + Clearable + Auto-Save) */}
+  {/* 8. বাড়ীর নাম / হোল্ডিং নম্বর (Text-based Autocomplete + Clearable + Deferred Save on Next Tab/Submit) */}
   <div>
   <label className="block text-sm font-medium text-slate-700 mb-1">
   {isBn ? BN_DICT['house_name_holding_no'] : EN_DICT['house_name_holding_no']}
@@ -2122,6 +2448,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   <CreatableSelect
   mode="combobox"
   allowClear={true}
+  deferAddNewUntilCommit={true}
   language={language}
   options={houseNameOptions}
   value={formData.houseNo || ''}
@@ -2250,6 +2577,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   <CreatableSelect
   mode="combobox"
   allowClear={true}
+  deferAddNewUntilCommit={true}
   language={language}
   options={paraOptions}
   value={formData.presentPara || ''}
@@ -2266,6 +2594,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   <CreatableSelect
   mode="combobox"
   allowClear={true}
+  deferAddNewUntilCommit={true}
   language={language}
   options={houseNameOptions}
   value={formData.presentHouseNo || ''}
@@ -2343,7 +2672,18 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <label className="block text-sm font-medium text-slate-700 mb-1">
  {isBn ? BN_DICT['father_name_bangla'] : EN_DICT['father_name_bangla']}
  </label>
- <input type="text" name="fatherNameBn" value={formData.fatherNameBn || ''} onChange={handleChange} className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" />
+ <input
+ type="text"
+ name="fatherNameBn"
+ value={formData.fatherNameBn || ''}
+ onChange={handleChange}
+ className={`w-full rounded-lg shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500 ${
+   getBnFieldWarning(formData.fatherNameBn) ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'
+ }`}
+ />
+ {getBnFieldWarning(formData.fatherNameBn) && (
+ <p className="mt-1 text-xs font-medium text-amber-700">{getBnFieldWarning(formData.fatherNameBn)}</p>
+ )}
  </div>
  <div>
  <label className="block text-sm font-medium text-slate-700 mb-1">
@@ -2361,8 +2701,13 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  }
  }}
  placeholder="e.g. Md. Rafiqul Islam"
- className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" 
+ className={`w-full rounded-lg shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500 ${
+   getEnFieldWarning(formData.fatherName) ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'
+ }`} 
  />
+ {getEnFieldWarning(formData.fatherName) && (
+ <p className="mt-1 text-xs font-medium text-amber-700">{getEnFieldWarning(formData.fatherName)}</p>
+ )}
  </div>
  <div>
  <div className="flex items-center justify-between gap-2 mb-1">
@@ -2548,7 +2893,18 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <label className="block text-sm font-medium text-slate-700 mb-1">
  {isBn ? BN_DICT['mother_name_bangla'] : EN_DICT['mother_name_bangla']}
  </label>
- <input type="text" name="motherNameBn" value={formData.motherNameBn || ''} onChange={handleChange} className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" />
+ <input
+ type="text"
+ name="motherNameBn"
+ value={formData.motherNameBn || ''}
+ onChange={handleChange}
+ className={`w-full rounded-lg shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500 ${
+   getBnFieldWarning(formData.motherNameBn) ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'
+ }`}
+ />
+ {getBnFieldWarning(formData.motherNameBn) && (
+ <p className="mt-1 text-xs font-medium text-amber-700">{getBnFieldWarning(formData.motherNameBn)}</p>
+ )}
  </div>
  <div>
  <label className="block text-sm font-medium text-slate-700 mb-1">
@@ -2566,8 +2922,13 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  }
  }}
  placeholder="e.g. Morium Begum"
- className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" 
+ className={`w-full rounded-lg shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500 ${
+   getEnFieldWarning(formData.motherName) ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'
+ }`} 
  />
+ {getEnFieldWarning(formData.motherName) && (
+ <p className="mt-1 text-xs font-medium text-amber-700">{getEnFieldWarning(formData.motherName)}</p>
+ )}
  </div>
  <div>
  <div className="flex items-center justify-between gap-2 mb-1">
@@ -2813,7 +3174,10 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <label className="block text-sm font-medium text-slate-700 mb-1">
  {isBn ? BN_DICT['guardian_name_bangla'] : EN_DICT['guardian_name_bangla']}
  </label>
- <input type="text" name="guardianName" value={formData.guardianName || ''} onChange={handleChange} className="w-full rounded-lg border-slate-300 shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" />
+ <input type="text" name="guardianName" value={formData.guardianName || ''} onChange={handleChange} className={`w-full rounded-lg shadow-sm px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500 ${getBnFieldWarning(formData.guardianName) ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'}`} />
+ {getBnFieldWarning(formData.guardianName) && (
+ <p className="mt-1 text-xs font-medium text-amber-700">{getBnFieldWarning(formData.guardianName)}</p>
+ )}
  </div>
  <div>
  <label className="block text-sm font-medium text-slate-700 mb-1">
@@ -2957,7 +3321,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  >
  <option value="">{isBn ? 'সকল শ্রেণি' : 'All Classes'}</option>
  {(academicClasses || []).map(c => (
- <option key={c.id} value={c.name}>{c.name}</option>
+ <option key={c.id} value={c.name}>{isBn ? (c.nameBn || c.name) : c.name}</option>
  ))}
  </select>
  </div>
@@ -2972,7 +3336,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  >
  <option value="">{isBn ? 'সকল বিভাগ' : 'All Groups'}</option>
  {(academicGroups || []).map(g => (
- <option key={g.id} value={g.name}>{g.name}</option>
+ <option key={g.id} value={g.name}>{isBn ? (g.nameBn || g.name) : g.name}</option>
  ))}
  </select>
  </div>
@@ -2987,7 +3351,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  >
  <option value="">{isBn ? 'সকল শাখা' : 'All Sections'}</option>
  {(academicSections || []).map(s => (
- <option key={s.id} value={s.name}>{s.name}</option>
+ <option key={s.id} value={s.name}>{isBn ? (s.nameBn || s.name) : s.name}</option>
  ))}
  </select>
  </div>
@@ -3131,7 +3495,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  >
  <option value="">{isBn ? 'শ্রেণি নির্বাচন করুন' : 'Select Class'}</option>
  {(academicClasses || []).map(c => (
- <option key={c.id} value={c.name}>{c.name}</option>
+ <option key={c.id} value={c.name}>{isBn ? (c.nameBn || c.name) : c.name}</option>
  ))}
  </select>
  </div>
@@ -3146,7 +3510,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  >
  <option value="">{isBn ? 'প্রযোজ্য নয় / নির্বাচন করুন' : 'N/A / Select'}</option>
  {(academicGroups || []).map(g => (
- <option key={g.id} value={g.name}>{g.name}</option>
+ <option key={g.id} value={g.name}>{isBn ? (g.nameBn || g.name) : g.name}</option>
  ))}
  </select>
  </div>
@@ -3161,7 +3525,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  >
  <option value="">{isBn ? 'প্রযোজ্য নয় / নির্বাচন করুন' : 'N/A / Select'}</option>
  {(academicSections || []).map(s => (
- <option key={s.id} value={s.name}>{s.name}</option>
+ <option key={s.id} value={s.name}>{isBn ? (s.nameBn || s.name) : s.name}</option>
  ))}
  </select>
  </div>
@@ -3541,14 +3905,25 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  {isBn ? BN_DICT['student_photo'] : EN_DICT['student_photo']}
  </label>
  <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-slate-300 border-dashed rounded-lg">
- <div className="space-y-1 text-center">
+ <div className="space-y-2 text-center">
  {formData.photo ? (
+ <>
  <div className="relative inline-block">
- <img src={formData.photo} alt="Preview" className="h-32 w-32 object-cover rounded-lg mx-auto" />
- <button type="button" onClick={() => setFormData(p => ({ ...p, photo: undefined }))} className="absolute -top-2 -right-2 bg-red-100 text-red-600 rounded-full p-1 hover:bg-red-200">
+ <img src={formData.photo} alt={isBn ? 'শিক্ষার্থীর ছবি' : 'Student photo'} className="h-36 w-28 object-cover rounded-md border border-slate-200 mx-auto" />
+ <button type="button" aria-label={isBn ? 'ছবি মুছুন' : 'Remove photo'} onClick={() => setFormData(p => ({ ...p, photo: undefined }))} className="absolute -top-2 -right-2 bg-red-100 text-red-600 rounded-full p-1 hover:bg-red-200 cursor-pointer">
  <X className="w-4 h-4" />
  </button>
  </div>
+ <div className="flex items-center justify-center gap-3 text-xs font-medium">
+ <button type="button" onClick={() => handleRecropExistingAsset('photo')} className="text-indigo-600 hover:text-indigo-800 cursor-pointer">
+ {isBn ? 'পুনরায় ক্রপ করুন' : 'Re-crop'}
+ </button>
+ <label className="text-indigo-600 hover:text-indigo-800 cursor-pointer">
+ {isBn ? 'নতুন ছবি' : 'Replace'}
+ <input type="file" className="sr-only" accept="image/*" onChange={(e) => handleFileChange(e, 'photo')} />
+ </label>
+ </div>
+ </>
  ) : (
  <>
  <Upload className="mx-auto h-12 w-12 text-slate-400" />
@@ -3558,7 +3933,11 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <input type="file" className="sr-only" accept="image/*" onChange={(e) => handleFileChange(e, 'photo')} />
  </label>
  </div>
- <p className="text-xs text-slate-500">PNG, JPG up to 2MB</p>
+ <p className="text-xs text-slate-500">
+ {isBn
+ ? 'সরকারি ফরম্যাট (৩৫×৪৫ মি.মি.) — সিস্টেমে ক্রপ করে .svg (সর্বোচ্চ ১৫০ KB) হিসেবে সংরক্ষিত হবে'
+ : 'BD Govt format (35×45mm) — cropped in-system and saved as .svg (max 150 KB)'}
+ </p>
  </>
  )}
  </div>
@@ -3578,21 +3957,25 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  <div className="mt-1 flex justify-center px-6 pt-4 pb-4 border-2 border-slate-300 border-dashed rounded-lg bg-slate-50 relative overflow-hidden">
  {formData[doc.id] ? (
  <div className="w-full text-center">
- <img src={formData[doc.id] as string} alt={doc.label} className="h-20 w-auto object-cover rounded mx-auto mb-2 opacity-60" />
- <button type="button" onClick={() => setFormData(p => ({ ...p, [doc.id]: undefined }))} className="absolute top-2 right-2 bg-red-100 text-red-600 rounded-full p-1 hover:bg-red-200">
+ <img src={formData[doc.id] as string} alt={doc.label} className="h-20 w-auto object-contain rounded mx-auto mb-2" />
+ <button type="button" aria-label={isBn ? 'মুছুন' : 'Remove'} onClick={() => setFormData(p => ({ ...p, [doc.id]: undefined }))} className="absolute top-2 right-2 bg-red-100 text-red-600 rounded-full p-1 hover:bg-red-200 cursor-pointer">
  <X className="w-4 h-4" />
  </button>
- <span className="text-xs text-green-600 font-medium">
- {isBn ? BN_DICT['uploaded'] : EN_DICT['uploaded']}
- </span>
+ <div className="flex items-center justify-center gap-3 text-xs font-medium">
+ <span className="text-green-600">{isBn ? BN_DICT['uploaded'] : EN_DICT['uploaded']}</span>
+ <button type="button" onClick={() => handleRecropExistingAsset(doc.id)} className="text-indigo-600 hover:text-indigo-800 cursor-pointer">
+ {isBn ? 'পুনরায় ক্রপ' : 'Re-crop'}
+ </button>
+ </div>
  </div>
  ) : (
  <div className="space-y-1 text-center w-full">
  <Upload className="mx-auto h-6 w-6 text-slate-400" />
  <label className="relative cursor-pointer bg-transparent rounded-md font-medium text-indigo-600 hover:text-indigo-500 block text-xs mt-2">
  <span>{isBn ? BN_DICT['upload_document'] : EN_DICT['upload_document']}</span>
- <input type="file" className="sr-only" accept="image/*,.pdf" onChange={(e) => handleFileChange(e, doc.id)} />
+ <input type="file" className="sr-only" accept="image/*" onChange={(e) => handleFileChange(e, doc.id)} />
  </label>
+ <p className="text-[11px] text-slate-500">{isBn ? 'ক্রপ করে .svg (≤ ১৫০ KB)' : 'Cropped .svg (≤ 150 KB)'}</p>
  </div>
  )}
  </div>
@@ -3806,11 +4189,28 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
  className="flex-1 sm:flex-none px-5 sm:px-6 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium flex items-center justify-center gap-2 transition-colors shadow-sm text-sm cursor-pointer"
  >
  <Save className="w-4 h-4" />
- {student ? (isBn ? BN_DICT['update_student'] : EN_DICT['update_student']) : (isBn ? BN_DICT['enroll_student'] : EN_DICT['enroll_student'])}
+ {student?.id ? (isBn ? BN_DICT['update_student'] : EN_DICT['update_student']) : (isBn ? BN_DICT['enroll_student'] : EN_DICT['enroll_student'])}
  </button>
  </div>
  </div>
  </div>
+
+ <GovtSvgImageCropperModal
+   isOpen={Boolean(pendingCropTarget)}
+   file={pendingCropTarget?.file || null}
+   mode={pendingCropTarget?.fieldName === 'photo' ? 'govt_photo' : 'document'}
+   titleBn={pendingCropTarget?.titleBn || ''}
+   titleEn={pendingCropTarget?.titleEn || ''}
+   isBn={isBn}
+   onClose={() => setPendingCropTarget(null)}
+   onConfirmSvg={async (svgDataUrl) => {
+     const target = pendingCropTarget;
+     setPendingCropTarget(null);
+     if (target) {
+       await persistValidatedSvgDataUrl(svgDataUrl, target.fieldName);
+     }
+   }}
+ />
  </div>
  );
 };

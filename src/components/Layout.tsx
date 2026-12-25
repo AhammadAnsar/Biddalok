@@ -44,6 +44,7 @@ import { SyncIndicator } from './common/SyncIndicator';
 import { AnimatedActiveIndicator, PageTransition } from './ui/MotionPrimitives';
 import { QuickCommandPalette, CommandNavItem } from './ui/QuickCommandPalette';
 import { InstitutionProfileConfirmBanner } from './system/InstitutionProfileConfirmBanner';
+import { LegacyLayoutMergeBanner } from './system/LegacyLayoutMergeBanner';
 import { UiThemeMode } from '../types';
 import { toast } from '../utils/toast';
 
@@ -932,6 +933,8 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
               )}
 
               {/* Logout */}
+              <LegacyLayoutMergeBanner compactButtonOnly />
+
               <button
                 type="button"
                 onClick={async () => {
@@ -990,6 +993,7 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
         {/* One-time non-blocking legacy institution profile confirmation banner */}
         <InstitutionProfileConfirmBanner />
+        <LegacyLayoutMergeBanner />
 
         {/* Maximum-Workspace Page Canvas */}
         <main className="flex-1 overflow-x-hidden overflow-y-auto no-scrollbar overscroll-y-contain scroll-smooth px-3 py-3 sm:px-5 sm:py-5 lg:px-7 lg:py-5 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] lg:pb-6">

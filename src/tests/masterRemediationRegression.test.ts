@@ -28,6 +28,12 @@ import {
 } from '../utils/studentFieldRegistry';
 import { resolveCanonicalAcademicDefaults } from '../utils/academicDefaultsResolver';
 import { parseResultText } from '../components/SmartImportModal';
+import { autoDetectColumnMappings } from '../components/StudentDataMappingModal';
+import { buildOfficialStudentVerificationRows } from '../components/student/StudentDocumentVerificationPanel';
+import {
+  detectLegacyLayoutOrStructureDrift,
+  executeSeamlessUpdateAndLayoutMerge,
+} from '../services/layoutAndSchemaMergeService';
 import {
   writeVerifiedLocalFolderBackup,
   readVerifiedLocalFolderBackup,
@@ -914,6 +920,178 @@ describe('Master Remediation & Release Gate Regression Suite (C-01..C-10, CR-01.
         delete require.cache[dbModulePath];
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
       }
+    });
+  });
+
+  describe('9. Student Module Policy, BN/EN Round-Trip Purity, Single-Default Invariant & Legacy Layout Merge', () => {
+    it('enforces single isDefault per academic category on store add/update mutations', () => {
+      setRoleSession('admin');
+      useAppStore.setState({
+        academicClasses: [
+          { id: 'cls_6', name: 'Class 6', nameBn: 'ষষ্ঠ শ্রেণি', isDefault: true } as any,
+          { id: 'cls_7', name: 'Class 7', nameBn: 'সপ্তম শ্রেণি', isDefault: false } as any,
+        ],
+        academicSections: [
+          { id: 'sec_a', name: 'A', nameBn: 'ক', isDefault: true } as any,
+          { id: 'sec_b', name: 'B', nameBn: 'খ', isDefault: false } as any,
+        ],
+      });
+
+      // Promoting Class 7 to default MUST automatically clear Class 6 default
+      useAppStore.getState().updateAcademicClass('cls_7', { isDefault: true });
+      const classesAfterUpdate = useAppStore.getState().academicClasses;
+      expect(classesAfterUpdate.filter((c) => c.isDefault)).toHaveLength(1);
+      expect(classesAfterUpdate.find((c) => c.id === 'cls_7')?.isDefault).toBe(true);
+      expect(classesAfterUpdate.find((c) => c.id === 'cls_6')?.isDefault).toBe(false);
+
+      // Adding a new default Section C MUST clear Section A default
+      useAppStore.getState().addAcademicSection({ id: 'sec_c', name: 'C', nameBn: 'গ', isDefault: true } as any);
+      const secsAfterAdd = useAppStore.getState().academicSections;
+      expect(secsAfterAdd.filter((s) => s.isDefault)).toHaveLength(1);
+      expect(secsAfterAdd.find((s) => s.id === 'sec_c')?.isDefault).toBe(true);
+    });
+
+    it('executeSeamlessUpdateAndLayoutMerge normalizes legacy duplicate defaults, pads 1-2 digit rolls, and backfills bilingual locations non-destructively', async () => {
+      useAppStore.setState({
+        admissionYears: [
+          { id: 'yr_26', year: '2026', yearBn: '২০২৬', isDefault: true } as any,
+          { id: 'yr_25', year: '2025', yearBn: '২০২৫', isDefault: true } as any,
+        ],
+        learnedLocations: [
+          { id: 'dist_cumilla', name: 'Cumilla', nameBn: 'কুমিল্লা' } as any,
+          { id: 'upz_burichang', name: 'Burichang', nameBn: 'বুড়িচং', parentId: 'dist_cumilla' } as any,
+        ],
+        students: [
+          {
+            id: 'stu_legacy_1',
+            studentId: '2606003',
+            name: 'Nusrat Jahan',
+            nameBn: 'নুসরাত জাহান',
+            class: 'Class 6',
+            roll: '3',
+            district: 'Cumilla',
+            upazila: 'Burichang',
+          } as any,
+        ],
+      });
+
+      const driftBefore = detectLegacyLayoutOrStructureDrift();
+      expect(driftBefore.hasDrift).toBe(true);
+
+      const res = await executeSeamlessUpdateAndLayoutMerge({
+        clearServiceWorkerCache: false,
+        reloadPage: false,
+      });
+      expect(res.fixedDefaultCategories).toBeGreaterThanOrEqual(1);
+      expect(res.updatedStudents).toBe(1);
+
+      const mergedStudent = useAppStore.getState().students[0];
+      expect(mergedStudent.roll).toBe('003');
+      expect(mergedStudent.district).toBe('Cumilla');
+      expect(mergedStudent.districtBn).toBe('কুমিল্লা');
+      expect(mergedStudent.upazilaBn).toBe('বুড়িচং');
+      expect(useAppStore.getState().admissionYears.filter((y) => y.isDefault)).toHaveLength(1);
+    });
+
+    it('maps 100% of Bangla and English Excel template columns 1:1 without swapping BN and EN fields', () => {
+      for (const locale of ['bn', 'en'] as const) {
+        const defs = buildBlankStudentTemplateHeaders(locale);
+        const headers = defs.map((d) => d.header);
+        const mapped = autoDetectColumnMappings(headers);
+
+        expect(mapped.nameBn).toBe(defs.find((d) => d.key === 'nameBn')?.header);
+        expect(mapped.name).toBe(defs.find((d) => d.key === 'name')?.header);
+        expect(mapped.fatherNameBn).toBe(defs.find((d) => d.key === 'fatherNameBn')?.header);
+        expect(mapped.fatherName).toBe(defs.find((d) => d.key === 'fatherName')?.header);
+        expect(mapped.motherNameBn).toBe(defs.find((d) => d.key === 'motherNameBn')?.header);
+        expect(mapped.motherName).toBe(defs.find((d) => d.key === 'motherName')?.header);
+        expect(mapped.guardianName).toBe(defs.find((d) => d.key === 'guardianName')?.header);
+        expect(mapped.guardianNameEn).toBe(defs.find((d) => d.key === 'guardianNameEn')?.header);
+        expect(mapped.villageBn).toBe(defs.find((d) => d.key === 'villageBn')?.header);
+        expect(mapped.village).toBe(defs.find((d) => d.key === 'village')?.header);
+        expect(mapped.dateOfBirth).toBe(defs.find((d) => d.key === 'dateOfBirth')?.header);
+      }
+    });
+
+    it('extracts both Bangla & English names simultaneously in Smart Import and unwraps markdown JSON fences cleanly', () => {
+      const dualText = [
+        'নিবন্ধিত ব্যক্তির নাম: তানভীর আহমেদ',
+        "Registered Person's Name: Tanvir Ahmed",
+        'পিতার নাম: আবুল কালাম',
+        "Father's Name: Abul Kalam",
+        'মাতার নাম: রোকেয়া বেগম',
+        "Mother's Name: Rokeya Begum",
+        'জন্ম নিবন্ধন নম্বর: 20131912345678901',
+        'জন্ম তারিখ: 14/08/2013',
+        'শ্রেণি রোল: ৯',
+      ].join('\n');
+
+      const parsed = parseResultText(dualText);
+      expect(parsed.nameBn).toBe('তানভীর আহমেদ');
+      expect(parsed.name).toBe('Tanvir Ahmed');
+      expect(parsed.fatherNameBn).toBe('আবুল কালাম');
+      expect(parsed.fatherName).toBe('Abul Kalam');
+      expect(parsed.motherNameBn).toBe('রোকেয়া বেগম');
+      expect(parsed.motherName).toBe('Rokeya Begum');
+      expect(parsed.birthRegistrationNo).toBe('20131912345678901');
+      expect(parsed.dateOfBirth).toBe('2013-08-14');
+      expect(parsed.roll).toBe('009');
+
+      const fencedJson = '```json\n{"schemaVersion":"2.0.0","records":[{"nameBn":"সাদিয়া আক্তার","name":"Sadia Akter","roll":"2"}]}\n```';
+      const validated = parseAndValidateSmartImportJson(fencedJson);
+      expect(validated.valid).toBe(true);
+      expect(validated.records[0].roll).toBe('002');
+      expect(validated.records[0].nameBn).toBe('সাদিয়া আক্তার');
+    });
+
+    it('builds official verification attestation rows including Father, Mother, and Guardian BN/EN names, NID, and DOB', () => {
+      const synStudent: any = {
+        id: 'stu_verif_1',
+        studentId: '2606012',
+        nameBn: 'মাহমুদুল হাসান',
+        name: 'Mahmudul Hasan',
+        birthRegistrationNo: '20121234567890123',
+        dateOfBirth: '2012-04-10',
+        class: 'Class 6',
+        roll: '012',
+        fatherNameBn: 'কামরুল হাসান',
+        fatherName: 'Kamrul Hasan',
+        fatherNid: '1980123456789',
+        fatherDob: '1980-01-15',
+        motherNameBn: 'সালমা খাতুন',
+        motherName: 'Salma Khatun',
+        motherNid: '1985123456789',
+        motherDob: '1985-06-20',
+        guardianRelation: 'পিতা',
+        guardianName: 'কামরুল হাসান',
+        guardianNameEn: 'Kamrul Hasan',
+        guardianNid: '1980123456789',
+        guardianDob: '1980-01-15',
+      };
+
+      const rowsBn = buildOfficialStudentVerificationRows(synStudent, true);
+      const keys = rowsBn.map((r) => r.key);
+      expect(keys).toEqual(
+        expect.arrayContaining([
+          'studentId',
+          'nameBn',
+          'name',
+          'birthRegistrationNo',
+          'dateOfBirth',
+          'fatherNameBn',
+          'fatherName',
+          'fatherNid',
+          'fatherDob',
+          'motherNameBn',
+          'motherName',
+          'motherNid',
+          'motherDob',
+          'guardianName',
+          'guardianNameEn',
+          'guardianNid',
+          'guardianDob',
+        ])
+      );
     });
   });
 });

@@ -13,13 +13,14 @@ import { StudentEnrollmentModal } from '../components/StudentEnrollmentModal';
 import { AddStudentHubModal } from '../components/AddStudentHubModal';
 import { SmartImportModal } from '../components/SmartImportModal';
 import { StudentProfileModal } from '../components/StudentProfileModal';
-import { generateStudentId } from '../utils/generateId';
+import { generateStudentId, formatRollRRR } from '../utils/generateId';
 import { normalizeClassName, normalizeGroupName, normalizeSectionName, normalizeSession } from '../utils/classNormalizer';
 import { extractDobFromRow, parseExcelDate } from '../utils/dateNormalizer';
 import { processAsyncBatch } from '../utils/asyncBatch';
 import { calculateStudentDataCompletion } from '../utils/studentCompletion';
 import { toBengaliNumber } from '../utils/bengaliUtils';
 import { notifyStudentAdded, notifyStudentUpdated, toast } from '../utils/toast';
+import { buildBlankStudentTemplateHeaders, normalizeBnDigitsToAscii } from '../utils/studentFieldRegistry';
 import * as XLSX from 'xlsx';
 
 const AdmissionEnrollment = () => {
@@ -115,29 +116,15 @@ const AdmissionEnrollment = () => {
   };
 
   const downloadSampleExcel = () => {
-    const defaultGroup = groupsList.find(g => g.isDefault)?.name || 'প্রযোজ্য নয়';
-    const defaultSection = sectionsList.find(s => s.isDefault)?.name || 'প্রযোজ্য নয়';
-
-    const wsData = [
-      ['Student ID', 'Form No', 'Application Date', 'Session', 'Class', 'Group', 'Section', 'Roll', 'Name (English)', 'Name (Bangla)', 
-       'Birth Registration No', 'Date of Birth', 'Gender', 'Religion', 'Nationality', 'Blood Group',
-       'Permanent Village', 'Permanent Post Office', 'Permanent Upazila', 'Permanent District',
-       'Present Village', 'Present Post Office', 'Present Upazila', 'Present District',
-       'Father Name (English)', 'Father Name (Bangla)', 'Father NID', 'Father Mobile', 'Father Profession',
-       'Mother Name (English)', 'Mother Name (Bangla)', 'Mother NID', 'Mother Mobile', 'Mother Profession',
-       'Parents Status', 'Previous School', 'Previous Class', 'Admission Payment', 'Payment Method', 'Transaction No'],
-      ['', '1001', '2026-01-01', '2026', '6', defaultGroup, defaultSection, '1', 'John Doe', 'জন ডো', 
-       '12345678901234567', '2010-05-15', 'Male', 'Islam', 'বাংলাদেশি', 'A+',
-       'নাঙ্গলকোট', 'নাঙ্গলকোট', 'নাঙ্গলকোট', 'কুমিল্লা',
-       'নাঙ্গলকোট', 'নাঙ্গলকোট', 'নাঙ্গলকোট', 'কুমিল্লা',
-       'Richard Doe', 'রিচার্ড ডো', '9876543210', '01700000000', 'Business',
-       'Jane Doe', 'জেন ডো', '1234567890', '01800000000', 'Housewife',
-       'দুজনেই জীবিত', 'Sample Primary School', '5', '1000', 'বিকাশ', 'TRX123456']
-    ];
-    const ws = XLSX.utils.aoa_to_sheet(wsData);
+    const headerDefs = buildBlankStudentTemplateHeaders(language === 'bn' ? 'bn' : 'en');
+    const ws = XLSX.utils.aoa_to_sheet([headerDefs.map((h) => h.header)]);
+    ws['!cols'] = headerDefs.map((h) => ({
+      wch: Math.max(16, h.header.length + 4),
+      ...(h.textFormat ? { z: '@' } : {}),
+    }));
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Sample');
-    XLSX.writeFile(wb, 'student_enrollment_import_format.xlsx');
+    XLSX.utils.book_append_sheet(wb, ws, isBn ? 'শিক্ষার্থী_তালিকা' : 'Students_Template');
+    XLSX.writeFile(wb, `biddalok_student_template_${language}.xlsx`);
   };
 
   const handleDirectExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -181,72 +168,102 @@ const AdmissionEnrollment = () => {
           const rawSection = getValue(row, ['Section', 'শাখা']) || defaultSection;
           const normalizedSection = normalizeSectionName(String(rawSection), sectionsList, defaultSection);
 
-          const resolvedRoll = getValue(row, ['Roll', 'রোল']) || String(index + 1);
+          const rawRollDigits = normalizeBnDigitsToAscii(getValue(row, ['Class Roll (001-999)', 'Roll', 'শ্রেণি রোল (০০১-৯৯৯)', 'রোল'])).replace(/[^0-9]/g, '');
+          const resolvedRoll = rawRollDigits ? (formatRollRRR(rawRollDigits) || rawRollDigits.slice(0, 3)) : formatRollRRR(String(index + 1)) || '001';
           const rawYear = getValue(row, ['Year', 'Admission Year', 'ভর্তি সাল']) || normalizedSess;
           const fallbackId = generateStudentId(normalizedClass, studentList, {
             year: rawYear,
             session: normalizedSess,
             roll: resolvedRoll,
             academicClasses: classesList,
-          });
+          }).slice(0, 7);
           
-          const rawDob = getValue(row, ['Date of Birth', 'DOB', 'জন্ম তারিখ']);
-          let parsedDob = extractDobFromRow(row); // fallback to old logic
+          const rawDob = getValue(row, ['Date of Birth (YYYY-MM-DD)', 'Date of Birth', 'DOB', 'জন্ম তারিখ (YYYY-MM-DD)', 'জন্ম তারিখ']);
+          let parsedDob = extractDobFromRow(row);
           if (rawDob && !parsedDob) {
-            parsedDob = rawDob;
+            parsedDob = parseExcelDate(rawDob) || rawDob;
           }
 
           const rawGender = getValue(row, ['Gender', 'Sex', 'লিঙ্গ']).toLowerCase();
-          const gender = (rawGender === 'female' || rawGender === 'মেয়ে' || rawGender === 'ছাত্রী') ? 'Female' : (rawGender === 'other' || rawGender === 'অন্যান্য') ? 'Other' : 'Male';
+          const gender = (rawGender === 'female' || rawGender === 'মেয়ে' || rawGender === 'ছাত্রী' || rawGender === 'নারী') ? 'Female' : (rawGender === 'other' || rawGender === 'অন্যান্য') ? 'Other' : 'Male';
+
+          const splitScript = (enCandidate: string, bnCandidate: string) => {
+            const hasBn = (v: string) => /[\u0980-\u09FF]/.test(v);
+            const hasEn = (v: string) => /[A-Za-z]/.test(v);
+            let en = '';
+            let bn = '';
+            if (bnCandidate && hasBn(bnCandidate) && !hasEn(bnCandidate)) bn = bnCandidate;
+            else if (enCandidate && hasBn(enCandidate) && !hasEn(enCandidate)) bn = enCandidate;
+            if (enCandidate && hasEn(enCandidate) && !hasBn(enCandidate)) en = enCandidate;
+            else if (bnCandidate && hasEn(bnCandidate) && !hasBn(bnCandidate)) en = bnCandidate;
+            return { en, bn };
+          };
+
+          const stuName = splitScript(
+            getValue(row, ['Student Name (English)', 'Name (English)', 'শিক্ষার্থীর নাম (ইংরেজি)', 'Name']),
+            getValue(row, ['Student Name (Bangla)', 'Name (Bangla)', 'শিক্ষার্থীর নাম (বাংলা)', 'বাংলা নাম'])
+          );
+          const fName = splitScript(
+            getValue(row, ["Father's Name (English)", 'Father Name (English)', 'পিতার নাম (ইংরেজি)', 'Father Name']),
+            getValue(row, ["Father's Name (Bangla)", 'Father Name (Bangla)', 'পিতার নাম (বাংলা)'])
+          );
+          const mName = splitScript(
+            getValue(row, ["Mother's Name (English)", 'Mother Name (English)', 'মাতার নাম (ইংরেজি)', 'Mother Name']),
+            getValue(row, ["Mother's Name (Bangla)", 'Mother Name (Bangla)', 'মাতার নাম (বাংলা)'])
+          );
 
           return {
             id: Date.now().toString() + index,
-            studentId: getValue(row, ['Student ID', 'ID', 'আইডি']) || fallbackId,
-            formNo: getValue(row, ['Form No', 'ফরম নং']),
-            applicationDate: parseExcelDate(getValue(row, ['Application Date'])) || new Date().toISOString().split('T')[0],
+            studentId: normalizeBnDigitsToAscii(getValue(row, ['Student ID (<=7 digits)', 'Student ID', 'শিক্ষার্থী আইডি (৭ ডিজিট)', 'ID', 'আইডি'])).replace(/[^0-9]/g, '').slice(0, 7) || fallbackId,
+            formNo: getValue(row, ['Admission Form No', 'Form No', 'ভর্তি ফরম নম্বর', 'ফরম নং']),
+            applicationDate: parseExcelDate(getValue(row, ['Application / Admission Date (YYYY-MM-DD)', 'Application Date', 'আবেদনের / ভর্তির তারিখ (YYYY-MM-DD)'])) || new Date().toISOString().split('T')[0],
             year: rawYear,
             session: normalizedSess,
             class: normalizedClass,
             group: normalizedGroup,
             section: normalizedSection,
             roll: resolvedRoll,
-            name: getValue(row, ['Name (English)', 'Name', 'নাম', 'শিক্ষার্থীর নাম']),
-            nameBn: getValue(row, ['Name (Bangla)', 'Bangla Name', 'বাংলা নাম']),
-            birthRegistrationNo: getValue(row, ['Birth Registration No', 'জন্ম নিবন্ধন', 'জন্ম নিবন্ধন নম্বর']),
+            name: stuName.en,
+            nameBn: stuName.bn,
+            birthRegistrationNo: normalizeBnDigitsToAscii(getValue(row, ['Birth Registration No (17 digits)', 'Birth Registration No', 'অনলাইন জন্ম নিবন্ধন নম্বর (১৭ ডিজিট)', 'জন্ম নিবন্ধন নম্বর'])).replace(/[^0-9]/g, '').slice(0, 17),
             dateOfBirth: parsedDob,
             gender: gender as any,
-            religion: getValue(row, ['Religion', 'ধর্ম']) || 'Islam',
-            nationality: getValue(row, ['Nationality', 'জাতীয়তা']) || 'বাংলাদেশি',
-            bloodGroup: getValue(row, ['Blood Group', 'রক্তের গ্রুপ']) || 'পরীক্ষা করা হয় নাই',
-            village: getValue(row, ['Permanent Village', 'Village', 'গ্রাম']),
-            postOffice: getValue(row, ['Permanent Post Office', 'Post Office', 'ডাকঘর']),
-            upazila: getValue(row, ['Permanent Upazila', 'Upazila', 'উপজেলা']),
-            district: getValue(row, ['Permanent District', 'District', 'জেলা']),
+            religion: getValue(row, ['Religion', 'ধর্ম']),
+            nationality: getValue(row, ['Nationality', 'জাতীয়তা']),
+            bloodGroup: getValue(row, ['Blood Group', 'রক্তের গ্রুপ']),
+            village: getValue(row, ['Permanent Village (English)', 'Permanent Village', 'স্থায়ী গ্রাম (ইংরেজি)', 'Village']),
+            villageBn: getValue(row, ['Permanent Village (Bangla)', 'স্থায়ী গ্রাম (বাংলা)']),
+            postOffice: getValue(row, ['Permanent Post Office (English)', 'Permanent Post Office', 'স্থায়ী ডাকঘর (ইংরেজি)', 'Post Office']),
+            postOfficeBn: getValue(row, ['Permanent Post Office (Bangla)', 'স্থায়ী ডাকঘর (বাংলা)']),
+            upazila: getValue(row, ['Permanent Upazila (English)', 'Permanent Upazila', 'স্থায়ী উপজেলা (ইংরেজি)', 'Upazila']),
+            upazilaBn: getValue(row, ['Permanent Upazila (Bangla)', 'স্থায়ী উপজেলা (বাংলা)']),
+            district: getValue(row, ['Permanent District (English)', 'Permanent District', 'স্থায়ী জেলা (ইংরেজি)', 'District']),
+            districtBn: getValue(row, ['Permanent District (Bangla)', 'স্থায়ী জেলা (বাংলা)']),
             isAddressSame: false,
-            presentVillage: getValue(row, ['Present Village', 'Village', 'গ্রাম']),
-            presentPostOffice: getValue(row, ['Present Post Office', 'Post Office', 'ডাকঘর']),
-            presentUpazila: getValue(row, ['Present Upazila', 'Upazila', 'উপজেলা']),
-            presentDistrict: getValue(row, ['Present District', 'District', 'জেলা']),
-            fatherName: getValue(row, ['Father Name (English)', "Father's Name (English)", "Father's Name", 'Father Name', 'পিতার নাম (ইংরেজি)', 'পিতার নাম']),
-            fatherNameBn: getValue(row, ['Father Name (Bangla)', "Father's Name (Bangla)", 'পিতার নাম (বাংলা)']),
-            fatherNid: getValue(row, ['Father NID', 'পিতার এনআইডি']),
-            fatherMobile: getValue(row, ['Father Mobile', 'Mobile', 'মোবাইল']),
-            fatherProfession: getValue(row, ['Father Profession', 'পিতার পেশা']),
-            motherName: getValue(row, ['Mother Name (English)', "Mother's Name (English)", "Mother's Name", 'Mother Name', 'মাতার নাম (ইংরেজি)', 'মাতার নাম']),
-            motherNameBn: getValue(row, ['Mother Name (Bangla)', "Mother's Name (Bangla)", 'মাতার নাম (বাংলা)']),
-            motherNid: getValue(row, ['Mother NID', 'মাতার এনআইডি']),
-            motherMobile: getValue(row, ['Mother Mobile', 'মাতার মোবাইল']),
-            motherProfession: getValue(row, ['Mother Profession', 'মাতার পেশা']),
-            parentsStatus: getValue(row, ['Parents Status', 'পিতামাতার অবস্থা']) || 'দুজনেই জীবিত',
-            prevSchoolName: getValue(row, ['Previous School', 'Previous Institution', 'Previous Educational Institution', 'পূর্ববর্তী বিদ্যালয়', 'পূর্ববর্তী শিক্ষা প্রতিষ্ঠান', 'পূর্ববর্তী প্রতিষ্ঠান', 'পূর্বের স্কুল', 'পূর্ববর্তী প্রতিষ্ঠানের নাম']),
+            presentVillage: getValue(row, ['Present Village', 'বর্তমান গ্রাম']),
+            presentPostOffice: getValue(row, ['Present Post Office', 'বর্তমান ডাকঘর']),
+            presentUpazila: getValue(row, ['Present Upazila', 'বর্তমান উপজেলা']),
+            presentDistrict: getValue(row, ['Present District', 'বর্তমান জেলা']),
+            fatherName: fName.en,
+            fatherNameBn: fName.bn,
+            fatherNid: getValue(row, ["Father's NID", 'Father NID', 'পিতার এনআইডি নম্বর', 'পিতার এনআইডি']),
+            fatherMobile: getValue(row, ["Father's Mobile", 'Father Mobile', 'পিতার মোবাইল']),
+            fatherProfession: getValue(row, ["Father's Profession", 'Father Profession', 'পিতার পেশা']),
+            motherName: mName.en,
+            motherNameBn: mName.bn,
+            motherNid: getValue(row, ["Mother's NID", 'Mother NID', 'মাতার এনআইডি নম্বর', 'মাতার এনআইডি']),
+            motherMobile: getValue(row, ["Mother's Mobile", 'Mother Mobile', 'মাতার মোবাইল']),
+            motherProfession: getValue(row, ["Mother's Profession", 'Mother Profession', 'মাতার পেশা']),
+            parentsStatus: getValue(row, ['Parents Status', 'পিতা-মাতার অবস্থা', 'পিতামাতার অবস্থা']),
+            prevSchoolName: getValue(row, ['Previous Institution', 'Previous School', 'পূর্ববর্তী শিক্ষা প্রতিষ্ঠান']),
             prevClass: getValue(row, ['Previous Class', 'পূর্ববর্তী শ্রেণি']),
-            admissionPayment: getValue(row, ['Admission Payment', 'ভর্তি ফি']),
-            paymentMethod: getValue(row, ['Payment Method', 'পেমেন্ট মেথড']) || 'নগদ / ক্যাশ',
-            transactionNo: getValue(row, ['Transaction No', 'ট্রানজেকশন নং']),
+            admissionPayment: getValue(row, ['Admission Fee', 'Admission Payment', 'ভর্তি ফি']),
+            paymentMethod: getValue(row, ['Payment Method', 'পেমেন্ট মাধ্যম']),
+            transactionNo: getValue(row, ['Transaction No', 'ট্রানজেকশন নম্বর']),
             passingYear: getValue(row, ['Passing Year', 'পাসের সন']),
-            gpa: getValue(row, ['GPA', 'জিপিএ', 'Result']),
-            registrationNo: getValue(row, ['Registration No', 'রেজিস্ট্রেশন নং']),
-            board: getValue(row, ['Board', 'বোর্ড']),
+            gpa: getValue(row, ['GPA', 'জিপিএ (GPA)', 'জিপিএ']),
+            registrationNo: getValue(row, ['Board Registration No', 'Registration No', 'বোর্ড রেজিস্ট্রেশন নম্বর', 'রেজিস্ট্রেশন নং']),
+            board: getValue(row, ['Education Board', 'Board', 'পাবলিক পরীক্ষা বোর্ড', 'বোর্ড']),
             photo: ''
           } as Student;
         },

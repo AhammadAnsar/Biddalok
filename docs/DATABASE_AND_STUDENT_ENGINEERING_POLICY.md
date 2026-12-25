@@ -1,0 +1,59 @@
+# Biddalok (বিদ্যালোক) — Permanent Database, Localization & Student Engineering Policy
+
+> **Mandatory Architectural Policy:** Every future feature, bugfix, migration, UI edit, import/export modification, or customization in Biddalok MUST strictly obey this policy without exception.
+
+---
+
+## 1. Zero-Dummy, Zero-Junk & Zero-AI-Slop Mandate
+1. **No Hardcoded or Dummy Data:** Never seed, export, template, or fall back to fake rows (`John Doe`, `জন ডো`, `Sample School`, hardcoded subject codes like `134/148`, fabricated `Male` gender, fabricated today's date as `dateOfBirth`, or default blood groups).
+2. **Human-Crafted UI Only:** Every button, label, table, and modal must serve a real operational task for school administrators and teachers. Do not add decorative badges, redundant studio toolbars inside single-student views, or vague toast messages.
+3. **Single Source of Truth Storage:** All records persist relationally through canonical IDs (`classId`, `sectionId`, `groupId`, `sessionId`, `admissionYearId`, `locationId`) across Dexie (`BiddalokDB`) on Web/PWA and SQLite (`electron/database.cjs`) on Windows Desktop.
+
+---
+
+## 2. Canonical Academic Defaults (`Academic > Class & Section`)
+1. **Single Default Invariant:** Across `admissionYears`, `academicSessions`, `academicClasses`, `academicGroups`, and `academicSections`, **at most ONE** active item per category may have `isDefault === true`. Setting a new default automatically unsets any previous default in that category.
+2. **Cross-Module Default Consumption:** Student Enrollment, Bulk Excel Import Hub, and the Student Directory (`Students.tsx`) MUST initialize from `resolveCanonicalAcademicDefaults()`. Users may freely change filters to view other cohorts or `'all'`.
+
+---
+
+## 3. Strict Bilingual Separation (Bangla vs. English Interface & Columns)
+1. **Locale-Pure UI Rendering:** When `language === 'bn'`, all dropdowns, profile fields, academic labels (`yearBn`, `nameBn`), and location hierarchies (`villageBn`, `postOfficeBn`, `unionBn`, `upazilaBn`, `districtBn`, `divisionBn`) MUST render Bangla data. When `language === 'en'`, they MUST render English data (`year`, `name`, `village`, `postOffice`, `union`, `upazila`, `district`, `division`).
+2. **Script Validation & Live Warnings:**
+   - Bangla text fields (`nameBn`, `fatherNameBn`, `motherNameBn`, Bangla address fields) MUST reject/warn immediately if English Latin characters (`[A-Za-z]`) are entered.
+   - English text fields (`name`, `fatherName`, `motherName`, `guardianNameEn`) MUST reject/warn immediately if Bangla characters (`[\u0980-\u09FF]`) are entered.
+3. **Excel Template, Import & Export Integrity:**
+   - Sample Excel templates are generated dynamically from the live `STUDENT_FIELD_REGISTRY` (all Student DB columns, pure Bangla headers in Bangla mode, pure English headers in English mode, `@` text format for IDs/BRN/NID/mobile/roll, **zero dummy rows**).
+   - Excel export MUST keep Bangla values strictly in Bangla columns and English values strictly in English columns so round-trip re-importing never swaps scripts.
+   - Confirming & saving a bulk import MUST clear staged file state so re-opening Bulk Import starts clean; closing without saving preserves unsaved staged work.
+
+---
+
+## 4. Field-Level Identifiers & Domain Constraints
+1. **Class Roll (`roll`):** Strictly `1–3` digits (`001`–`999`). Typing `1` (or `১`) automatically formats to `001`. Never exceed 3 digits.
+2. **Student ID (`studentId`):** Strictly maximum `7` ASCII digits (`YYCCRRR`). Never overflow to 8+ digits.
+3. **Online Birth Registration Number (`birthRegistrationNo`):** Strictly **exact `17` ASCII English digits (`0-9`)**. Warn immediately if `< 17`, `> 17`, or non-English digits are typed.
+4. **Blood Group (`bloodGroup`):** Must start blank (`""`) by default—never pre-select a blood group or force a conflicting value.
+5. **Deferred Address Master Learning (`para`, `houseNo`):** Free-text Para/Mohalla and House Name/Holding No must NOT mutate `masterData` on keystroke; persist new master items only when advancing to another tab or saving the form.
+6. **Fresh Enrollment Tab Reset:** Opening a new student enrollment form MUST always start on the first tab (`basic`), never on the last visited tab of a previously saved student.
+
+---
+
+## 5. Media & Document Policy (Bangladesh Govt Format `.svg` `<= 150 KB`)
+1. **In-System Cropper & `.svg` Storage:** Student photos (Bangladesh Government official passport/student aspect ratio `35mm × 45mm`) and uploaded supporting documents MUST pass through the built-in cropper/compressor and be stored as **inert `.svg` (`data:image/svg+xml;base64,...`)** strictly **`<= 150 KB` (`150,000` bytes)**. Active/executable SVG scripts or event handlers are strictly forbidden.
+
+---
+
+## 6. Student Profile, Single-Page A4 PDF & Verification Standards
+1. **Full Student Report PDF:** Must fit cleanly onto **one A4 page** with readable `Noto Serif Bengali` typography, stacked Bangla/English parent names in a single row, and combined Parent Profession + Income in a single row/column.
+2. **Assigned Curriculum Subjects:** Show only subjects actively mapped to the student's class, group, optional 4th subject, religion, and the **explicitly configured class Continuous Assessment subject** from Academic > Curriculum (never dump unchosen CA pool subjects).
+3. **Single-Student Marksheet & Progress View:** Clicking "View Marksheet" inside a Student Profile must display **only that student's marksheet and progress summary**—never mount the multi-student Result Statement Studio (`StudentMarksheetCard` studio chrome).
+4. **Official Document Verification & ID Card Tab:**
+   - Display all entered student data plus Father/Mother/Guardian Name (BN/EN), NID, and Date of Birth alongside `মিল আছে` / `মিল নেই` verification status, backed by zoomable large document preview (`Lightbox`).
+   - Provide a dedicated **ID (`আইডি`)** tab displaying the student's issued CR-80 ID card (or an honest empty state if not yet generated).
+
+---
+
+## 7. Seamless Legacy Upgrade & Layout/Structure Merge
+1. Every update must automatically migrate and reconcile legacy device state non-destructively (clearing outdated PWA caches via `skipWaiting`/`cleanupOutdatedCaches`, enforcing single academic defaults, normalizing 3-digit rolls, and backfilling bilingual location labels from `learnedLocations`).
+2. Whenever legacy layout/cache/schema drift is detected—or at the user's request—provide a 1-click **Merge Latest Layout & Structure** action that upgrades UI/schema state while preserving 100% of institutional data.

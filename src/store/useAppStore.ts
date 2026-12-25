@@ -3861,9 +3861,12 @@ export const useAppStore = create<AppState>()(
 
  academicSessions: defaultSessions,
  addAcademicSession: (sess) => {
- safePersist('academicSessions', 'sync', syncSessionToDexie(sess));
  set((state) => {
-   const next = [...(state.academicSessions || defaultSessions), sess];
+   const base = state.academicSessions || defaultSessions;
+   const next = sess.isDefault
+     ? [...base.map((s) => ({ ...s, isDefault: false })), sess]
+     : [...base, sess];
+   safePersist('academicSessions', 'sync', syncSessionsToDexie(next));
    DatabaseProvider.saveSettings('academicSessions', next).catch(e => console.warn('Desktop session sync error:', e));
    return { academicSessions: next };
  });
@@ -3872,7 +3875,13 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const currentSessions = state.academicSessions || defaultSessions;
  const oldSess = currentSessions.find(s => s.id === id);
- const newSessions = currentSessions.map((s) => (s.id === id ? { ...s, ...data } : s));
+ const newSessions = currentSessions.map((s) =>
+   s.id === id
+     ? { ...s, ...data }
+     : data.isDefault
+     ? { ...s, isDefault: false }
+     : s
+ );
  const primaryName = data.name || (oldSess ? oldSess.name : '');
 
  // Cascade session update to students
@@ -3930,9 +3939,12 @@ export const useAppStore = create<AppState>()(
 
  admissionYears: defaultAdmissionYears,
  addAdmissionYear: (yr) => {
- safePersist('admissionYears', 'sync', syncAdmissionYearToDexie(yr));
  set((state) => {
-   const next = [...(state.admissionYears || defaultAdmissionYears), yr];
+   const base = state.admissionYears || defaultAdmissionYears;
+   const next = yr.isDefault
+     ? [...base.map((y) => ({ ...y, isDefault: false })), yr]
+     : [...base, yr];
+   safePersist('admissionYears', 'sync', syncAdmissionYearsToDexie(next));
    DatabaseProvider.saveSettings('admissionYears', next).catch(e => console.warn('Desktop year sync error:', e));
    return { admissionYears: next };
  });
@@ -3941,7 +3953,13 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const currentYears = state.admissionYears || defaultAdmissionYears;
  const oldYr = currentYears.find((y) => y.id === id);
- const newYears = currentYears.map((y) => (y.id === id ? { ...y, ...data } : y));
+ const newYears = currentYears.map((y) =>
+   y.id === id
+     ? { ...y, ...data }
+     : data.isDefault
+     ? { ...y, isDefault: false }
+     : y
+ );
  const primaryYear = data.year || (oldYr ? oldYr.year : '');
 
  const updatedStudents = (state.students || []).map((s) => {
@@ -3981,9 +3999,12 @@ export const useAppStore = create<AppState>()(
 
  academicClasses: defaultClasses,
  addAcademicClass: (cls) => {
- safePersist('academicClasses', 'sync', syncClassToDexie(cls));
  set((state) => {
-   const next = [...(state.academicClasses || defaultClasses), cls];
+   const base = state.academicClasses || defaultClasses;
+   const next = cls.isDefault
+     ? [...base.map((c) => ({ ...c, isDefault: false })), cls]
+     : [...base, cls];
+   safePersist('academicClasses', 'sync', syncClassesToDexie(next));
    DatabaseProvider.saveSettings('academicClasses', next).catch(e => console.warn('Desktop classes sync error:', e));
    return { academicClasses: next };
  });
@@ -3992,7 +4013,13 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const currentClasses = state.academicClasses || defaultClasses;
  const oldCls = currentClasses.find(c => c.id === id);
- const newClasses = currentClasses.map((c) => (c.id === id ? { ...c, ...data } : c));
+ const newClasses = currentClasses.map((c) =>
+   c.id === id
+     ? { ...c, ...data }
+     : data.isDefault
+     ? { ...c, isDefault: false }
+     : c
+ );
  const newName = data.name || (oldCls ? oldCls.name : '');
  const newNameBn = data.nameBn || (oldCls ? oldCls.nameBn : '');
  const primaryName = newName || newNameBn;
@@ -4081,9 +4108,12 @@ export const useAppStore = create<AppState>()(
 
  academicGroups: defaultGroups,
  addAcademicGroup: (grp) => {
- safePersist('academicGroups', 'sync', syncGroupToDexie(grp));
  set((state) => {
-   const next = [...(state.academicGroups || defaultGroups), grp];
+   const base = state.academicGroups || defaultGroups;
+   const next = grp.isDefault
+     ? [...base.map((g) => ({ ...g, isDefault: false })), grp]
+     : [...base, grp];
+   safePersist('academicGroups', 'sync', syncGroupsToDexie(next));
    DatabaseProvider.saveSettings('academicGroups', next).catch(e => console.warn('Desktop group sync error:', e));
    return { academicGroups: next };
  });
@@ -4092,7 +4122,13 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const currentGroups = state.academicGroups || defaultGroups;
  const oldGrp = currentGroups.find(g => g.id === id);
- const newGroups = currentGroups.map((g) => (g.id === id ? { ...g, ...data } : g));
+ const newGroups = currentGroups.map((g) =>
+   g.id === id
+     ? { ...g, ...data }
+     : data.isDefault
+     ? { ...g, isDefault: false }
+     : g
+ );
  const primaryName = data.name || (oldGrp ? oldGrp.name : '');
 
  // Cascade update to students
@@ -4167,9 +4203,12 @@ export const useAppStore = create<AppState>()(
 
  academicSections: defaultSections,
  addAcademicSection: (sec) => {
- safePersist('academicSections', 'sync', syncSectionToDexie(sec));
  set((state) => {
-   const next = [...(state.academicSections || defaultSections), sec];
+   const base = state.academicSections || defaultSections;
+   const next = sec.isDefault
+     ? [...base.map((s) => ({ ...s, isDefault: false })), sec]
+     : [...base, sec];
+   safePersist('academicSections', 'sync', syncSectionsToDexie(next));
    DatabaseProvider.saveSettings('academicSections', next).catch(e => console.warn('Desktop section sync error:', e));
    return { academicSections: next };
  });
@@ -4178,7 +4217,13 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const currentSections = state.academicSections || defaultSections;
  const oldSec = currentSections.find(s => s.id === id);
- const newSections = currentSections.map((s) => (s.id === id ? { ...s, ...data } : s));
+ const newSections = currentSections.map((s) =>
+   s.id === id
+     ? { ...s, ...data }
+     : data.isDefault
+     ? { ...s, isDefault: false }
+     : s
+ );
  const primaryName = data.name || (oldSec ? oldSec.name : '');
 
  // Cascade update to students

@@ -7,6 +7,8 @@ import {
 } from 'lucide-react';
 import { toast } from '../utils/toast';
 
+import { STUDENT_FIELD_REGISTRY } from '../utils/studentFieldRegistry';
+
 export interface TargetFieldDef {
  key: keyof Student;
  labelEn: string;
@@ -16,369 +18,97 @@ export interface TargetFieldDef {
  synonyms: string[];
 }
 
-export const TARGET_FIELDS: TargetFieldDef[] = [
- // Basic Info (মৌলিক তথ্য)
- {
- key: 'name',
- labelEn: 'Name (English)',
- labelBn: 'শিক্ষার্থীর নাম (ইংরেজি)',
- category: 'basic',
- required: true,
- synonyms: ['Name (English)', 'Name', 'Student Name', 'Full Name', 'Student Full Name', 'নাম (ইংরেজি)', 'নাম', 'শিক্ষার্থীর নাম', 'শিক্ষার্থীর পূর্ণ নাম']
- },
- {
- key: 'nameBn',
- labelEn: 'Name (Bangla)',
- labelBn: 'শিক্ষার্থীর নাম (বাংলা)',
- category: 'basic',
- synonyms: ['Name (Bangla)', 'Bangla Name', 'Name (Bengali)', 'বাংলা নাম', 'নাম (বাংলা)', 'শিক্ষার্থীর নাম (বাংলা)']
- },
- {
- key: 'roll',
- labelEn: 'Roll Number',
- labelBn: 'রোল নম্বর',
- category: 'basic',
- required: true,
- synonyms: ['Roll', 'Class Roll', 'Roll No', 'Roll Number', 'রোল', 'রোল নং', 'রোল নম্বর', 'শ্রেণি রোল']
- },
- {
- key: 'studentId',
- labelEn: 'Student ID',
- labelBn: 'শিক্ষার্থী আইডি (যদি এক্সেলে থাকে)',
- category: 'basic',
- synonyms: ['Student ID', 'ID', 'StudentId', 'আইডি', 'স্টুডেন্ট আইডি', 'শিক্ষার্থী আইডি']
- },
- {
- key: 'formNo',
- labelEn: 'Form No',
- labelBn: 'ভর্তি ফরম নম্বর',
- category: 'basic',
- synonyms: ['Form No', 'Form Number', 'Admission Form No', 'ফরম নং', 'ফরম নম্বর', 'ভর্তি ফরম নং']
- },
- {
- key: 'applicationDate',
- labelEn: 'Application Date',
- labelBn: 'আবেদনের তারিখ',
- category: 'basic',
- synonyms: ['Application Date', 'Apply Date', 'Admission Date', 'আবেদনের তারিখ', 'ভর্তির তারিখ']
- },
- {
- key: 'dateOfBirth',
- labelEn: 'Date of Birth',
- labelBn: 'জন্ম তারিখ',
- category: 'basic',
- synonyms: ['Date of Birth', 'DOB', 'Birth Date', 'জন্ম তারিখ', 'জন্মতারিখ', 'জন্মদিন']
- },
- {
- key: 'birthRegistrationNo',
- labelEn: 'Birth Reg. No',
- labelBn: 'জন্ম নিবন্ধন নম্বর',
- category: 'basic',
- synonyms: ['Birth Registration No', 'Birth Reg No', 'Birth Certificate No', 'BRN', 'জন্ম নিবন্ধন', 'জন্ম নিবন্ধন নম্বর', 'জন্ম সনদ নং']
- },
- {
- key: 'gender',
- labelEn: 'Gender',
- labelBn: 'লিঙ্গ (Male/Female/Other)',
- category: 'basic',
- synonyms: ['Gender', 'Sex', 'লিঙ্গ', 'ছাত্র/ছাত্রী']
- },
- {
- key: 'religion',
- labelEn: 'Religion',
- labelBn: 'ধর্ম',
- category: 'basic',
- synonyms: ['Religion', 'ধর্ম']
- },
- {
- key: 'nationality',
- labelEn: 'Nationality',
- labelBn: 'জাতীয়তা',
- category: 'basic',
- synonyms: ['Nationality', 'জাতীয়তা', 'দেশ']
- },
- {
- key: 'bloodGroup',
- labelEn: 'Blood Group',
- labelBn: 'রক্তের গ্রুপ',
- category: 'basic',
- synonyms: ['Blood Group', 'Blood', 'রক্তের গ্রুপ']
- },
-
- // Parents Info (পিতা-মাতার তথ্য)
- {
- key: 'fatherName',
- labelEn: "Father's Name (English)",
- labelBn: 'পিতার নাম (ইংরেজি)',
- category: 'parents',
- synonyms: ['Father Name (English)', "Father's Name (English)", "Father's Name", 'Father Name', 'পিতার নাম (ইংরেজি)', 'পিতার নাম']
- },
- {
- key: 'fatherNameBn',
- labelEn: "Father's Name (Bangla)",
- labelBn: 'পিতার নাম (বাংলা)',
- category: 'parents',
- synonyms: ['Father Name (Bangla)', "Father's Name (Bangla)", 'পিতার নাম (বাংলা)']
- },
- {
- key: 'fatherNid',
- labelEn: "Father's NID",
- labelBn: 'পিতার এনআইডি নম্বর',
- category: 'parents',
- synonyms: ['Father NID', "Father's NID", 'পিতার এনআইডি', 'পিতার ভোটার আইডি', 'পিতার জাতীয় পরিচয়পত্র']
- },
- {
- key: 'fatherMobile',
- labelEn: "Father's Mobile",
- labelBn: 'পিতার মোবাইল নম্বর',
- category: 'parents',
- synonyms: ['Father Mobile', "Father's Mobile", 'Mobile', 'Mobile No', 'Phone', 'মোবাইল', 'ফোন', 'পিতার মোবাইল', 'পিতার ফোন']
- },
- {
- key: 'fatherProfession',
- labelEn: "Father's Profession",
- labelBn: 'পিতার পেশা',
- category: 'parents',
- synonyms: ['Father Profession', "Father's Profession", 'পিতার পেশা']
- },
- {
- key: 'motherName',
- labelEn: "Mother's Name (English)",
- labelBn: 'মাতার নাম (ইংরেজি)',
- category: 'parents',
- synonyms: ['Mother Name (English)', "Mother's Name (English)", "Mother's Name", 'Mother Name', 'মাতার নাম (ইংরেজি)', 'মাতার নাম']
- },
- {
- key: 'motherNameBn',
- labelEn: "Mother's Name (Bangla)",
- labelBn: 'মাতার নাম (বাংলা)',
- category: 'parents',
- synonyms: ['Mother Name (Bangla)', "Mother's Name (Bangla)", 'মাতার নাম (বাংলা)']
- },
- {
- key: 'motherNid',
- labelEn: "Mother's NID",
- labelBn: 'মাতার এনআইডি নম্বর',
- category: 'parents',
- synonyms: ['Mother NID', "Mother's NID", 'মাতার এনআইডি', 'মাতার জাতীয় পরিচয়পত্র']
- },
- {
- key: 'motherMobile',
- labelEn: "Mother's Mobile",
- labelBn: 'মাতার মোবাইল নম্বর',
- category: 'parents',
- synonyms: ['Mother Mobile', "Mother's Mobile", 'মাতার মোবাইল', 'মায়ের মোবাইল']
- },
- {
- key: 'motherProfession',
- labelEn: "Mother's Profession",
- labelBn: 'মাতার পেশা',
- category: 'parents',
- synonyms: ['Mother Profession', "Mother's Profession", 'মাতার পেশা']
- },
- {
- key: 'parentsStatus',
- labelEn: 'Parents Status',
- labelBn: 'পিতামাতার অবস্থা',
- category: 'parents',
- synonyms: ['Parents Status', 'পিতামাতার অবস্থা']
- },
-
- // Address (ঠিকানা)
- {
- key: 'village',
- labelEn: 'Permanent Village',
- labelBn: 'স্থায়ী গ্রাম',
- category: 'address',
- synonyms: ['Permanent Village', 'Village', 'গ্রাম', 'স্থায়ী গ্রাম']
- },
- {
- key: 'postOffice',
- labelEn: 'Permanent Post Office',
- labelBn: 'স্থায়ী ডাকঘর',
- category: 'address',
- synonyms: ['Permanent Post Office', 'Post Office', 'PO', 'ডাকঘর', 'স্থায়ী ডাকঘর']
- },
- {
- key: 'upazila',
- labelEn: 'Permanent Upazila',
- labelBn: 'স্থায়ী উপজেলা',
- category: 'address',
- synonyms: ['Permanent Upazila', 'Upazila', 'উপজেলা', 'স্থায়ী উপজেলা', 'থানা']
- },
- {
- key: 'district',
- labelEn: 'Permanent District',
- labelBn: 'স্থায়ী জেলা',
- category: 'address',
- synonyms: ['Permanent District', 'District', 'জেলা', 'স্থায়ী জেলা']
- },
- {
- key: 'presentVillage',
- labelEn: 'Present Village',
- labelBn: 'বর্তমান গ্রাম',
- category: 'address',
- synonyms: ['Present Village', 'বর্তমান গ্রাম']
- },
- {
- key: 'presentPostOffice',
- labelEn: 'Present Post Office',
- labelBn: 'বর্তমান ডাকঘর',
- category: 'address',
- synonyms: ['Present Post Office', 'বর্তমান ডাকঘর']
- },
- {
- key: 'presentUpazila',
- labelEn: 'Present Upazila',
- labelBn: 'বর্তমান উপজেলা',
- category: 'address',
- synonyms: ['Present Upazila', 'বর্তমান উপজেলা', 'বর্তমান থানা']
- },
- {
- key: 'presentDistrict',
- labelEn: 'Present District',
- labelBn: 'বর্তমান জেলা',
- category: 'address',
- synonyms: ['Present District', 'বর্তমান জেলা']
- },
-
- // Previous Education & Payment (পূর্ববর্তী প্রতিষ্ঠান ও পেমেন্ট)
- {
- key: 'prevSchoolName',
- labelEn: 'Previous School',
- labelBn: 'পূর্ববর্তী শিক্ষা প্রতিষ্ঠান',
- category: 'education_payment',
- synonyms: ['Previous School', 'Prev School', 'Previous Institution', 'Previous Educational Institution', 'পূর্ববর্তী বিদ্যালয়', 'পূর্বের স্কুল', 'পূর্ববর্তী প্রতিষ্ঠানের নাম', 'পূর্ববর্তী শিক্ষা প্রতিষ্ঠান', 'পূর্ববর্তী প্রতিষ্ঠান', 'পূর্বের প্রতিষ্ঠান']
- },
- {
- key: 'prevClass',
- labelEn: 'Previous Class',
- labelBn: 'পূর্ববর্তী শ্রেণি',
- category: 'education_payment',
- synonyms: ['Previous Class', 'Prev Class', 'পূর্ববর্তী শ্রেণি', 'পূর্বের শ্রেণি']
- },
- {
- key: 'admissionPayment',
- labelEn: 'Admission Payment',
- labelBn: 'ভর্তি ফি',
- category: 'education_payment',
- synonyms: ['Admission Payment', 'Admission Fee', 'ভর্তি ফি', 'পেমেন্ট']
- },
- {
- key: 'paymentMethod',
- labelEn: 'Payment Method',
- labelBn: 'পেমেন্ট মেথড (ক্যাশ/বিকাশ/ইত্যাদি)',
- category: 'education_payment',
- synonyms: ['Payment Method', 'পেমেন্ট মেথড', 'পেমেন্টের মাধ্যম', 'পরিশোধের মাধ্যম']
- },
- {
- key: 'transactionNo',
- labelEn: 'Transaction No',
- labelBn: 'ট্রানজেকশন নম্বর (TRX ID)',
- category: 'education_payment',
- synonyms: ['Transaction No', 'TRX No', 'Txn ID', 'ট্রানজেকশন নং', 'লেনদেন নম্বর']
- },
- {
- key: 'passingYear',
- labelEn: 'Passing Year',
- labelBn: 'পাসের সন',
- category: 'education_payment',
- synonyms: ['Passing Year', 'পাসের সন', 'পাস সন']
- },
- {
- key: 'gpa',
- labelEn: 'GPA / Result',
- labelBn: 'জিপিএ / ফলাফল',
- category: 'education_payment',
- synonyms: ['GPA', 'Result', 'জিপিএ', 'ফল']
- },
- {
- key: 'registrationNo',
- labelEn: 'Registration No',
- labelBn: 'রেজিস্ট্রেশন নম্বর',
- category: 'education_payment',
- synonyms: ['Registration No', 'Reg No', 'রেজিস্ট্রেশন নং', 'রেজি নং']
- },
- {
- key: 'board',
- labelEn: 'Board',
- labelBn: 'শিক্ষা বোর্ড',
- category: 'education_payment',
- synonyms: ['Board', 'Education Board', 'বোর্ড', 'শিক্ষা বোর্ড']
- },
-
- // Academic Overrides (ঐচ্ছিক কলাম ওভাররাইড)
- {
- key: 'class',
- labelEn: 'Class (Row Override)',
- labelBn: 'শ্রেণি (এক্সেলে সারিভিত্তিক থাকলে)',
- category: 'academic',
- synonyms: ['Class', 'শ্রেণি', 'শ্রেণী']
- },
- {
- key: 'group',
- labelEn: 'Group (Row Override)',
- labelBn: 'বিভাগ (এক্সেলে সারিভিত্তিক থাকলে)',
- category: 'academic',
- synonyms: ['Group', 'বিভাগ', 'গ্রুপ']
- },
- {
- key: 'section',
- labelEn: 'Section (Row Override)',
- labelBn: 'শাখা (এক্সেলে সারিভিত্তিক থাকলে)',
- category: 'academic',
- synonyms: ['Section', 'শাখা']
- },
- {
- key: 'session',
- labelEn: 'Session (Row Override)',
- labelBn: 'শিক্ষাবর্ষ (এক্সেলে সারিভিত্তিক থাকলে)',
- category: 'academic',
- synonyms: ['Session', 'শিক্ষাবর্ষ', 'সেশন']
- },
- {
- key: 'year',
- labelEn: 'Year (Row Override)',
- labelBn: 'সাল (এক্সেলে সারিভিত্তিক থাকলে)',
- category: 'academic',
- synonyms: ['Year', 'সাল', 'ভর্তি সন']
+function mapRegistryGroupToCategory(group: string): TargetFieldDef['category'] {
+ switch (group) {
+   case 'academic':
+     return 'academic';
+   case 'parents':
+   case 'guardian':
+     return 'parents';
+   case 'address':
+     return 'address';
+   case 'previous_edu':
+   case 'facilities':
+     return 'education_payment';
+   default:
+     return 'basic';
  }
-];
+}
+
+export const TARGET_FIELDS: TargetFieldDef[] = STUDENT_FIELD_REGISTRY.filter((f) => f.writable).map((f) => ({
+ key: f.key as keyof Student,
+ labelEn: f.labelEn,
+ labelBn: f.labelBn,
+ category: mapRegistryGroupToCategory(f.group),
+ required: f.required,
+ synonyms: Array.from(new Set([f.labelBn, f.labelEn, f.key, ...(f.aliases || [])])),
+}));
+
+const normHeaderToken = (s: string) =>
+ String(s)
+   .toLowerCase()
+   .trim()
+   .replace(/[\s_\-()/:.,'"*]/g, '');
+
+const headerExplicitlySaysBangla = (raw: string) =>
+ /বাংলা|bangla|bengali|\(bn\)/i.test(raw);
+
+const headerExplicitlySaysEnglish = (raw: string) =>
+ /ইংরেজি|english|\(en\)/i.test(raw);
 
 export function autoDetectColumnMappings(headers: string[]): Record<string, string> {
  const mappings: Record<string, string> = {};
  if (!headers || !headers.length) return mappings;
 
- const normalizedHeaders = headers.map(h => ({
- original: h,
- cleaned: String(h).toLowerCase().trim().replace(/[\s_\-()\/]/g, '')
+ const specByKey = new Map(STUDENT_FIELD_REGISTRY.map((f) => [f.key, f]));
+ const usedHeaders = new Set<string>();
+ const normalizedHeaders = headers.map((h) => ({
+   original: h,
+   cleaned: normHeaderToken(h),
  }));
 
- TARGET_FIELDS.forEach(field => {
- // 1. Exact or cleaned match
- for (const syn of field.synonyms) {
- const cleanedSyn = syn.toLowerCase().trim().replace(/[\s_\-()\/]/g, '');
- const match = normalizedHeaders.find(nh => nh.cleaned === cleanedSyn);
- if (match && !Object.values(mappings).includes(match.original)) {
- mappings[field.key] = match.original;
- return;
- }
+ // Pass 1: Strict exact normalized match across ALL fields first (prevents substring hijacking of BN/EN columns)
+ for (const field of TARGET_FIELDS) {
+   for (const syn of field.synonyms) {
+     const cleanedSyn = normHeaderToken(syn);
+     if (!cleanedSyn) continue;
+     const match = normalizedHeaders.find(
+       (nh) => nh.cleaned === cleanedSyn && !usedHeaders.has(nh.original)
+     );
+     if (match) {
+       mappings[field.key as string] = match.original;
+       usedHeaders.add(match.original);
+       break;
+     }
+   }
  }
 
- // 2. Substring match (for longer strings)
- for (const syn of field.synonyms) {
- const cleanedSyn = syn.toLowerCase().trim().replace(/[\s_\-()\/]/g, '');
- if (cleanedSyn.length < 3) continue;
- const match = normalizedHeaders.find(nh => 
- (nh.cleaned.includes(cleanedSyn) || (cleanedSyn.includes(nh.cleaned) && nh.cleaned.length >= 4)) &&
- !Object.values(mappings).includes(nh.original)
- );
- if (match) {
- mappings[field.key] = match.original;
- return;
+ // Pass 2: Script-guarded substring fallback for custom external Excel headers
+ for (const field of TARGET_FIELDS) {
+   if (mappings[field.key as string]) continue;
+   const spec = specByKey.get(field.key as string);
+
+   for (const syn of field.synonyms) {
+     const cleanedSyn = normHeaderToken(syn);
+     if (cleanedSyn.length < 3) continue;
+
+     const match = normalizedHeaders.find((nh) => {
+       if (usedHeaders.has(nh.original)) return false;
+       if (spec?.scriptPolicy === 'en' && headerExplicitlySaysBangla(nh.original)) return false;
+       if (spec?.scriptPolicy === 'bn' && headerExplicitlySaysEnglish(nh.original)) return false;
+       return (
+         nh.cleaned.includes(cleanedSyn) ||
+         (cleanedSyn.includes(nh.cleaned) && nh.cleaned.length >= 4)
+       );
+     });
+
+     if (match) {
+       mappings[field.key as string] = match.original;
+       usedHeaders.add(match.original);
+       break;
+     }
+   }
  }
- }
- });
 
  return mappings;
 }
