@@ -307,7 +307,7 @@ export const AddStudentHubModal: React.FC<Props> = ({
  setExcelData(newData);
  };
 
- const handleConfirmSave = () => {
+ const handleConfirmSave = async () => {
  if (!excelData || excelData.length === 0) {
  toast.error(isBn ? BN_DICT['no_student_data_available'] : EN_DICT['no_student_data_available']);
  return;
@@ -320,7 +320,8 @@ export const AddStudentHubModal: React.FC<Props> = ({
  return;
  }
 
- onExcelImportSubmit(finalValid);
+ try {
+ await Promise.resolve(onExcelImportSubmit(finalValid));
  setRawRows([]);
  setRawHeaders([]);
  setColumnMappings({});
@@ -329,6 +330,10 @@ export const AddStudentHubModal: React.FC<Props> = ({
  if (fileInputRef.current) fileInputRef.current.value = '';
  toast.success(isBn ? `${finalValid.length} জন শিক্ষার্থীর তথ্য সফলভাবে সংরক্ষিত হয়েছে` : `Successfully imported ${finalValid.length} students`);
  onClose();
+ } catch (err: any) {
+ // Preserve staged import rows on failure so user can correct or retry without data loss
+ toast.error(err?.message || (isBn ? 'শিক্ষার্থী সংরক্ষণে ত্রুটি হয়েছে। আপনার স্টেজড তালিকা সুরক্ষিত আছে।' : 'Failed to save imported students. Your staged rows have been preserved.'));
+ }
  };
 
  // Mismatch status detection

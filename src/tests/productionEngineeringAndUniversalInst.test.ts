@@ -299,7 +299,7 @@ describe('5. Universal Institution Onboarding & Multi-Level Profile Architecture
     expect(needsInstitutionProfileConfirmation(useAppStore.getState().institution)).toBe(false);
   });
 
-  it('preserves canonical release version 1.1.2 without unauthorized version bumps', () => {
-    expect(APP_VERSION).toBe('1.1.2');
+  it('preserves canonical release version 1.1.3 without unauthorized version bumps', () => {
+    expect(APP_VERSION).toBe('1.1.3');
   });
 });

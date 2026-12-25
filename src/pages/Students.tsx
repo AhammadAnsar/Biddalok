@@ -32,6 +32,8 @@ import {
   findGroup,
   findSession
 } from '../utils/academicRelations';
+import { resolveCanonicalAcademicDefaults } from '../utils/academicDefaultsResolver';
+import { buildBlankStudentTemplateHeaders } from '../utils/studentFieldRegistry';
 import { toast } from '../utils/toast';
 import { checkPermission } from '../security/guard';
 import {
@@ -354,6 +356,7 @@ const Students = () => {
   const academicGroups = useAppStore(state => state.academicGroups);
   const academicSections = useAppStore(state => state.academicSections);
   const academicSessions = useAppStore(state => state.academicSessions);
+  const admissionYears = useAppStore(state => state.admissionYears);
   const updateStudent = useAppStore(state => state.updateStudent);
   const deleteStudent = useAppStore(state => state.deleteStudent);
   const bulkDeleteStudents = useAppStore(state => state.bulkDeleteStudents);
@@ -398,11 +401,23 @@ const Students = () => {
     const params = new URLSearchParams(location.search);
     return params.get('q') || '';
   });
-  const [selectedClass, setSelectedClass] = useState<string>('all');
-  const [selectedGroup, setSelectedGroup] = useState<string>('all');
-  const [selectedSection, setSelectedSection] = useState<string>('all');
-  const [selectedYear, setSelectedYear] = useState<string>('all');
-  const [selectedSession, setSelectedSession] = useState<string>('all');
+  const initialCanonicalDefaults = useMemo(
+    () =>
+      resolveCanonicalAcademicDefaults({
+        admissionYears: admissionYears || [],
+        academicSessions: academicSessions || [],
+        academicClasses: academicClasses || [],
+        academicGroups: academicGroups || [],
+        academicSections: academicSections || [],
+      }),
+    [admissionYears, academicSessions, academicClasses, academicGroups, academicSections]
+  );
+
+  const [selectedClass, setSelectedClass] = useState<string>(() => initialCanonicalDefaults.className || 'all');
+  const [selectedGroup, setSelectedGroup] = useState<string>(() => initialCanonicalDefaults.groupName || 'all');
+  const [selectedSection, setSelectedSection] = useState<string>(() => initialCanonicalDefaults.sectionName || 'all');
+  const [selectedYear, setSelectedYear] = useState<string>(() => initialCanonicalDefaults.admissionYear || 'all');
+  const [selectedSession, setSelectedSession] = useState<string>(() => initialCanonicalDefaults.sessionName || 'all');
   const [selectedGender, setSelectedGender] = useState<string>('all');
   const [selectedStatus, setSelectedStatus] = useState<'active' | 'withdrawn' | 'all'>('active');
 
@@ -573,29 +588,23 @@ const Students = () => {
       return;
     }
 
-    const exportData = filteredStudents.map((s, idx) => ({
-      'SL': idx + 1,
-      'Student ID': s.studentId,
-      'Name (English)': s.name,
-      'Name (Bangla)': s.nameBn || '',
-      'Class': s.class,
-      'Roll': s.roll,
-      'Year': s.year || '',
-      'Session': s.session || '',
-      'Gender': s.gender,
-      'Date of Birth': s.dateOfBirth || '',
-      'Father Name': s.fatherName || '',
-      'Father Mobile': s.fatherMobile || '',
-      'Mother Name': s.motherName || '',
-      'District': s.district || '',
-      'Upazila': s.upazila || '',
-      'Post Office': s.postOffice || '',
-      'Village': s.village || ''
-    }));
+    const headerDefs = buildBlankStudentTemplateHeaders(language === 'bn' ? 'bn' : 'en');
+    const headers = headerDefs.map((h) => h.header);
+    const rows = filteredStudents.map((s) =>
+      headerDefs.map((h) => {
+        const val = (s as any)[h.key];
+        if (val === undefined || val === null) return '';
+        return String(val);
+      })
+    );
 
-    const ws = XLSX.utils.json_to_sheet(exportData);
+    const ws = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+    ws['!cols'] = headerDefs.map((h) => ({
+      wch: Math.max(16, h.header.length + 4),
+      ...(h.textFormat ? { z: '@' } : {}),
+    }));
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Students');
+    XLSX.utils.book_append_sheet(wb, ws, isBn ? 'শিক্ষার্থী_তালিকা' : 'Students');
     XLSX.writeFile(wb, `Student_List_${new Date().toISOString().split('T')[0]}.xlsx`);
   };
 

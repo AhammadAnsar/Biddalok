@@ -398,6 +398,12 @@ describe('Revenue Scholarship Module Characterization & Business Rules Tests', (
       gpa: '5.00'
     };
 
+    useAuthStore.setState({
+      isAuthenticated: true,
+      activeRole: 'super_admin',
+      currentUser: { id: 'admin_test', username: 'admin', role: 'super_admin', name: 'Admin', isActive: true } as any,
+      sessionExpiresAt: Date.now() + 3600_000,
+    });
     store.addStudent(initialStudent);
 
     // Simulate update through scholarship entry modal bi-directional sync

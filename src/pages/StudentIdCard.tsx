@@ -18,6 +18,9 @@ import {
 import { notifyIdCardGenerated, toast } from '../utils/toast';
 import { generateReport } from '../services/exportService';
 import { isActiveStudent } from '../utils/studentStatus';
+import { db } from '../db/database';
+import { executeCommand } from '../store/commandBridge';
+import { useAuthStore } from '../store/useAuthStore';
 
 export const StudentIdCard: React.FC = () => {
   const {
@@ -186,11 +189,54 @@ export const StudentIdCard: React.FC = () => {
     }
   };
 
+  const recordIssuedIdCards = async (targetStudents: Student[]) => {
+    if (!targetStudents || targetStudents.length === 0) return;
+    const issuer = useAuthStore.getState().currentUser?.username || 'admin';
+    const instId = institution?.id || institution?.eiin || 'local_institution';
+    const nowIso = new Date().toISOString();
+    for (const stu of targetStudents) {
+      if (!stu?.id) continue;
+      try {
+        const prior = await db.studentIdCardRecords.where('studentId').equals(stu.id).toArray();
+        let maxRev = 0;
+        for (const p of prior) {
+          maxRev = Math.max(maxRev, Number(p.revision || 0));
+          if (p.status === 'active') {
+            const superseded = { ...p, status: 'reissued' as const };
+            await db.studentIdCardRecords.put(superseded);
+            try { await executeCommand('insertOrReplace', 'studentIdCardRecords', superseded); } catch {}
+          }
+        }
+        const nextRev = maxRev + 1;
+        const record = {
+          id: `idc_${stu.id}_v${nextRev}_${Date.now()}`,
+          studentId: stu.id,
+          publicStudentId: stu.studentId || '',
+          institutionId: instId,
+          cardNumber: `${stu.studentId || stu.id}-V${nextRev}`,
+          status: 'active' as const,
+          issuedAt: nowIso,
+          issuedBy: issuer,
+          revision: nextRev,
+          session: stu.session || stu.year || '',
+          className: stu.class || '',
+          studentSnapshot: { ...stu },
+          settingsSnapshot: { ...settings },
+        };
+        await db.studentIdCardRecords.put(record);
+        try { await executeCommand('insertOrReplace', 'studentIdCardRecords', record); } catch {}
+      } catch {
+        // non-fatal if indexedDB unavailable
+      }
+    }
+  };
+
   const handleDownloadSinglePdf = async () => {
     if (!currentPreviewStudent) return;
     setIsGeneratingPdf(true);
     try {
       await downloadSingleIdCardPdf(currentPreviewStudent, institution, settings);
+      await recordIssuedIdCards([currentPreviewStudent]);
       notifyIdCardGenerated(currentPreviewStudent.nameBn || currentPreviewStudent.name);
     } catch (err) {
       console.error('Failed to export single PDF:', err);
@@ -204,6 +250,7 @@ export const StudentIdCard: React.FC = () => {
     if (!currentPreviewStudent) return;
     try {
       await downloadSingleIdCardPng(currentPreviewStudent, institution, settings, side);
+      await recordIssuedIdCards([currentPreviewStudent]);
       notifyIdCardGenerated(`${currentPreviewStudent.nameBn || currentPreviewStudent.name} (${side === 'front' ? 'সামনের পাশ' : 'পেছনের পাশ'})`);
     } catch (err) {
       console.error('Failed to export PNG:', err);
@@ -212,6 +259,10 @@ export const StudentIdCard: React.FC = () => {
   };
 
   const handlePrint = () => {
+    const targets = currentPreviewStudent ? [currentPreviewStudent] : [];
+    if (targets.length > 0) {
+      void recordIssuedIdCards(targets);
+    }
     window.print();
   };
 

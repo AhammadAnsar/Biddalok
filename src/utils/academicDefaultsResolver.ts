@@ -16,14 +16,19 @@ import {
 
 export interface ResolvedAcademicDefaults {
   admissionYearId: string;
+  admissionYear: string;
   admissionYearLabel: string;
   sessionId: string;
+  sessionName: string;
   sessionLabel: string;
   classId: string;
+  className: string;
   classLabel: string;
   groupId: string;
+  groupName: string;
   groupLabel: string;
   sectionId: string;
+  sectionName: string;
   sectionLabel: string;
   hasMissingDefaults: boolean;
   ambiguousCategories: string[];
@@ -89,14 +94,19 @@ export function resolveCanonicalAcademicDefaults(params: {
 
   return {
     admissionYearId: defYear?.id || '',
+    admissionYear: defYear?.year || '',
     admissionYearLabel: defYear ? getLocalizedAcademicLabel(defYear, lang) : '',
     sessionId: defSession?.id || '',
+    sessionName: defSession?.name || '',
     sessionLabel: defSession ? getLocalizedAcademicLabel(defSession, lang) : '',
     classId: defClass?.id || '',
+    className: defClass?.name || '',
     classLabel: defClass ? getLocalizedAcademicLabel(defClass, lang) : '',
     groupId: defGroup?.id || '',
+    groupName: defGroup?.name || '',
     groupLabel: defGroup ? getLocalizedAcademicLabel(defGroup, lang) : '',
     sectionId: defSection?.id || '',
+    sectionName: defSection?.name || '',
     sectionLabel: defSection ? getLocalizedAcademicLabel(defSection, lang) : '',
     hasMissingDefaults,
     ambiguousCategories,

@@ -1287,7 +1287,8 @@ export function filterSubjectsForStudent<
     }
   }
 
-  // 4. Filter Class 6-8 Continuous Elective Subjects (continuous_elective_6_8) when multiple exist
+  // 4. Filter Class 6-8 Continuous Elective Subjects (continuous_elective_6_8) strictly by explicit assignment
+  // Gap #7: Never guess from entered marks, hardcoded 134/148, or first-two slice when no explicit selection exists.
   const continuousElectives = filtered.filter(
     s => s.electiveGroupId === 'continuous_elective_6_8'
   );
@@ -1300,19 +1301,6 @@ export function filterSubjectsForStudent<
     if (matchedExplicitCa) {
       filtered = filtered.filter(
         s => s.electiveGroupId !== 'continuous_elective_6_8' || s === matchedExplicitCa
-      );
-    } else if (continuousElectives.length > 2) {
-      const enteredContElectives = examResultsForStudent?.length
-        ? continuousElectives.filter(ce => hasEnteredMarkFor(ce))
-        : [];
-      const chosenContElectives =
-        enteredContElectives.length > 0
-          ? enteredContElectives
-          : continuousElectives.filter(ce => ['134', '148'].includes(getSubCode(ce)));
-      const finalContElectives =
-        chosenContElectives.length > 0 ? chosenContElectives : continuousElectives.slice(0, 2);
-      filtered = filtered.filter(
-        s => s.electiveGroupId !== 'continuous_elective_6_8' || finalContElectives.includes(s)
       );
     }
   }

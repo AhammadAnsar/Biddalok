@@ -15,6 +15,7 @@ export interface IssuedStudentIdCardRecord {
   status: 'active' | 'revoked' | 'reissued';
   issuedAt: string;
   revision: number;
+  studentSnapshot?: Student;
   settingsSnapshot?: any;
 }
 
@@ -140,7 +141,7 @@ export const StudentProfileIdCardTab: React.FC<Props> = ({ student, isBn, onNavi
       <div className="flex flex-col sm:flex-row items-center justify-center gap-6 py-4 bg-slate-50 rounded-xl border border-slate-200/80">
         <div className="shadow-md rounded-lg overflow-hidden">
           <Format1StudentCard
-            student={student}
+            student={issuedCard.studentSnapshot || student}
             institution={institution}
             settings={effectiveSettings}
             side={side}

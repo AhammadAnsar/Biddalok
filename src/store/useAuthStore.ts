@@ -4,6 +4,7 @@ import { User, Role } from '../types';
 import { isDesktopApp } from './sqliteBridge';
 import { useAppStore } from './useAppStore';
 import { DatabaseProvider } from '../db/DatabaseProvider';
+import { db as dexieDb } from '../db/database';
 import { generateSalt, hashPassword, verifyPassword } from '../utils/security';
 import { validatePassword } from '../security/passwordPolicy';
 import { recordAuditEvent } from '../security/auditLog';
@@ -224,6 +225,44 @@ function selectNewerAdminAuth(
   return a;
 }
 
+function isMissingIdbError(err: unknown): boolean {
+  const msg = String((err as any)?.message || '') + ' ' + String((err as any)?.inner?.message || '');
+  return (err as any)?.name === 'MissingAPIError' || msg.includes('MissingAPIError') || msg.includes('IndexedDB API missing');
+}
+
+async function readCanonicalDexieAdminAuth(): Promise<StoredLocalAdminAuth | null> {
+  if (typeof indexedDB !== 'undefined') {
+    try {
+      const row = await dexieDb.systemSettings.get('localAdminAuthBackup');
+      if (row && typeof row.value === 'string') {
+        const parsed = JSON.parse(row.value);
+        return isValidAdminAuthRecord(parsed) ? parsed : null;
+      }
+      return null;
+    } catch (err) {
+      if (!isMissingIdbError(err)) throw err;
+    }
+  }
+  const vault = await readIdbAuthVault();
+  return vault && isValidAdminAuthRecord(vault.localAdminAuth) ? vault.localAdminAuth : null;
+}
+
+async function writeCanonicalDexieAdminAuth(record: StoredLocalAdminAuth): Promise<void> {
+  if (typeof indexedDB !== 'undefined') {
+    try {
+      await dexieDb.systemSettings.put({
+        key: 'localAdminAuthBackup',
+        value: JSON.stringify(record),
+        updatedAt: record.updatedAt || new Date().toISOString(),
+      });
+      return;
+    } catch (err) {
+      if (!isMissingIdbError(err)) throw err;
+    }
+  }
+  await DatabaseProvider.saveSettings('localAdminAuthBackup', record);
+}
+
 /**
  * Resolves the SINGLE canonical authoritative local admin credential.
  * Once a durable canonical credential exists in Dexie systemSettings or IDB vault,
@@ -237,10 +276,7 @@ async function resolveCanonicalLocalAdminAuth(
   let durableReadFailed = false;
 
   try {
-    const backup = await DatabaseProvider.getSettings('localAdminAuthBackup');
-    if (isValidAdminAuthRecord(backup)) {
-      dexieRec = backup;
-    }
+    dexieRec = await readCanonicalDexieAdminAuth();
   } catch {
     durableReadFailed = true;
   }
@@ -281,8 +317,8 @@ async function saveHashedLocalAdminAuth(
   // Compute monotonic revision across all stores so the new credential strictly supersedes any older hash
   let currentMaxRev = 0;
   try {
-    const existingDexie = await DatabaseProvider.getSettings('localAdminAuthBackup');
-    if (isValidAdminAuthRecord(existingDexie) && typeof existingDexie.revision === 'number') {
+    const existingDexie = await readCanonicalDexieAdminAuth();
+    if (existingDexie && typeof existingDexie.revision === 'number') {
       currentMaxRev = Math.max(currentMaxRev, existingDexie.revision);
     }
   } catch {}
@@ -313,9 +349,9 @@ async function saveHashedLocalAdminAuth(
   });
 
   if (typeof indexedDB !== 'undefined') {
-    await DatabaseProvider.saveSettings('localAdminAuthBackup', record);
+    await writeCanonicalDexieAdminAuth(record);
     // Durable read-back verification from authoritative storage
-    const readBack = await DatabaseProvider.getSettings('localAdminAuthBackup');
+    const readBack = await readCanonicalDexieAdminAuth();
     if (
       !isValidAdminAuthRecord(readBack) ||
       readBack.passHash !== passHash ||
@@ -326,7 +362,7 @@ async function saveHashedLocalAdminAuth(
     }
   } else {
     try {
-      await DatabaseProvider.saveSettings('localAdminAuthBackup', record);
+      await writeCanonicalDexieAdminAuth(record);
     } catch {
       // Pure Node unit test without IndexedDB
     }

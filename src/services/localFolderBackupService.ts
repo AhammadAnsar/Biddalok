@@ -306,19 +306,24 @@ export async function writeVerifiedLocalFolderBackup(params: {
       // First backup in this folder
     }
 
-    // Deduplicate media blobs by SHA-256 (unchanged blobs are NOT rewritten!)
+    // Key-aware blob deduplication: namespace blob filename by non-reversible key fingerprint
+    // so changing passphrase NEVER reuses an attachment encrypted under an older passphrase
+    // and NEVER overwrites blobs needed by prior verified generations.
+    const keyFingerprint = (await sha256Hex(`biddalok-blob-key-v2:${safeInstId}:${passphrase}`)).slice(0, 16);
     const blobHashes: string[] = [];
+    const expectedBlobVerifications: Array<{ blobFileName: string; plaintextHash: string }> = [];
     const payloadClone: Record<string, unknown> = { ...params.payload };
     const mediaFiles = payloadClone.mediaFiles as Record<string, string> | undefined;
     if (mediaFiles && typeof mediaFiles === 'object') {
-      const mediaRefs: Record<string, string> = {};
+      const mediaRefs: Record<string, { hash: string; blobFile: string }> = {};
       for (const [mediaKey, mediaContent] of Object.entries(mediaFiles)) {
         if (typeof mediaContent !== 'string' || !mediaContent) continue;
         const hash = await sha256Hex(mediaContent);
-        mediaRefs[mediaKey] = hash;
-        blobHashes.push(hash);
+        const blobFileName = `${keyFingerprint}_${hash}.enc`;
+        mediaRefs[mediaKey] = { hash, blobFile: blobFileName };
+        blobHashes.push(blobFileName);
+        expectedBlobVerifications.push({ blobFileName, plaintextHash: hash });
 
-        const blobFileName = `${hash}.enc`;
         let blobExists = false;
         try {
           await blobsDir.getFileHandle(blobFileName);
@@ -360,7 +365,7 @@ export async function writeVerifiedLocalFolderBackup(params: {
     await snapWritable.write(encryptedContent);
     await snapWritable.close();
 
-    // 2. MANDATORY READ-BACK & DECRYPT VERIFICATION BEFORE PUBLISHING MANIFEST
+    // 2. MANDATORY READ-BACK & DECRYPT VERIFICATION OF SNAPSHOT + EVERY REFERENCED BLOB BEFORE PUBLISHING MANIFEST
     const readBackText = await (await snapHandle.getFile()).text();
     const actualHash = await sha256Hex(readBackText);
     if (actualHash !== expectedHash) {
@@ -370,6 +375,15 @@ export async function writeVerifiedLocalFolderBackup(params: {
     const parsedCheck = JSON.parse(decryptedCheck);
     if (parsedCheck.generation !== generation || parsedCheck.institutionId !== safeInstId) {
       throw new Error('ব্যাকআপ ডিক্রিপশন রিড-ব্যাক যাচাইকরণ ব্যর্থ হয়েছে।');
+    }
+    for (const check of expectedBlobVerifications) {
+      const bf = await blobsDir.getFileHandle(check.blobFileName);
+      const encBlob = await (await bf.getFile()).text();
+      const decBlob = await decryptBackup(encBlob, passphrase);
+      const decHash = await sha256Hex(decBlob);
+      if (decHash !== check.plaintextHash) {
+        throw new Error(`সংযুক্তি ব্লব রিড-ব্যাক যাচাইকরণ ব্যর্থ হয়েছে: ${check.blobFileName}`);
+      }
     }
 
     // 3. Publish updated manifest ONLY AFTER verified read-back
@@ -483,10 +497,19 @@ export async function readVerifiedLocalFolderBackup(params: {
     if (payload.dedupMediaRefs && typeof payload.dedupMediaRefs === 'object') {
       const blobsDir = await instDir.getDirectoryHandle('blobs');
       const restoredMedia: Record<string, string> = {};
-      for (const [mediaKey, hash] of Object.entries(payload.dedupMediaRefs as Record<string, string>)) {
-        const blobHandle = await blobsDir.getFileHandle(`${hash}.enc`);
+      for (const [mediaKey, ref] of Object.entries(payload.dedupMediaRefs as Record<string, any>)) {
+        const blobFile = typeof ref === 'string' ? `${ref}.enc` : String(ref?.blobFile || `${ref?.hash}.enc`);
+        const expectedPlainHash = typeof ref === 'string' ? ref : String(ref?.hash || '');
+        const blobHandle = await blobsDir.getFileHandle(blobFile);
         const encBlob = await (await blobHandle.getFile()).text();
-        restoredMedia[mediaKey] = await decryptBackup(encBlob, params.passphrase);
+        const plainBlob = await decryptBackup(encBlob, params.passphrase);
+        if (expectedPlainHash) {
+          const actualPlainHash = await sha256Hex(plainBlob);
+          if (actualPlainHash !== expectedPlainHash) {
+            throw new Error(`সংযুক্তি ফাইলের অখণ্ডতা যাচাইকরণ ব্যর্থ হয়েছে: ${mediaKey}`);
+          }
+        }
+        restoredMedia[mediaKey] = plainBlob;
       }
       payload.mediaFiles = restoredMedia;
       delete payload.dedupMediaRefs;

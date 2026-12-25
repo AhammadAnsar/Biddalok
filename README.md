@@ -217,7 +217,7 @@ npm run smoke:prod  # Headless Chromium production startup, onboarding, login & 
 npm run electron:build:win
 node scripts/generate-release-artifacts.cjs
 ```
-Outputs are written to `release/` (`Setup .exe`, `CHECKSUMS.sha256`, `release-manifest.json`, `SBOM.json`, `BUILD_PROVENANCE.json`). Community Windows builds are currently **unsigned** (no Authenticode certificate configured); verify SHA-256 checksums before installation. See [docs/RELEASE_NOTES_v1.1.2.md](./docs/RELEASE_NOTES_v1.1.2.md).
+Outputs are written to `release/` (`Setup .exe`, `CHECKSUMS.sha256`, `release-manifest.json`, `SBOM.json`, `BUILD_PROVENANCE.json`). Community Windows builds are currently **unsigned** (no Authenticode certificate configured); verify SHA-256 checksums before installation. See [docs/RELEASE_NOTES_v1.1.3.md](./docs/RELEASE_NOTES_v1.1.3.md).
 
 ---
 
@@ -238,7 +238,7 @@ Outputs are written to `release/` (`Setup .exe`, `CHECKSUMS.sha256`, `release-ma
 | [docs/WEBSITE_DEPLOYMENT_GUIDE.md](./docs/WEBSITE_DEPLOYMENT_GUIDE.md) | Dual-mode institutional website publishing (GitHub/Cloudflare Pages & Node.js) |
 | [docs/FINAL_OSS_READINESS_REPORT.md](./docs/FINAL_OSS_READINESS_REPORT.md) | Security remediation evidence, CI/CD & Dependabot PR review, verification gates |
 | [docs/LICENSE_DECISION_REPORT.md](./docs/LICENSE_DECISION_REPORT.md) · [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) | Full dependency/asset license audit, third-party attributions, and `Apache-2.0` vs. `AGPL-3.0-or-later` comparison |
-| [docs/RELEASE_NOTES_v1.1.2.md](./docs/RELEASE_NOTES_v1.1.2.md) | Latest v1.1.2 release notes, remediation evidence, installer checksums, upgrade notes |
+| [docs/RELEASE_NOTES_v1.1.3.md](./docs/RELEASE_NOTES_v1.1.3.md) | Latest v1.1.3 release notes, remediation evidence, installer checksums, upgrade notes |
 | [docs/PILOT_FEEDBACK_FRAMEWORK.md](./docs/PILOT_FEEDBACK_FRAMEWORK.md) | Privacy-preserving institutional pilot & outcome evaluation protocol |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) · [docs/GOOD_FIRST_ISSUES.md](./docs/GOOD_FIRST_ISSUES.md) | Contribution workflow, coding conventions, and verified open issues |
 | [SECURITY.md](./SECURITY.md) · [PRIVACY.md](./PRIVACY.md) | Vulnerability reporting, security controls, and student data protection |

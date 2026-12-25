@@ -17,6 +17,7 @@ import { slugifyLocationId } from '../utils/locationUtils';
 import { uploadDocumentSecurely } from '../utils/apiClient';
 import { translations, TranslationKey } from '../locales';
 import { linkStudentIds, findClass, findSection, findGroup, findSession } from '../utils/academicRelations';
+import { resolveCanonicalAcademicDefaults } from '../utils/academicDefaultsResolver';
 import { useMasterData } from '../hooks/useMasterData';
 import { toCapitalEachWord, toBengaliNumber } from '../utils/bengaliUtils';
 import { calculateStudentDataCompletion } from '../utils/studentCompletion';
@@ -439,15 +440,21 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
         // silent
       }
 
-      const defaultClass = (academicClasses || []).find(c => c.isDefault)?.name || (academicClasses || [])[0]?.name || '';
-      const defaultGroup = (academicGroups || []).find(g => g.isDefault)?.name || (academicGroups || [])[0]?.name || '';
-      const defaultSection = (academicSections || []).find(s => s.isDefault)?.name || (academicSections || [])[0]?.name || '';
+      const canonicalDefaults = resolveCanonicalAcademicDefaults({
+        admissionYears: admissionYears || [],
+        academicSessions: academicSessions || [],
+        academicClasses: academicClasses || [],
+        academicGroups: academicGroups || [],
+        academicSections: academicSections || [],
+      });
 
-      const defaultAdmissionYearItem = (admissionYears || []).find(y => y.isDefault) || (admissionYears || [])[0];
-      const defaultSessionItem = (academicSessions || []).find(s => s.isDefault) || (academicSessions || [])[0];
+      const defaultClass = canonicalDefaults.className || '';
+      const defaultGroup = canonicalDefaults.groupName || '';
+      const defaultSection = canonicalDefaults.sectionName || '';
+
       const currentYr = new Date().getFullYear().toString();
-      const defaultYr = defaultAdmissionYearItem?.year || institution?.defaultYear || currentYr;
-      const defaultSess = defaultSessionItem?.name || institution?.defaultSession || defaultYr;
+      const defaultYr = canonicalDefaults.admissionYear || institution?.defaultYear || currentYr;
+      const defaultSess = canonicalDefaults.sessionName || institution?.defaultSession || defaultYr;
 
       const autoPrevYear = resolvePrevPassingYearFromDb(
         defaultSess || defaultYr,

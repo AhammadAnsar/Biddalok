@@ -223,6 +223,13 @@ describe('Curriculum Lifecycle, Single-Active CA Invariant, Migration & Pass-Log
     const deletedId = targetSub!.id;
     const deletedKey = computeCanonicalCurriculumMappingKey(targetSub!);
 
+    const { useAuthStore } = await import('../store/useAuthStore');
+    useAuthStore.setState({
+      isAuthenticated: true,
+      activeRole: 'super_admin',
+      currentUser: { id: 'admin_test', username: 'admin', role: 'super_admin', name: 'Admin', isActive: true } as any,
+      sessionExpiresAt: Date.now() + 3600_000,
+    });
     await recordCurriculumMappingTombstones([deletedId, deletedKey]);
     const remainingMappings = initial.curriculumMappings.filter(m => m.id !== deletedId);
     const tombstones = await getCurriculumMappingTombstones();

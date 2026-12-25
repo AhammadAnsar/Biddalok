@@ -2502,6 +2502,7 @@ export const useAppStore = create<AppState>()(
 
  students: [],
  addStudent: (student) => {
+ assertPermission('students:create', 'Add Student');
  set((state) => {
  const mergeMasterEntries = (
  existing: MasterLookupItem[],

@@ -578,7 +578,7 @@ describe('Master Remediation & Release Gate Regression Suite (C-01..C-10, CR-01.
         dirHandle: mockDir,
         institutionId: 'inst_001',
         schemaVersion: 21,
-        appVersion: '1.1.2',
+        appVersion: '1.1.3',
         passphrase,
         payload: {
           students: [{ id: 'stu_1', studentId: '2606001', name: 'Synthetic Student' }],
@@ -659,7 +659,7 @@ describe('Master Remediation & Release Gate Regression Suite (C-01..C-10, CR-01.
         institutionId: 'inst_drive_01',
         deviceId: 'dev_01',
         schemaVersion: 21,
-        appVersion: '1.1.2',
+        appVersion: '1.1.3',
         passphrase: 'Drive-Recovery-Pass-2026!',
         payload: { students: [{ id: 'stu_d1', studentId: '2606010', name: 'Drive Student' }] },
         fetchImpl: mockFetch,
@@ -727,6 +727,193 @@ describe('Master Remediation & Release Gate Regression Suite (C-01..C-10, CR-01.
       const brnCol = enHeaders.find(h => h.key === 'birthRegistrationNo');
       expect(brnCol).toBeDefined();
       expect(brnCol?.textFormat).toBe(true);
+    });
+  });
+
+  describe('8. Independent Recheck Blockers (R-01, R-02, R-03) & Gaps #2/#3/#4 Safety Assertions', () => {
+    it('R-01: browser commandBridge blocks teacher deletion/mutation of published or unverified exam results and allows draft', async () => {
+      setRoleSession('teacher');
+      const pubRow = { id: 'syn_pub_mark', examId: 'syn_published', studentId: 'syn_student', subjectId: 'syn_subject', marks: 42 } as any;
+      const draftRow = { id: 'syn_draft_mark', examId: 'syn_draft', studentId: 'syn_student', subjectId: 'syn_subject', marks: 55 } as any;
+      const missingRow = { id: 'syn_missing_mark', examId: 'syn_unknown_exam', studentId: 'syn_student', subjectId: 'syn_subject', marks: 33 } as any;
+
+      await db.examResults.bulkPut([pubRow, draftRow, missingRow]);
+      useAppStore.setState({
+        examTerms: [
+          { id: 'syn_published', name: 'Published Term', status: 'published' } as any,
+          { id: 'syn_draft', name: 'Draft Term', status: 'draft' } as any,
+        ],
+        examResults: [pubRow, draftRow, missingRow],
+      });
+
+      // Published exam delete MUST be denied and row MUST remain persisted
+      await expect(executeCommand('delete', 'examResults', pubRow.id)).rejects.toThrow(/super_admin|Access denied/i);
+      expect(await db.examResults.get(pubRow.id)).toBeDefined();
+
+      // Missing/unverified exam status MUST be denied
+      await expect(executeCommand('delete', 'examResults', missingRow.id)).rejects.toThrow(/super_admin|Access denied/i);
+      expect(await db.examResults.get(missingRow.id)).toBeDefined();
+
+      // Authorized draft exam delete succeeds
+      await executeCommand('delete', 'examResults', draftRow.id);
+      expect(await db.examResults.get(draftRow.id)).toBeUndefined();
+    });
+
+    it('R-02: browser commandBridge denies logged-out reads of private tables and redacts staff PII for non-HR roles', async () => {
+      await db.staff.put({ id: 'syn_private_staff', name: 'Fictional Staff', bankAccount: 'SYNTHETIC-ONLY', nid: '1234567890' } as any);
+
+      // Logged-out read of staff MUST be denied
+      useAuthStore.setState({ isAuthenticated: false, activeRole: null, currentUser: null, sessionExpiresAt: undefined } as any);
+      await expect(executeCommand('getAll', 'staff')).rejects.toThrow(/Authentication required/i);
+
+      // Logged-out read of system_settings returns ONLY public branding keys
+      await db.systemSettings.put({ key: 'institution', value: '{"name":"Public School"}', updatedAt: new Date().toISOString() });
+      await db.systemSettings.put({ key: 'local_admin_auth', value: '{"secret":"private"}', updatedAt: new Date().toISOString() });
+      const pubSettings = await executeCommand<Array<{ key: string; value: string }>>('getAll', 'system_settings');
+      expect(pubSettings.some(s => s.key === 'institution')).toBe(true);
+      expect(pubSettings.some(s => s.key === 'local_admin_auth')).toBe(false);
+
+      // Teacher (non-HR) reading staff gets redacted PII
+      setRoleSession('teacher');
+      const teacherStaff = await executeCommand<any[]>('getAll', 'staff');
+      const syn = teacherStaff.find(r => r.id === 'syn_private_staff');
+      expect(syn).toBeDefined();
+      expect(syn.bankAccount).toBeUndefined();
+      expect(syn.nid).toBeUndefined();
+    });
+
+    it('R-03: localFolderBackupService re-encrypts unchanged media under new passphrase and preserves prior verified generation', async () => {
+      const dir = createMockDirHandle('KeyRotationDisk');
+      const baseParams = {
+        dirHandle: dir,
+        institutionId: 'syn_inst_r03',
+        schemaVersion: 21,
+        appVersion: '1.1.3',
+        payload: { students: [{ id: 'syn_stu_1' }], mediaFiles: { 'syn.svg': '<svg>synthetic-image-content</svg>' } },
+      };
+
+      const genA = await writeVerifiedLocalFolderBackup({ ...baseParams, passphrase: 'synthetic-key-first' });
+      expect(genA.success).toBe(true);
+      expect(genA.entry?.verified).toBe(true);
+
+      const genB = await writeVerifiedLocalFolderBackup({ ...baseParams, passphrase: 'synthetic-key-second' });
+      expect(genB.success).toBe(true);
+      expect(genB.entry?.verified).toBe(true);
+
+      // Restore latest (genB) with second passphrase MUST succeed and rehydrate media
+      const restoredB = await readVerifiedLocalFolderBackup({
+        dirHandle: dir,
+        institutionId: 'syn_inst_r03',
+        passphrase: 'synthetic-key-second',
+      });
+      expect(restoredB.success).toBe(true);
+      expect((restoredB.payload?.mediaFiles as any)['syn.svg']).toBe('<svg>synthetic-image-content</svg>');
+
+      // Prior verified generation (genA) MUST still restore with first passphrase
+      const restoredA = await readVerifiedLocalFolderBackup({
+        dirHandle: dir,
+        institutionId: 'syn_inst_r03',
+        passphrase: 'synthetic-key-first',
+        generation: genA.entry!.generation,
+      });
+      expect(restoredA.success).toBe(true);
+      expect((restoredA.payload?.mediaFiles as any)['syn.svg']).toBe('<svg>synthetic-image-content</svg>');
+    });
+
+    it('Gap #2: single addStudent enforces students:create permission', () => {
+      setRoleSession('student');
+      expect(() =>
+        useAppStore.getState().addStudent({ id: 'stu_denied_1', name: 'Denied' } as any)
+      ).toThrow();
+    });
+
+    it('Gap #3 & #4: SQLite initDatabase creates v21 verification/ID tables and recovers DB_COMMITTED crash journal on startup', () => {
+      const BetterSqlite3 = require('better-sqlite3');
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'biddalok-crash-rec-'));
+      const dbDir = path.join(tmpDir, 'Database');
+      fs.mkdirSync(dbDir, { recursive: true });
+      const activeDbPath = path.join(dbDir, 'biddalok_offline.sqlite');
+      const preRestoreDbPath = `${activeDbPath}.pre-restore-gen_crash.sqlite`;
+      const stagedMediaDir = path.join(dbDir, 'biddalok_media_staging_crash');
+      fs.mkdirSync(stagedMediaDir, { recursive: true });
+
+      // 1. Seed pre-restore snapshot with original row
+      const preDb = new BetterSqlite3(preRestoreDbPath);
+      preDb.exec('CREATE TABLE IF NOT EXISTS students (id TEXT PRIMARY KEY, name TEXT)');
+      preDb.prepare('INSERT INTO students (id, name) VALUES (?, ?)').run('stu_orig', 'Original Generation');
+      preDb.close();
+
+      // 2. Seed active DB with post-commit interrupted row
+      const postDb = new BetterSqlite3(activeDbPath);
+      postDb.exec('CREATE TABLE IF NOT EXISTS students (id TEXT PRIMARY KEY, name TEXT)');
+      postDb.prepare('INSERT INTO students (id, name) VALUES (?, ?)').run('stu_broken', 'Interrupted Commit');
+      postDb.close();
+
+      // 3. Leave crash journal in DB_COMMITTED state (simulating hard kill before media swap)
+      const journalPath = path.join(dbDir, 'biddalok-restore-journal.json');
+      fs.writeFileSync(
+        journalPath,
+        JSON.stringify({
+          generation: 'gen_crash',
+          status: 'DB_COMMITTED',
+          activeDbPath,
+          preRestoreDbPath,
+          stagedMediaDir,
+          startedAt: new Date().toISOString(),
+        }),
+        'utf8'
+      );
+
+      // 4. Boot initDatabase with mocked electron
+      const electronPath = require.resolve('electron');
+      const origCache = require.cache[electronPath];
+      const handlers = new Map<string, (...args: any[]) => any>();
+      require.cache[electronPath] = {
+        id: electronPath,
+        filename: electronPath,
+        loaded: true,
+        exports: {
+          app: { getPath: () => tmpDir, isPackaged: false },
+          ipcMain: {
+            handle: (ch: string, fn: any) => handlers.set(ch, fn),
+            removeHandler: (ch: string) => handlers.delete(ch),
+          },
+          dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+        },
+      } as any;
+
+      const dbModulePath = require.resolve('../../electron/database.cjs');
+      delete require.cache[dbModulePath];
+      const { initDatabase, closeDatabase } = require('../../electron/database.cjs');
+
+      try {
+        initDatabase(null);
+        closeDatabase();
+
+        // Journal & staging dir MUST be cleaned up, and active DB MUST be rolled back to pre-restore snapshot
+        expect(fs.existsSync(journalPath)).toBe(false);
+        expect(fs.existsSync(stagedMediaDir)).toBe(false);
+
+        const verifyDb = new BetterSqlite3(activeDbPath);
+        const origRow = verifyDb.prepare('SELECT id, name FROM students WHERE id = ?').get('stu_orig');
+        const brokenRow = verifyDb.prepare('SELECT id FROM students WHERE id = ?').get('stu_broken');
+        expect(origRow?.name).toBe('Original Generation');
+        expect(brokenRow).toBeUndefined();
+
+        // Gap #3: verify SQLite v21 tables exist
+        const tables = verifyDb
+          .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('studentDocumentVerifications','studentIdCardRecords')")
+          .all()
+          .map((r: any) => r.name);
+        expect(tables).toContain('studentDocumentVerifications');
+        expect(tables).toContain('studentIdCardRecords');
+        verifyDb.close();
+      } finally {
+        if (origCache) require.cache[electronPath] = origCache;
+        else delete require.cache[electronPath];
+        delete require.cache[dbModulePath];
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      }
     });
   });
 });

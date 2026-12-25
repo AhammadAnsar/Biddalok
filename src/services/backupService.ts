@@ -152,6 +152,9 @@ const DEXIE_TABLE_ENTRIES: ReadonlyArray<{ payloadKey: string; dexieTable: strin
   { payloadKey: 'designationSubjectMappings', dexieTable: 'designationSubjectMappings' },
   { payloadKey: 'institutionDesignationActivations', dexieTable: 'institutionDesignationActivations' },
   { payloadKey: 'institutionSubjectActivations', dexieTable: 'institutionSubjectActivations' },
+  // Gap #3: Student document verification & issued ID card records (Dexie v21)
+  { payloadKey: 'studentDocumentVerifications', dexieTable: 'studentDocumentVerifications' },
+  { payloadKey: 'studentIdCardRecords', dexieTable: 'studentIdCardRecords' },
 ];
 
 /**

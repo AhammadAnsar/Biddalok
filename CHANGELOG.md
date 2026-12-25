@@ -10,6 +10,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.3] — 2026-12-25
+
+### Security, Integrity & Crash Recovery
+- **Browser Command Adapter RBAC & Exam Protection (R-01, R-02):** Enforced published/approved/locked and missing-status exam protection across all browser `commandBridge.ts` `examResults` mutations/deletions; enforced centralized read authentication, public-only unauthenticated `system_settings`, and non-HR `staff` PII redaction.
+- **Full RBAC & CodeRabbit Remediation (CR-01..CR-09, Gap #2):** Enforced `isActive !== false` across `guard.ts` & `RequireRole`, locked `/hr`, `/testimonial`, and `/committee` routes and store mutations, enforced `students:create` on `addStudent` and `students:edit`/`students:delete` on all student mutations, and moved internal auth credential persistence directly to canonical Dexie `systemSettings`.
+- **Key-Aware Local Folder & Google Drive Encrypted Backup/Restore (C-08, R-03, Gap #1):** Added AES-256-GCM + PBKDF2-SHA-256 encrypted Local Folder (File System Access API) and optional Google Drive backup/restore integrated with `collectLiveInstitutionPayload()` and `restoreInstitutionFromBackup()`, key-namespaced blob deduplication, and mandatory read-back + decrypt verification of every referenced blob.
+- **Electron SQLite Startup Crash Recovery & v21 Tables (C-03, C-04, Gap #3, Gap #4):** Added `recoverInterruptedRestoreIfNeeded` on SQLite startup to roll back crash-interrupted `DB_COMMITTED` restores from pre-restore snapshots; added canonical SQLite & backup support for `studentDocumentVerifications` and `studentIdCardRecords`.
+- **Finance, Payroll & Media Integrity (C-07, C-09):** Enforced student/feeHead/account/open-fiscal-period validation inside Dexie transactions; enforced 150,000-byte cap, active SVG rejection, EXIF stripping, and inert SVG wrapping in `imageUtils.ts`.
+
+### Student Workflows & UI Fixes
+- **Student Profile (§13) & Immutable ID Card Issuance:** Added per-field document reconciliation (`StudentDocumentVerificationPanel`), dedicated ID Card tab (`StudentProfileIdCardTab`) rendering immutable issuance snapshots persisted from `StudentIdCard.tsx`, active-only curriculum resolution, and locale-strict addresses.
+- **Enrollment, Smart Import & Excel Round-Trip (§§4–11):** Wired `resolveCanonicalAcademicDefaults` into `StudentEnrollmentModal` and `Students` (fixing `ReferenceError: admissionYears is not defined`), removed dummy Excel template rows and fabricated defaults, upgraded Excel export to full bilingual schema with `@` text formatting, rebuilt `SmartImportModal` without CSP-blocked iframes, and removed hardcoded `134/148` CA fallback guesses in `academicRelations.ts`.
+
+---
+
 ## [1.1.2] — 2026-12-23
 
 ### Security & Critical Fixes

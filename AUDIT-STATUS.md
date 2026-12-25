@@ -1,6 +1,6 @@
 # Biddalok (বিদ্যালোক) — Evidence-Driven Release Remediation Status (`AUDIT-STATUS.md`)
 
-**Date:** 2026-12-23 | **Release Version:** `1.1.2` | **Scope:** Full Audit Findings (P0/P1/P2) + Curriculum Religion Bug + Onboarding/Auth Bugs + DB Architecture Hardening
+**Date:** 2026-12-25 | **Release Version:** `1.1.3` | **Scope:** Full Audit Findings (P0/P1/P2) + Master Engineering Remediation (C-01..C-10, CR-01..CR-09, R-01..R-03) + Student Master & Encrypted Backup
 
 ---
 
@@ -38,7 +38,7 @@
 - **Latest Master Remediation Tracker:** See [`docs/BIDDALOK-REMEDIATION-STATUS.md`](docs/BIDDALOK-REMEDIATION-STATUS.md) for full `C-01`–`C-10`, `CR-01`–`CR-09`, Student Master `§§4–13` (including `StudentProfileModal.tsx`, `StudentEnrollmentModal.tsx`, `AddStudentHubModal.tsx`, `SmartImportModal.tsx`), and Local Folder / Google Drive Encrypted Backup (`DataProtectionPanel.tsx` in `BackupRestoreWorkspace.tsx`) remediation details.
 - **TypeScript (`npm run typecheck`)**: PASS (0 errors)
 - **ESLint (`npm run lint`)**: PASS (0 errors, 0 warnings)
-- **Full Automated Test Suite (`npx vitest run --testTimeout 60000`)**: **58 / 58 test files PASSED, 436 / 436 tests PASSED** (including 20 master remediation regression tests in `src/tests/masterRemediationRegression.test.ts` covering C-01..C-09, CR-01..CR-09, native SQLite atomic restore/quarantine/IPC RBAC, Finance/Payroll integrity, Student registry/validation/Smart Import/Excel template, Dexie v21 verification & ID card tables, and AES-256-GCM Local Folder & Drive backup)
+- **Full Automated Test Suite (`npx vitest run --testTimeout 60000`)**: **58 / 58 test files PASSED, 441 / 441 tests PASSED** (including 25 master remediation regression tests in `src/tests/masterRemediationRegression.test.ts` covering C-01..C-09, CR-01..CR-09, R-01..R-03, SQLite startup crash recovery & v21 tables, Finance/Payroll integrity, Student registry/validation/Smart Import/Excel template, and key-aware AES-256-GCM Local Folder & Drive backup)
 - **Production Build (`npm run build`)**: PASS (Vite + PWA + `dist/server.cjs`)
 - **Dependency Security Audit (`npm audit --omit=dev`)**: PASS (0 known vulnerabilities)
 - **Not Yet Executed in This Session (Explicitly Declared — NO-GO for Unrestricted Release / Store Submission Until Verified)**:

@@ -251,6 +251,8 @@ const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'hostelRooms', tableName: 'hostelRooms' },
   { payloadKey: 'hostelAllocations', tableName: 'hostelAllocations' },
   { payloadKey: 'examOperationRecords', tableName: 'examOperationRecords' },
+  { payloadKey: 'studentDocumentVerifications', tableName: 'studentDocumentVerifications' },
+  { payloadKey: 'studentIdCardRecords', tableName: 'studentIdCardRecords' },
 ];
 
 const ALL_PAYLOAD_DOMAINS = [
@@ -278,7 +280,8 @@ const ALL_PAYLOAD_DOMAINS = [
   'ccaTeamEntries', 'ccaEventParticipants', 'ccaJudgeScores', 'ccaDailyAssemblyLogs',
   'ccaJerseyAssignments', 'tcApplications', 'transferCertificates', 'transferDeliveries',
   'documentSequences', 'promotionBatches', 'internalTransfers', 'disciplineRecords',
-  'alumniRecords', 'hostelBuildings', 'hostelRooms', 'hostelAllocations', 'examOperationRecords'
+  'alumniRecords', 'hostelBuildings', 'hostelRooms', 'hostelAllocations', 'examOperationRecords',
+  'studentDocumentVerifications', 'studentIdCardRecords'
 ];
 
 function collectMediaFilesRecursive(rootMediaDir) {
@@ -1369,6 +1372,93 @@ function ensureDocumentsTable(dbInstance) {
       dbInstance.exec('ALTER TABLE documents ADD COLUMN rawJson TEXT');
     }
   } catch {}
+
+  // Gap #3: Canonical SQLite tables for Student Document Verifications & Issued ID Card Records
+  dbInstance.exec(`
+    CREATE TABLE IF NOT EXISTS studentDocumentVerifications (
+      id TEXT PRIMARY KEY,
+      studentId TEXT NOT NULL,
+      documentType TEXT NOT NULL,
+      fieldKey TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'unverified',
+      recordedValue TEXT,
+      verifiedValue TEXT,
+      documentRef TEXT,
+      documentHash TEXT,
+      note TEXT,
+      verifiedAt TEXT,
+      verifiedBy TEXT,
+      rawJson TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_studentDocVerif_student ON studentDocumentVerifications(studentId);
+    CREATE INDEX IF NOT EXISTS idx_studentDocVerif_doc ON studentDocumentVerifications(studentId, documentType);
+
+    CREATE TABLE IF NOT EXISTS studentIdCardRecords (
+      id TEXT PRIMARY KEY,
+      studentId TEXT NOT NULL,
+      publicStudentId TEXT,
+      issuedAt TEXT NOT NULL,
+      issuedBy TEXT,
+      status TEXT NOT NULL DEFAULT 'active',
+      session TEXT,
+      className TEXT,
+      snapshotJson TEXT,
+      rawJson TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_studentIdCard_student ON studentIdCardRecords(studentId);
+  `);
+}
+
+/**
+ * P0 Gap #4: Startup crash recovery for interrupted atomic restore operations.
+ * Reads `biddalok-restore-journal.json` before opening SQLite:
+ * - If process crashed after SQLite COMMIT (`DB_COMMITTED`) before media swap finished,
+ *   restores SQLite atomically from `preRestoreDbPath` (removing stale WAL/SHM files)
+ *   so DB and media remain in a single consistent generation.
+ * - Cleans up leftover staging directories and journal.
+ */
+function recoverInterruptedRestoreIfNeeded(activeDbPath) {
+  try {
+    const dbDir = path.dirname(activeDbPath);
+    const journalPath = path.join(dbDir, 'biddalok-restore-journal.json');
+    if (!fs.existsSync(journalPath)) return { recovered: false };
+
+    const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8'));
+    const status = String(journal?.status || '').toUpperCase();
+    const preRestoreDbPath = journal?.preRestoreDbPath;
+    const stagedMediaDir = journal?.stagedMediaDir;
+    const targetDbPath = journal?.activeDbPath || activeDbPath;
+
+    let rolledBackDb = false;
+    if (
+      status === 'DB_COMMITTED' &&
+      preRestoreDbPath &&
+      fs.existsSync(preRestoreDbPath) &&
+      fs.statSync(preRestoreDbPath).size > 0
+    ) {
+      for (const suffix of ['-wal', '-shm']) {
+        const walFile = `${targetDbPath}${suffix}`;
+        if (fs.existsSync(walFile)) {
+          try { fs.unlinkSync(walFile); } catch {}
+        }
+      }
+      fs.copyFileSync(preRestoreDbPath, targetDbPath);
+      rolledBackDb = true;
+      console.warn('[Biddalok Crash Recovery] Rolled back interrupted restore from pre-restore SQLite snapshot:', preRestoreDbPath);
+    }
+
+    if (stagedMediaDir && fs.existsSync(stagedMediaDir)) {
+      try { fs.rmSync(stagedMediaDir, { recursive: true, force: true }); } catch {}
+    }
+    if (preRestoreDbPath && fs.existsSync(preRestoreDbPath)) {
+      try { fs.unlinkSync(preRestoreDbPath); } catch {}
+    }
+    try { fs.unlinkSync(journalPath); } catch {}
+    return { recovered: true, rolledBackDb, status };
+  } catch (err) {
+    console.error('[Biddalok Crash Recovery] Failed to process restore journal:', err);
+    return { recovered: false, error: err?.message };
+  }
 }
 
 function initDatabase(mainWindow) {
@@ -1403,7 +1493,10 @@ function initDatabase(mainWindow) {
   };
 
   const currentPath = getActiveDbPath();
-  
+
+  // P0 Gap #4: Recover any crash-interrupted restore BEFORE opening SQLite
+  recoverInterruptedRestoreIfNeeded(currentPath);
+
   if (Database) {
     try {
       db = new Database(currentPath);

@@ -87,6 +87,12 @@ describe('Student Enrollment Helpers & Relational Data Audit', () => {
     });
 
     it('auto-records house names and custom paras into Master Data on addStudent & prevents duplicates', () => {
+      useAuthStore.setState({
+        isAuthenticated: true,
+        activeRole: 'super_admin',
+        currentUser: { id: 'admin_test', username: 'admin', role: 'super_admin', name: 'Admin', isActive: true } as any,
+        sessionExpiresAt: Date.now() + 3600_000,
+      });
       const store = useAppStore.getState();
 
       store.addStudent({
@@ -381,6 +387,12 @@ describe('Student Enrollment Helpers & Relational Data Audit', () => {
 
   describe('8. Bidirectional Sibling Database Mapping (Store Sync)', () => {
     it('automatically maps reciprocal sibling links on addStudent, updates metadata, and cleans up on unlink/delete', () => {
+      useAuthStore.setState({
+        isAuthenticated: true,
+        activeRole: 'super_admin',
+        currentUser: { id: 'admin_test', username: 'admin', role: 'super_admin', name: 'Admin', isActive: true } as any,
+        sessionExpiresAt: Date.now() + 3600_000,
+      });
       const store = useAppStore.getState();
 
       // 1. Add existing Student A (older sister in Class 9)
