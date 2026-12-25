@@ -1,6 +1,6 @@
 # Biddalok (বিদ্যালোক) — Technical Documentation
 
-This document describes the **verified real implementation** of Biddalok (`v1.1.0`) as inspected directly in the source codebase. Every subsystem is explicitly marked as **Implemented**, **Partially Implemented**, or **Planned**.
+This document describes the **verified real implementation** of Biddalok (`v1.1.3`, latest commit `3217e17`) as inspected directly in the source codebase. Every subsystem is explicitly marked as **Implemented**, **Partially Implemented**, or **Planned**.
 
 ---
 
@@ -11,13 +11,13 @@ Biddalok is a hybrid **offline-first** React/TypeScript application supporting t
 1. **Electron Desktop Application (Primary Institutional Mode):**
    - Main process (`electron/main.cjs`) spawns a sandboxed Chromium `BrowserWindow` (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`).
    - Preload bridge (`electron/preload.cjs`) exposes an allowlisted `window.desktopApi` IPC surface (`db`, `auth`, `server`, `media`, `app`).
-   - Main-process persistence (`electron/database.cjs`) stores canonical records in local SQLite (`better-sqlite3`, `PRAGMA foreign_keys = ON`, schema v6) and media files via `electron/ipcMedia.cjs`.
+   - Main-process persistence (`electron/database.cjs`) stores canonical records in local SQLite (`better-sqlite3`, `PRAGMA foreign_keys = ON`, schema **v10**, WAL + `FULL` sync durability, startup crash-journal recovery) and media files via `electron/ipcMedia.cjs` (legacy dead code removed per `P2-13`).
 2. **Local Web / Progressive Web App (Browser Mode):**
-   - Built with Vite 6 + `vite-plugin-pwa` (Workbox precaching of JS/CSS/HTML/SVG/PNG/ICO/WOFF2/TTF offline fonts; `/api/*` configured as `NetworkOnly`).
-   - Browser persistence uses Dexie.js over IndexedDB (`BiddalokDB`, schema v17) for relational entities and `idb-keyval` for institution/system settings.
+   - Built with Vite 6 + `vite-plugin-pwa` (Workbox `skipWaiting`, `clientsClaim`, `cleanupOutdatedCaches`, offline font precaching; `/api/*` configured as `NetworkOnly`).
+   - Browser persistence uses Dexie.js over IndexedDB (`BiddalokDB`, schema **v21**) for relational entities + canonical `systemSettings` and `idb-keyval` backup mirror.
 3. **Optional Express + PostgreSQL Server (`server.ts`, `src/server/*`):**
    - Express 4 server binds to `127.0.0.1:3000` by default (`0.0.0.0` only when `BIDDALOK_ENABLE_LAN=true`).
-   - Serves Vite dev middleware (dev) or static `dist/` SPA (prod), local path-contained media endpoints (`/api/upload-document`, `/Media/...`), and optional PostgreSQL sync endpoints (`/api/pg/*`, **Partially Implemented**).
+   - Serves Vite dev middleware (dev) or static `dist/` SPA (prod), local path-contained media endpoints (`/api/upload-document`, `/Media/...`), and optional PostgreSQL sync endpoints (`/api/pg/*`, **Partially Implemented**, default-off).
 
 ### Startup & Hydration Flow (`src/db/startupOrchestrator.ts`)
 
@@ -52,19 +52,17 @@ sequenceDiagram
 
 ## 2. Technology Stack (**Implemented**)
 
-Verified directly from `package.json` and installed lockfile (`package-lock.json`):
+Verified directly from `package.json`:
 
 | Category | Packages & Versions | Purpose |
 | :--- | :--- | :--- |
-| **Core UI & Routing** | `react` (`19.2.8`), `react-dom`, `react-router-dom` (`7.18.2`), `lucide-react`, `motion`, `react-hot-toast` | SPA UI with HashRouter, route-level lazy loading (`lazyWithRetry`), notifications |
-| **Styling & Fonts** | `tailwindcss` (`4.3.3`), `@tailwindcss/vite`, `@fontsource/noto-serif-bengali`, bundled `public/fonts/*.woff2/.ttf` | Offline Bengali & English typography (`Noto Serif Bengali`, `Noto Sans Bengali`, `Kalpurush`, `SolaimanLipi`, `Inter`) |
-| **State & Local DB** | `zustand` (`5.0.15`), `dexie` (`4.4.5`), `dexie-react-hooks`, `idb-keyval`, `better-sqlite3` (`13.0.3`) | In-memory cache + IndexedDB relational tables + Electron SQLite canonical store |
-| **Desktop Packaging** | `electron` (`43.7.9`), `electron-builder` (`26.17.0`), `electron/installer.nsh` | Windows x64 NSIS installer & portable builds |
-| **Server & Optional Cloud DB** | `express` (`4.22.2`), `multer` (`2.4.0`), `pg` (`8.23.1`), `dotenv`, `esbuild` | Local server, media upload pipeline, optional PostgreSQL backend |
-| **Documents, Print & OCR** | `jspdf`, `jspdf-autotable`, `html-to-image`, `html2canvas`, `docx`, `xlsx` (`@e965/xlsx`), `qrcode.react`, `react-qr-code`, `tesseract.js` | PDF/DOCX/XLSX generation, CR-80 ID cards, QR codes, OCR support |
-| **Quality & Testing** | `typescript` (`5.8.3`), `vitest` (`5.0.1`), `fake-indexeddb`, `eslint` (`10.10.0`), `typescript-eslint` | Type checking, 37 test suites (202 tests), static linting |
-
-*Audit note:* `@google/genai` is present in `package.json` dependencies from an earlier template, but is **not imported or invoked anywhere** in `src/`, `server.ts`, or `electron/`.
+| **Core UI & Routing** | `react` (`^19.0.1`), `react-dom`, `react-router-dom` (`^7.18.7`), `lucide-react`, `motion`, `react-hot-toast` | SPA UI with HashRouter, route-level lazy loading (`lazyWithRetry`), notifications |
+| **Styling & Fonts** | `tailwindcss` (`^4.1.14`), `@tailwindcss/vite`, `@fontsource/noto-serif-bengali`, bundled `public/fonts/*.woff2/.ttf` | Offline Bengali & English typography (`Noto Serif Bengali` default, `Noto Sans Bengali`, `Kalpurush`, `SolaimanLipi`, `Inter`) |
+| **State & Local DB** | `zustand` (`^5.0.15`), `dexie` (`^4.4.5`), `dexie-react-hooks`, `idb-keyval`, `better-sqlite3` (`^13.0.3`) | In-memory cache + IndexedDB relational tables (`v21`) + Electron SQLite canonical store (`v10`) |
+| **Desktop Packaging** | `electron` (`^43.9.2`), `electron-builder` (`^26.18.0`), `electron/installer.nsh` | Windows x64 NSIS installer & portable builds (`afterPack` integrity check) |
+| **Server & Optional Cloud DB** | `express` (`^4.22.3`), `multer` (`^2.5.0`), `pg` (`^8.23.1`), `dotenv`, `esbuild` | Local server, media upload pipeline, optional PostgreSQL backend |
+| **Documents, Print & OCR** | `jspdf`, `jspdf-autotable`, `html-to-image`, `html2canvas`, `docx`, `xlsx` (`@e965/xlsx`), `qrcode.react`, `react-qr-code`, `tesseract.js` (`^7.0.0`) | 1-page A4 PDF/DOCX/XLSX generation, CR-80 ID cards, QR codes, local image OCR & PDF stream extraction |
+| **Quality & Testing** | `typescript` (`~5.8.2`), `vitest` (`^5.1.2`), `fake-indexeddb`, `eslint` (`^10.17.0`), `typescript-eslint` | Type checking, **58 test files (`446` tests)**, static linting (0 warnings) |
 
 ---
 
@@ -72,32 +70,32 @@ Verified directly from `package.json` and installed lockfile (`package-lock.json
 
 Biddalok maintains three storage schemas aligned around canonical entity IDs (`id`, `studentId`, `classId`, `sectionId`, `groupId`, `sessionId`, `staffId`, `institutionId`). See `src/db/domainSourceMatrix.ts` for domain-by-domain source-of-truth rules.
 
-### 3.1 Dexie IndexedDB Schema (`src/db/database.ts`, Version 17)
+### 3.1 Dexie IndexedDB Schema (`src/db/database.ts`, Version **21**)
 
 | Domain | Tables | Key Indexes / Uniqueness Constraints |
 | :--- | :--- | :--- |
-| **Core Student & Guardian** | `students`, `guardians`, `student_guardians`, `studentAttendance`, `enrollments` | Compound indexes `[class+session+year]`, `[class+roll]`, `[studentId+date]`, `[classId+sectionId+date]`; unique `&[studentId+sessionId]` on `enrollments` |
-| **Academic Master Data** | `classes`, `groups`, `sections`, `sessions`, `admissionYears`, `curriculums`, `curriculumMappings`, `masterSubjects` | `[curriculumId+className]`, `[curriculumId+subjectCode]` |
-| **Examination & Certificates** | `examResults`, `examRoutines`, `issuedTestimonials` | `[examName+passingYear]`, `[studentId+examName]`, `[boardRollNo+passingYear]`, `[examId+className]`, `[studentId+format]` |
+| **Core Student & Guardian** | `students`, `guardians`, `student_guardians`, `studentAttendance`, `enrollments`, `studentDocumentVerifications`, `studentIdCardRecords` | Compound indexes `[class+session+year]`, `[class+roll]`, `[studentId+date]`, `[studentId+fieldKey]`, `[studentId+status]`; unique `&[studentId+sessionId]` |
+| **Academic & Policy Master** | `classes`, `groups`, `sections`, `sessions`, `admissionYears`, `curriculums`, `curriculumMappings`, `masterSubjects`, `policyRegulations`, `institutionProfileMaster`, `designationMaster`, `designationSubjectMappings`, `institutionDesignationActivations`, `institutionSubjectActivations` | `[curriculumId+className]`, `[curriculumId+subjectCode]`, `&code`, `&[type+subtype]`, `&[institutionId+designationId]`, `&[institutionId+subjectId]` |
+| **Examination & Certificates** | `examResults`, `examRoutines`, `examOperationRecords`, `issuedTestimonials` | `[examName+passingYear]`, `[studentId+examName]`, `[examId+className]`, `[examId+recordType]` |
+| **Student Lifecycle & Hostel** | `promotionBatches`, `internalTransfers`, `disciplineRecords`, `alumniRecords`, `hostelBuildings`, `hostelRooms`, `hostelAllocations`, `tcApplications`, `transferCertificates`, `transferDeliveries`, `documentSequences` | `&caseNo`, `&[buildingId+roomNumber]`, `&scopeKey` |
 | **HR, Attendance & Payroll** | `staff`, `classTeacherAssignments`, `subjectTeacherAssignments`, `employmentTerms`, `staffAttendance`, `holidays`, `leaveEntitlements`, `leaveRequests`, `payPolicies`, `payrollRuns`, `payrollSlips`, `payrollDisbursements`, `payrollMonthlySheets` | `[staffId+date]`, `[month+runScope]`, `[runId+staffId]`, `idempotencyKey` |
 | **Finance (Double-Entry)** | `accounts`, `fiscalPeriods`, `feeHeads`, `invoices`, `invoiceLines`, `receipts`, `receiptAllocations`, `journals`, `journalLines`, `concessions`, `refunds`, `financialTransactions` | `voucherNo`, `invoiceNo`, `receiptNo`, `[type+date]`, `[type+category]` |
 | **Scholarships (PMEAT HSP)** | `hspStipendApplications`, `hspStipendEvidences` | Unique `&[institutionId+studentId+admissionSession]`, `[applicationId+evidenceType]`, `sha256` |
-| **Co-Curricular (CCAM)** | `ccaItemsMaster`, `ccaClubs`, `ccaClubMembers`, `ccaEventsCalendar`, `ccaCompetitionGroups`, `ccaEventItems`, `ccaTeamEntries`, `ccaEventParticipants`, `ccaJudgeScores`, `ccaDailyAssemblyLogs`, `ccaJerseyAssignments` | Unique `&[clubId+sessionId+studentId]`, `&[eventId+itemId+competitionGroupId]`, `&[eventId+chestNo]`, `&[participantId+judgeStaffId]`, `&[sessionId+date]` |
+| **Co-Curricular (CCAM)** | `ccaItemsMaster`, `ccaClubs`, `ccaClubMembers`, `ccaEventsCalendar`, `ccaCompetitionGroups`, `ccaEventItems`, `ccaTeamEntries`, `ccaEventParticipants`, `ccaJudgeScores`, `ccaDailyAssemblyLogs`, `ccaJerseyAssignments` | Unique `&[clubId+sessionId+studentId]`, `&[eventId+chestNo]`, `&[participantId+judgeStaffId]` |
 | **Follow-up & Messaging** | `followupCampaigns`, `followupTeams`, `followupAssignments`, `followupVisits`, `communicationDrafts`, `messageQueue`, `syncQueue` | `[academicYear+status]`, `[teamId+status]`, `[campaignId+studentId]` |
-| **System Metadata** | `schemaMigrations`, `quarantineRecords` | `version`, `sourceKeyOrTable` |
+| **System Metadata** | `systemSettings`, `schemaMigrations`, `quarantineRecords` | `key` (`systemSettings`), `version`, `sourceKeyOrTable` |
 
-### 3.2 Electron SQLite Schema (`electron/database.cjs`, Version 6)
+### 3.2 Electron SQLite Schema (`electron/database.cjs`, Version **10**)
 
-Runs with `PRAGMA foreign_keys = ON`. Includes:
+Runs with `PRAGMA foreign_keys = ON`, WAL + `FULL` synchronous durability, atomic `VACUUM INTO` pre-restore snapshots, `biddalok-restore-journal.json` startup crash recovery, and mandatory `quarantineRecords` FK orphan verification. Includes:
 - Auth & Audit: `auth_users`, `auth_sessions`, `audit_logs`, `system_settings`, `schema_version`
-- Core Entities: `students`, `staff`, `studentAttendance`, `guardians`, `student_guardians`, `enrollments`
+- Core Entities: `students`, `staff`, `studentAttendance`, `guardians`, `student_guardians`, `enrollments`, `studentDocumentVerifications`, `studentIdCardRecords`, `quarantineRecords`
 - Sync Metadata: `sync_outbox`, `sync_metadata`
-- CCAM & HSP Tables: `ccaItemsMaster`, `ccaClubs`, `ccaClubMembers`, `ccaEventsCalendar`, `ccaCompetitionGroups`, `ccaEventItems`, `ccaEventParticipants`, `ccaJudgeScores`, `ccaDailyAssemblyLogs`, `hsp_stipend_applications`, `hsp_stipend_evidences`
+- CCAM, HSP, TC, Curriculum & Lifecycle Tables: `cca*`, `hsp_stipend_*`, `examResults` (v9 durability), v10 education policy & activation tables.
 
 ### 3.3 Optional PostgreSQL Schema (`src/server/migrations.ts`, Version 3 — **Partially Implemented**)
 
-Multi-tenant schema scoped by `institution_id`: `institutions`, `auth_devices`, `academic_classes`, `students`, `documents`, `issued_testimonials`, CCAM tables (v2), and HSP stipend tables (v3).
-*Known migration bug identified in audit:* `students` defines `FOREIGN KEY (class_id, institution_id) REFERENCES academic_classes(id, institution_id)` without a matching `UNIQUE(id, institution_id)` constraint on `academic_classes`, and `runMigrations()` is not wired into `server.ts` startup.
+Multi-tenant schema scoped by `institution_id`: `institutions`, `auth_devices`, `academic_classes` (`UNIQUE(id, institution_id)` added), `students`, `documents`, `issued_testimonials`, CCAM tables (v2), and HSP stipend tables (v3). Sync endpoints remain default-off (`BIDDALOK_ENABLE_PG_SYNC=false`).
 
 ### Entity Relationship Overview
 

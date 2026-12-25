@@ -61,17 +61,19 @@ This file is automatically loaded at the start of every new session to guarantee
 
 ---
 
-## 5. Development, UI & Verification Guidelines
-- Always inspect `/src/types/index.ts`, `/src/store/useAppStore.ts`, and the relevant module section in `docs/PROJECT_MEMORY.md` before modifying state.
-- Keep UI components responsive, clean, accessible, and free of unnecessary scrollbars. Preserve the mobile uniform single-line button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px` in `src/index.css`).
-- Preserve canonical `package.json` version (`1.1.3`) unless explicitly instructed to bump.
-- Never commit secrets or secret-like literals in code or docs (Gitleaks must remain at 0 leaks).
-- Always run `npm run typecheck`, `npm run lint`, and `npm test` to verify zero errors before concluding a turn.
+## 5. Permanent Project Continuity, Development & Verification Rules
+On every new conversation:
+1. **Targeted Context Loading (Save Tokens):** Read `AGENTS.md`, the relevant module entry in [`docs/PROJECT_MEMORY.md`](./docs/PROJECT_MEMORY.md) (Section 3), and the listed module files — do **not** reload the entire repository or unrelated docs unnecessarily.
+2. **Respect Existing Architecture & Decisions:** Follow [`docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`](./DATABASE_AND_STUDENT_ENGINEERING_POLICY.md), [`docs/architecture/adr-001-canonical-storage.md`](./docs/architecture/adr-001-canonical-storage.md), central RBAC (`src/security/permissions.ts`, `src/store/commandBridge.ts`, `electron/database.cjs`), and existing relational models before modifying state.
+3. **Zero Cross-Module Regressions:** Inspect `/src/types/index.ts` and `/src/store/useAppStore.ts` before changing shared state; never break unrelated modules or existing institutional data.
+4. **Update Documentation After Each Task:** Whenever a feature, fix, requirement, decision, or audit item changes, update the existing authoritative doc (`docs/PROJECT_MEMORY.md`, `docs/BIDDALOK-REMEDIATION-STATUS.md`, `AUDIT-STATUS.md`, `ROADMAP.md`, or `CHANGELOG.md`) — never create redundant duplicate docs.
+5. **UI, Versioning & Security Discipline:** Preserve mobile uniform single-line button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px` in `src/index.css`), canonical `package.json` version (`1.1.3`) unless asked to bump, and zero secrets/PII in code or docs.
+6. **Verification Gate:** Always run `npm run typecheck`, `npm run lint`, and `npm test` (plus `npm run build` / `smoke:prod` for structural changes) before concluding code changes.
 
 ---
 
 ## 6. Mandatory Automatic Sync & Push Rule (`Biddalok - GitHub Ready`)
-Owner standing instruction (approved 2026-12-12):
+Owner standing instruction (approved 2026-12-12) — *unless explicitly held/overridden by the user for a specific turn*:
 - **Whenever any feature update, bugfix, security remediation, or documentation edit is completed and verified** (`npm run typecheck`, `npm run lint`, `npm test` pass):
   1. Immediately synchronize all clean project updates into `g:\Vibe Projects\Biddalok\Biddalok - GitHub Ready` using `node scripts/sync-github-ready.cjs "<conventional-commit-message>"`.
   2. **Never** delete or re-initialize `Biddalok - GitHub Ready/.git` and **never** rewrite pushed history on `origin/main` (`https://github.com/AhammadAnsar/Biddalok.git`). Always fast-forward (`git pull --ff-only origin main`) before committing so pushing updates the existing repository cleanly.

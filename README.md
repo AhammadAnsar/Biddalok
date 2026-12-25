@@ -16,7 +16,7 @@ Biddalok is a local-first education ERP designed to operate without continuous i
 
 Key engineering properties verified in this codebase:
 
-- **Offline-First Storage:** Canonical local persistence via SQLite (`better-sqlite3`, schema `v9`, WAL + `FULL` sync durability) on Windows desktop and IndexedDB (`Dexie.js`, schema `v19`) + `idb-keyval` in browser/PWA mode, with Workbox service-worker asset precaching.
+- **Offline-First Storage:** Canonical local persistence via SQLite (`better-sqlite3`, schema `v10`, WAL + `FULL` sync durability) on Windows desktop and IndexedDB (`Dexie.js`, schema `v21`) + `idb-keyval` in browser/PWA mode, with Workbox service-worker asset precaching.
 - **Bangladesh Education Standards:** Dual Bengali/English interface, native Bengali numerals (`toBengaliNumber`), offline-bundled Bengali fonts, EIIN/MPO/School Code metadata, NCTB curriculum mappings, Bangladesh Division-to-Union address hierarchy, Bangladesh secondary GPA 5.00 grading logic, PMEAT Harmonized Stipend Program (HSP) 30-question workflows, and DSHE 36-activity co-curricular registers.
 - **Relational Data Integrity:** Entities resolve dynamically by normalized IDs (`classId`, `sectionId`, `groupId`, `sessionId`, `designationId`, `authorityLogoCode`) across students, staff, committees, exams, stipends, transfer certificates, and institutional documents.
 - **Print-Ready Institutional Outputs:** ISO/IEC 7810 ID-1 (CR-80: `54mm × 85.6mm`) student and staff ID cards, A4 mark sheets, tabulation sheets, admit cards, seat plans, testimonials, transfer certificates, paginated stipend/withdrawal registers, and committee inspection kits.
@@ -48,7 +48,7 @@ Additional screenshots ([Login](./docs/screenshots/02-login.png), [Scholarships 
 
 ## Core Modules & Implementation Status
 
-Status reflects verified code in `src/data/capabilityRegistry.ts` and automated tests (`51` test files, `356` tests).
+Status reflects verified code in `src/data/capabilityRegistry.ts` and automated tests (`58` test files, `446` tests).
 
 | Module | Status | Verified Capabilities |
 | :--- | :--- | :--- |
@@ -64,7 +64,7 @@ Status reflects verified code in `src/data/capabilityRegistry.ts` and automated 
 | **Co-Curricular Activities (CCAM)** | Implemented | Official DSHE 36-activity catalog, clubs & scouts, event calendar, competition groups, transactional chest numbers, multi-judge scoring, sports jersey tracking, daily assembly logs |
 | **Finance & Accounting** | Implemented | Chart of accounts, fiscal periods, fee heads, student invoices, receipts, double-entry journal postings, concessions, refunds |
 | **Testimonials & QR Verification** | Implemented | Official testimonial generation with serial tracking and unauthenticated public QR verification (`#/verify/testimonial/:token`) |
-| **Encrypted Backup & Recovery** | Implemented (Desktop) | AES-256-GCM + PBKDF2-SHA-256 encrypted archives (`.bdlk`) requiring user passphrases (`>= 8` chars), SHA-256 checksum verification, dry-run inspection, restore, and pre-restore emergency snapshot |
+| **Encrypted Backup & Recovery** | Implemented (Web/PWA & Desktop) | AES-256-GCM + PBKDF2-SHA-256 encrypted `.bdlk` archives, Local Folder Backup (File System Access API), optional Google Drive backup (`drive.file`), key-namespaced dedup, SHA-256 & read-back decrypt verification, and SQLite startup crash recovery |
 | **PostgreSQL Multi-Device Sync** | Partial (Disabled by Default) | Local `sync_outbox` / `syncQueue` and hardened `/api/pg/*` enrollment & push endpoints exist; pull sync and multi-domain conflict resolution remain incomplete (`BIDDALOK_ENABLE_PG_SYNC=false`, `ENABLE_CLOUD_SYNC=false`) |
 | **SMS Gateway Integration** | Partial (Simulated) | Notice drafts, invitation wizard, and offline `messageQueue` exist; `src/services/messagingAdapter.ts` currently uses `TestMessagingAdapter` |
 
