@@ -1,6 +1,6 @@
 # Third-Party Notices & Attributions
 
-**Biddalok (বিদ্যালোক) v1.1.1** incorporates open-source software libraries and bundled font assets. Each third-party component remains subject to its own copyright and license terms.
+**Biddalok (বিদ্যালোক) v1.1.4** incorporates open-source software libraries and bundled font assets. Each third-party component remains subject to its own copyright and license terms.
 
 For the complete machine-readable dependency inventory, generate a CycloneDX SBOM via:
 

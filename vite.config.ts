@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import { VitePWA } from 'vite-plugin-pwa';
 import { defineConfig } from 'vite';
+import pkg from './package.json' with { type: 'json' };
 
 export default defineConfig(() => {
   return {
@@ -14,9 +15,10 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'icon.png', 'icon.ico', 'fonts/**/*.woff2', 'fonts/**/*.ttf'],
         manifest: {
+          id: `com.softdows.biddalok`,
           name: 'Biddalok',
           short_name: 'Biddalok',
-          description: 'Biddalok by SoftDows - School & Institution Management',
+          description: `Biddalok by SoftDows v${pkg.version} - School & Institution Management`,
           theme_color: '#ffffff',
           icons: [
             {
@@ -32,6 +34,7 @@ export default defineConfig(() => {
           ]
         },
         workbox: {
+          cacheId: `biddalok-v${pkg.version}`,
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,

@@ -1,12 +1,12 @@
 # Biddalok (বিদ্যালোক) Project Roadmap
 
-> **Last Updated:** 2026-12-26 | **Current Version:** `v1.1.3` (commit `3217e17`, License: `Apache-2.0`)
+> **Last Updated:** 2026-12-26 | **Current Version:** `v1.1.4` (License: `Apache-2.0`)
 
 This roadmap transparently distinguishes between **implemented & verified capabilities**, **partially completed / contained subsystems**, **open release verification gates**, and **future milestones (`v1.2+`)**. For detailed module file maps and decision history, see [`docs/PROJECT_MEMORY.md`](./docs/PROJECT_MEMORY.md).
 
 ---
 
-## 1. Completed & Verified — v1.1.3 Baseline
+## 1. Completed & Verified — v1.1.4 Baseline
 
 - **Offline-First Storage & Crash Recovery:** Electron Desktop (`better-sqlite3` schema `v10`, WAL + `FULL` sync durability, startup crash-journal recovery) + Web/PWA (`Dexie.js` IndexedDB schema `v21` with `systemSettings`, `studentDocumentVerifications`, `studentIdCardRecords`) + Workbox PWA auto-update (`skipWaiting`, `clientsClaim`, `cleanupOutdatedCaches`).
 - **Security, Auth & Central RBAC (`C-01..C-05`, `CR-01..CR-09`, `R-01..R-02`):** Zero default passwords, durable onboarding state machine, single monotonic revision-tracked credential authority, salted PBKDF2-SHA-256 browser auth, `timingSafeEqual` Electron auth, default-deny RBAC across routes/store/`commandBridge.ts`/Electron IPC, published-exam mutation protection, and unauthenticated read blocking.

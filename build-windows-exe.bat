@@ -36,12 +36,13 @@ echo.
 echo [4/4] Generating Cryptographic Release Manifests...
 call node scripts/generate-release-artifacts.cjs
 
+for /f "usebackq delims=" %%v in (`node -p "require('./package.json').version"`) do set APP_VER=%%v
 echo.
 echo ================================================================
 echo   BUILD COMPLETED SUCCESSFULLY!
 echo   Your .exe files are ready in the "release" folder:
-echo   - Biddalok by SoftDows Setup 1.1.0.exe  (Full NSIS Installer)
-echo   - Biddalok by SoftDows 1.1.0.exe        (Portable Edition)
+echo   - Biddalok by SoftDows Setup %APP_VER%.exe  (Full NSIS Installer)
+echo   - Biddalok by SoftDows %APP_VER%.exe        (Portable Edition)
 echo ================================================================
 echo.
 pause

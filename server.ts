@@ -20,6 +20,7 @@ import {
 } from './src/security/uploadGuard';
 import { recordSecurityEvent } from './src/security/auditLog';
 import apiRouter from './src/server/routes/api';
+import { APP_VERSION } from './src/version';
 
 const isProd = process.env.NODE_ENV === 'production';
 const projectRoot = process.cwd();
@@ -95,7 +96,7 @@ app.get('/api/health', (req: Request, res: Response) => {
     host: HOST,
     port: PORT,
     lanEnabled: isLanExplicitlyEnabled,
-    version: '1.1.0',
+    version: APP_VERSION,
     timestamp: new Date().toISOString(),
   });
 });

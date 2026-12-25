@@ -1,6 +1,6 @@
 # Biddalok (বিদ্যালোক) — Master Engineering Remediation Status (`docs/BIDDALOK-REMEDIATION-STATUS.md`)
 
-**Date:** 2026-12-25 | **Version:** `1.1.3` | **Release Tag:** `v1.1.3`
+**Date:** 2026-12-26 | **Version:** `1.1.4` | **Release Tag:** `v1.1.4`
 **Authoritative Spec:** `Biddalok-Final-Master-Engineering.md` + `Biddalok-Final-Antigravity-Kit/docs/*` + `AGENTS.md`
 
 ---

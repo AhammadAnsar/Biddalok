@@ -83,16 +83,16 @@ export const VersionUpgradeWelcomeModal: React.FC = () => {
 
   const highlights = isBn
     ? [
-        'অনবোর্ডিং ও পাসওয়ার্ড পারসিস্টেন্স সম্পূর্ণ স্থিতিশীল করা হয়েছে — অসম্পূর্ণ অনবোর্ডিং নিরাপদে পুনরায় শুরু হবে এবং রিস্টার্টের পর লগইন শতভাগ সঠিকভাবে কাজ করবে।',
-        'ঐচ্ছিক ও ৪র্থ বিষয় নির্বাচনে ধর্ম বিষয়ের ভুয়া কনফ্লিক্ট স্থায়ীভাবে সমাধান এবং সব ধর্ম ও বিভাগের জন্য একক কারিকুলাম রুল চালু হয়েছে।',
-        'SQLite রিস্টোর, মিডিয়া ব্যাকআপ, Electron IPC নিরাপত্তা, ফিন্যান্স ও পেরোল ইনভ্যারিয়েন্ট এবং প্রোগ্রেস রিপোর্ট QR যাচাইকরণ আরও সুরক্ষিত করা হয়েছে।',
-        'মাদ্রাসা ও সাধারণ প্রতিষ্ঠানের অ্যালামনাই বোর্ড ম্যাপিং, ওয়েবসাইট আনপাবলিশ ক্লিনআপ এবং v20 ব্যাকআপ কভারেজ সম্পন্ন হয়েছে।'
+        'শিক্ষার্থী এনরোলমেন্টে ইন-অ্যাপ ৩৫×৪৫ মিমি বাংলাদেশ সরকারি মানের .svg (<= ১৫০ KB) ফটো ক্রপার, ০০১–৯৯৯ রোল প্যাডিং, ১৭-ডিজিট জন্ম নিবন্ধন ও লাইভ বাংলা/ইংরেজি স্ক্রিপ্ট ভ্যালিডেশন যুক্ত হয়েছে।',
+        'পূর্ণাঙ্গ শিক্ষার্থী রিপোর্ট ১-পৃষ্ঠার A4 PDF, দ্বিভাষিক Excel ইমপোর্ট/এক্সপোর্ট, PDF/OCR/Gemini স্মার্ট ইমপোর্ট এবং প্রোফাইলে একক মার্কশিট ও ফিল্ড-ভিত্তিক ডকুমেন্ট যাচাইকরণ যুক্ত হয়েছে।',
+        'পুরনো ইনস্টলেশনের জন্য অটো লেআউট ও স্কিমা মার্জ (এক-ক্লিক লেআউট মার্জ ব্যানার) এবং একক ডিফল্ট একাডেমিক ক্যাটাগরি নীতি কার্যকর করা হয়েছে।',
+        'package.json থেকে একক ভার্সন সোর্স (Single Source of Truth), ভার্সনড PWA ক্যাশ রিভিশন ও অটোমেটেড ভার্সন কনসিস্টেন্সি CI গেট যুক্ত হয়েছে।'
       ]
     : [
-        'Hardened onboarding state machine & restart password persistence — incomplete setup resumes cleanly and committed credentials verify reliably after restarts.',
-        'Permanently fixed false religion-variant conflicts during elective, CA, and 4th-subject selection with unified active-only subject eligibility.',
-        'Atomic SQLite + staged media restore with foreign-key quarantine, strict Electron IPC RBAC, finance/payroll invariants, and clear QR verification status.',
-        'Added Madrasa/BMEB-aware alumni mapping, website unpublish cleanup manifest, and complete v20 backup coverage.'
+        'Added in-app 35×45mm BD Govt .svg (<= 150 KB) photo/document cropper, 001–999 roll padding, 17-digit BRN & <= 7-digit ID validation, and live BN/EN script enforcement.',
+        'Delivered 1-page A4 Full Student Report PDF, unified bilingual Excel round-trip, Smart Import PDF/OCR/Gemini runner, single-student marksheet modal, and field-by-field document verification with zoom lightbox.',
+        'Added Legacy Layout & Schema Merge service with 1-click banner, single-default academic category invariants, and clean migration protection for existing installations.',
+        'Enforced Single Source of Truth application versioning (server.ts, backupService, Vite PWA cacheId) with an automated CI & release version-consistency gate.'
       ];
 
   return (

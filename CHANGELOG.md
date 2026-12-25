@@ -10,6 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.4] — 2026-12-26
+
+### Added & Improved
+- **Complete Student Module Policy & Document Workflows (`3217e17`):** In-app BD Govt 35×45mm `.svg` (`<= 150 KB`) photo/document cropper (`GovtSvgImageCropperModal.tsx`), `001–999` roll padding, `<= 7`-digit Student ID, exact 17-digit BRN validation, live BN/EN script warnings, `deferAddNewUntilCommit` in `CreatableSelect.tsx`, 1-page A4 `FullStudentReportDocument`, unified bilingual Excel round-trip (`STUDENT_FIELD_REGISTRY` + two-pass script-guarded mapping), Smart Import PDF text extraction / OCR / optional Gemini multimodal runner, single-student marksheet modal (`StudentSingleMarksheetModal.tsx`), and field-by-field document verification with zoom lightbox.
+- **Single Default Academic Category Invariant (`src/store/useAppStore.ts`):** Enforced strictly one `isDefault: true` record across `admissionYears`, `academicSessions`, `academicClasses`, `academicGroups`, and `academicSections`.
+- **Legacy Layout & Schema Merge (`layoutAndSchemaMergeService.ts`, `LegacyLayoutMergeBanner.tsx`):** Automatic non-destructive reconciliation + 1-click `লেআউট মার্জ` banner for upgrading installations.
+- **Versioned PWA Cache Revision (`vite.config.ts`):** Added `workbox.cacheId` (`biddalok-v${pkg.version}`), `skipWaiting`, `clientsClaim`, and `cleanupOutdatedCaches` so stale caches cannot serve older bundles under a newer version label.
+- **Global Version Single Source of Truth & CI Gate (`scripts/verify-version-consistency.cjs`):** Removed hardcoded version literals from `server.ts` (`/api/health`), `src/services/backupService.ts`, and `build-windows-exe.bat`; updated `VersionUpgradeWelcomeModal.tsx`, `README-DESKTOP.md`, and `THIRD_PARTY_NOTICES.md`; added `npm run verify:version` to `.github/workflows/ci.yml` and `.github/workflows/build-release.yml`.
+- **Knowledge Base Consolidation (`7ccd027`):** Consolidated `docs/PROJECT_MEMORY.md`, `ROADMAP.md`, `docs/TECHNICAL_DOCUMENTATION.md`, `docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`, `AGENTS.md`, and `README.md`.
+
+---
+
 ## [1.1.3] — 2026-12-25
 
 ### Security, Integrity & Crash Recovery

@@ -1,7 +1,7 @@
 # Biddalok (বিদ্যালোক) — Permanent Project Knowledge Base & Module Handover Guide
 
 > **Last Consolidated:** 2026-12-26  
-> **Canonical Version:** `1.1.3` (Tag `v1.1.3` at `55b8894`, latest code commit `3217e17` · License: `Apache-2.0`)  
+> **Canonical Version:** `1.1.4` (Previous tag `v1.1.3` at `55b8894` · License: `Apache-2.0`)  
 > **Repository:** `https://github.com/AhammadAnsar/Biddalok`  
 > **Single Source of Truth Role:** Central consolidated memory synthesized from verified source code, Git history, test evidence, release notes, audit reports, and accessible workspace documentation. Pair with [`AGENTS.md`](../AGENTS.md) and [`docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`](./DATABASE_AND_STUDENT_ENGINEERING_POLICY.md) when starting a fresh, module-focused conversation.
 

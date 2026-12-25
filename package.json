@@ -1,7 +1,7 @@
 {
   "name": "biddalok",
   "private": true,
-  "version": "1.1.3",
+  "version": "1.1.4",
   "license": "Apache-2.0",
   "description": "Biddalok - School & Institution Management System by SoftDows",
   "author": "Ansar Ahammad (Founder, SoftDows) <ahammadansar75@gmail.com>",
@@ -18,6 +18,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
+    "verify:version": "node scripts/verify-version-consistency.cjs",
     "smoke:prod": "node scripts/smoke-test-production.cjs",
     "electron:dev": "concurrently \"vite --port=3000\" \"wait-on http-get://localhost:3000 && electron .\"",
     "build-all": "node scripts/build-all.cjs",

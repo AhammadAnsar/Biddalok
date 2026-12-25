@@ -29,6 +29,9 @@ jobs:
       - name: Clean Deterministic Dependency Installation (npm ci)
         run: npm ci
 
+      - name: Verify Global Application Version Consistency & Tag Alignment
+        run: npm run verify:version
+
       - name: Security Audit Gate
         run: npm audit --audit-level=moderate
 

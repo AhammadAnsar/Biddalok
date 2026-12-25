@@ -57,7 +57,7 @@ import {
   saveWithdrawalSettings,
 } from './withdrawalDefaults';
 
-export const CURRENT_APP_VERSION = APP_VERSION || '1.1.0';
+export const CURRENT_APP_VERSION = APP_VERSION;
 export const CURRENT_SCHEMA_VERSION = CANONICAL_SCHEMA_VERSION || 6;
 
 const SAFETY_SNAPSHOT_INDEX_KEY = 'biddalok_safety_snapshots_index_v1';
