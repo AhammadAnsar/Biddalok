@@ -20,6 +20,8 @@ import {
 import { ACADEMIC_WING_LABELS } from '../data/educationPolicyMaster';
 import { previewProfileChangeImpact } from '../services/masterActivationService';
 import { AcademicWingId, InstitutionSubtype, InstitutionType } from '../types';
+import { checkPermission } from '../security/guard';
+import { DatabaseProvider } from '../db/DatabaseProvider';
 
 const InstitutionSettings = () => {
   const { 
@@ -93,27 +95,49 @@ const InstitutionSettings = () => {
     );
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateInstitution(formData);
-    updateWhiteLabel(wlData);
+    try {
+      const nextInstitution = { ...institution, ...formData };
+      await DatabaseProvider.saveSettings('institution', nextInstitution);
+      updateInstitution(formData);
+      updateWhiteLabel(wlData);
 
-    if (staff && updateStaffMember) {
-      const hmStaff = staff.find(s => s.id === institution?.headmasterStaffId || s.role === 'headmaster');
-      if (hmStaff) {
-        updateStaffMember(hmStaff.id, {
-          signaturePhoto: formData.headmasterSignature,
-          name: formData.headmasterName || hmStaff.name,
-          nameBn: formData.headmasterNameBn || hmStaff.nameBn,
-          designation: formData.headmasterTitle || hmStaff.designation,
-          designationBn: formData.headmasterTitleBn || hmStaff.designationBn,
-        });
+      // Lifecycle- & permission-aware HR sync: only mutate staff when actor holds hr:manage_staff
+      if (staff && updateStaffMember && checkPermission('hr:manage_staff')) {
+        const hmStaff = staff.find(
+          (s) => s.id === institution?.headmasterStaffId || s.role === 'headmaster'
+        );
+        if (hmStaff) {
+          updateStaffMember(hmStaff.id, {
+            signaturePhoto: formData.headmasterSignature,
+            name: formData.headmasterName || hmStaff.name,
+            nameBn: formData.headmasterNameBn || hmStaff.nameBn,
+            designation: formData.headmasterTitle || hmStaff.designation,
+            designationBn: formData.headmasterTitleBn || hmStaff.designationBn,
+          });
+        }
       }
-    }
 
-    setSaved(true);
-    toast.success(isBn ? BN_DICT['institution_settings_saved_suc'] : EN_DICT['institution_settings_saved_suc']);
-    setTimeout(() => setSaved(false), 3000);
+      setSaved(true);
+      toast.success(
+        isBn
+          ? BN_DICT['institution_settings_saved_suc']
+          : EN_DICT['institution_settings_saved_suc']
+      );
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : '';
+      toast.error(
+        isBn
+          ? detail
+            ? `প্রতিষ্ঠানের তথ্য সংরক্ষণ ব্যর্থ হয়েছে: ${detail}`
+            : 'প্রতিষ্ঠানের তথ্য সংরক্ষণ ব্যর্থ হয়েছে।'
+          : detail
+          ? `Failed to save institution settings: ${detail}`
+          : 'Failed to save institution settings.'
+      );
+    }
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {

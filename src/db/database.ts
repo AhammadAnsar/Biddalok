@@ -1162,12 +1162,16 @@ export async function syncStaffToDexie(staffList: StaffMember[]): Promise<void> 
   }
 }
 
-export async function syncStaffMemberToDexie(member: StaffMember): Promise<void> {
+export async function syncStaffMemberToDexie(
+  member: StaffMember,
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!member) return;
   try {
     await db.staff.put(member);
   } catch (err) {
     console.warn('[DexieSync] Failed to put staff:', err);
+    if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
   }
 }
 
@@ -1192,12 +1196,16 @@ export async function deleteStaffFromDexie(ids: string[]): Promise<void> {
 /**
  * Fast sync for Classes
  */
-export async function syncClassesToDexie(classes: AcademicClass[]): Promise<void> {
+export async function syncClassesToDexie(
+  classes: AcademicClass[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!classes || classes.length === 0) return;
   try {
     await db.classes.bulkPut(classes);
   } catch (err) {
     console.warn('[DexieSync] Failed to bulk put classes:', err);
+    if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
   }
 }
 
@@ -1372,12 +1380,16 @@ export async function deleteTestimonialFromDexie(id: string): Promise<void> {
 /**
  * Fast sync for Curriculums, Mappings, Master Subjects, Routines, Assignments, Payroll
  */
-export async function syncCurriculumsToDexie(curriculums: CurriculumDefinition[]): Promise<void> {
+export async function syncCurriculumsToDexie(
+  curriculums: CurriculumDefinition[],
+  options?: { throwOnError?: boolean }
+): Promise<void> {
   if (!curriculums || curriculums.length === 0) return;
   try {
     await db.curriculums.bulkPut(curriculums);
   } catch (err) {
     console.warn('[DexieSync] Failed to bulk put curriculums:', err);
+    if (options?.throwOnError && typeof indexedDB !== 'undefined') throw err;
   }
 }
 

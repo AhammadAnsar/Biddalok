@@ -22,7 +22,12 @@ export interface PasswordResetResult {
   message?: string;
 }
 
-export type OnboardingStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED';
+export type OnboardingStatus =
+  | 'NOT_STARTED'
+  | 'IN_PROGRESS'
+  | 'COMMITTING'
+  | 'FAILED_RECOVERABLE'
+  | 'COMPLETED';
 
 export interface OnboardingProgressRecord {
   state: OnboardingStatus;
@@ -30,6 +35,7 @@ export interface OnboardingProgressRecord {
   updatedAt: string;
   completedAt?: string;
   adminUserId?: string;
+  lastError?: string;
 }
 
 export interface AuthState {
@@ -50,7 +56,11 @@ export interface AuthState {
 
   setHasHydrated: (state: boolean) => void;
   setIsOnboarded: (state: boolean) => void;
-  setOnboardingProgress: (status: OnboardingStatus, step: number) => Promise<void>;
+  setOnboardingProgress: (
+    status: OnboardingStatus,
+    step: number,
+    options?: { strict?: boolean; lastError?: string }
+  ) => Promise<void>;
   resolveAuthoritativeOnboardingStatus: () => Promise<OnboardingProgressRecord>;
   setOnboarded: (user: string, pass: string) => Promise<void>;
   hydrateAuthVault: () => Promise<PersistedAuthVault | null>;
@@ -61,7 +71,7 @@ export interface AuthState {
   logout: () => Promise<void>;
 }
 
-interface StoredLocalAdminAuth {
+export interface StoredLocalAdminAuth {
   username: string;
   passHash: string;
   salt?: string;
@@ -73,6 +83,7 @@ export interface PersistedAuthVault {
   localAdminAuth?: StoredLocalAdminAuth | null;
   users?: User[];
   onboardingProgress?: OnboardingProgressRecord | null;
+  onboardingDraft?: Record<string, unknown> | null;
   lastUsername?: string;
   updatedAt: string;
 }
@@ -97,7 +108,7 @@ function normalizeAuthDigits(raw?: string | null): string {
     .replace(/\D/g, '');
 }
 
-async function readIdbAuthVault(): Promise<PersistedAuthVault | null> {
+export async function readIdbAuthVault(): Promise<PersistedAuthVault | null> {
   if (typeof indexedDB === 'undefined') return null;
   try {
     const raw = await idbGet<PersistedAuthVault>(AUTH_VAULT_IDB_KEY);
@@ -108,7 +119,7 @@ async function readIdbAuthVault(): Promise<PersistedAuthVault | null> {
   return null;
 }
 
-async function writeIdbAuthVault(partial: Partial<PersistedAuthVault>): Promise<void> {
+export async function writeIdbAuthVault(partial: Partial<PersistedAuthVault>): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
   const run = async () => {
     try {
@@ -162,7 +173,7 @@ function readPersistedUsers(): User[] {
   return [];
 }
 
-async function persistUsersDurably(users: User[]): Promise<void> {
+export async function persistUsersDurably(users: User[]): Promise<void> {
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(LOCAL_USERS_STORAGE_KEY, JSON.stringify(users));
@@ -268,7 +279,7 @@ async function writeCanonicalDexieAdminAuth(record: StoredLocalAdminAuth): Promi
  * Once a durable canonical credential exists in Dexie systemSettings or IDB vault,
  * stale localStorage entries are NEVER accepted as fallback candidates (C-02).
  */
-async function resolveCanonicalLocalAdminAuth(
+export async function resolveCanonicalLocalAdminAuth(
   hydratedVault?: PersistedAuthVault | null
 ): Promise<{ record: StoredLocalAdminAuth | null; durableReadFailed: boolean }> {
   let dexieRec: StoredLocalAdminAuth | null = null;
@@ -305,7 +316,7 @@ async function resolveCanonicalLocalAdminAuth(
   return { record: isValidAdminAuthRecord(legacyLocal) ? legacyLocal : null, durableReadFailed: false };
 }
 
-async function saveHashedLocalAdminAuth(
+export async function saveHashedLocalAdminAuth(
   username: string,
   password: string,
   extraVaultPatch?: Partial<PersistedAuthVault>
@@ -770,30 +781,43 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
   },
 
-  setOnboardingProgress: async (status, step) => {
+  setOnboardingProgress: async (status, step, options) => {
+    const currentStatus = get().onboardingStatus;
+    if (currentStatus === 'COMPLETED' && status !== 'COMPLETED') {
+      throw new Error('Administrator onboarding is already completed.');
+    }
+
     const safeStep = Math.min(4, Math.max(1, Math.floor(step || 1)));
     const record: OnboardingProgressRecord = {
       state: status,
       currentStep: safeStep,
       updatedAt: new Date().toISOString(),
       ...(status === 'COMPLETED' ? { completedAt: new Date().toISOString() } : {}),
+      ...(options?.lastError ? { lastError: options.lastError } : {}),
     };
-    set({
-      onboardingStatus: status,
-      onboardingStep: safeStep,
-      isOnboarded: status === 'COMPLETED',
-    });
+
+    try {
+      await DatabaseProvider.saveSettings('onboardingState', record);
+    } catch (err) {
+      if (options?.strict) {
+        throw err;
+      }
+      // non-fatal if pre-auth or Dexie unavailable in non-strict caller
+    }
+
+    await writeIdbAuthVault({ onboardingProgress: record });
+
     if (typeof localStorage !== 'undefined') {
       try {
         localStorage.setItem('isOnboarded', status === 'COMPLETED' ? 'true' : 'false');
       } catch {}
     }
-    await writeIdbAuthVault({ onboardingProgress: record });
-    try {
-      await DatabaseProvider.saveSettings('onboardingState', record);
-    } catch {
-      // non-fatal if pre-auth or Dexie unavailable
-    }
+
+    set({
+      onboardingStatus: status,
+      onboardingStep: safeStep,
+      isOnboarded: status === 'COMPLETED',
+    });
   },
 
   resolveAuthoritativeOnboardingStatus: async () => {
@@ -803,7 +827,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         const res = await (window as any).desktopApi.auth.status();
         if (res && res.success) {
           const state: OnboardingStatus =
-            res.state === 'COMPLETED' || res.state === 'IN_PROGRESS' ? res.state : 'NOT_STARTED';
+            res.state === 'COMPLETED' ||
+            res.state === 'IN_PROGRESS' ||
+            res.state === 'FAILED_RECOVERABLE'
+              ? res.state
+              : 'NOT_STARTED';
           const step = Math.min(4, Math.max(1, Number(res.currentStep || 1)));
           const isDone = state === 'COMPLETED' && Boolean(res.hasCompletedAdmin);
           if (typeof localStorage !== 'undefined') {
@@ -887,15 +915,15 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
 
     // No committed administrator credential exists!
-    // Check if onboarding was partially started (IN_PROGRESS) so user resumes instead of seeing a broken Login screen.
+    // Check if onboarding was partially started (IN_PROGRESS / FAILED_RECOVERABLE) so user resumes cleanly.
     const progress = dexieProgress || vault?.onboardingProgress || null;
     const inst = useAppStore.getState()?.institution;
     const hasPartialInstitution = Boolean(inst && (inst.name?.trim() || inst.nameBn?.trim() || inst.eiin?.trim()));
 
     let state: OnboardingStatus = 'NOT_STARTED';
     let currentStep = 1;
-    if (progress && progress.state === 'IN_PROGRESS') {
-      state = 'IN_PROGRESS';
+    if (progress && (progress.state === 'IN_PROGRESS' || progress.state === 'FAILED_RECOVERABLE')) {
+      state = progress.state;
       currentStep = Math.min(4, Math.max(1, Number(progress.currentStep || (hasPartialInstitution ? 4 : 1))));
     } else if (hasPartialInstitution) {
       state = 'IN_PROGRESS';
@@ -912,6 +940,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       state,
       currentStep,
       updatedAt: new Date().toISOString(),
+      ...(progress?.lastError ? { lastError: progress.lastError } : {}),
     };
     set({
       isOnboarded: false,
@@ -953,6 +982,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
       import('../db/startupOrchestrator').then((m) => m.startupOrchestrator.runStartupSequence()).catch(() => {});
       return;
+    }
+
+    // Security gate: prevent unauthenticated re-onboarding / account takeover once onboarding is completed
+    const existingCanonical = await resolveCanonicalLocalAdminAuth();
+    const existingCompletedAdmin = Boolean(
+      (existingCanonical.record && existingCanonical.record.username && existingCanonical.record.passHash) ||
+        get().users.some((u) => u.role === 'super_admin' && u.isActive && u.passHash && u.salt)
+    );
+    if (existingCompletedAdmin) {
+      throw new Error(
+        'Administrator onboarding is already completed. Use authenticated password change instead.'
+      );
     }
 
     // Browser / offline mode: commit PBKDF2-SHA-256 salted hash + admin user + COMPLETED onboarding state atomically

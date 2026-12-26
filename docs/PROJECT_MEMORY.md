@@ -1,7 +1,7 @@
 # Biddalok (বিদ্যালোক) — Permanent Project Knowledge Base & Module Handover Guide
 
 > **Last Consolidated:** 2026-12-26  
-> **Canonical Version:** `1.1.4` (Previous tag `v1.1.3` at `55b8894` · License: `Apache-2.0`)  
+> **Canonical Version:** `1.1.5` (Previous tag `v1.1.4` at `e24c2a8` · License: `Apache-2.0`)  
 > **Repository:** `https://github.com/AhammadAnsar/Biddalok`  
 > **Single Source of Truth Role:** Central consolidated memory synthesized from verified source code, Git history, test evidence, release notes, audit reports, and accessible workspace documentation. Pair with [`AGENTS.md`](../AGENTS.md) and [`docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`](./DATABASE_AND_STUDENT_ENGINEERING_POLICY.md) when starting a fresh, module-focused conversation.
 
@@ -18,12 +18,13 @@
   - **Canonical Local Persistence:** Dual offline-first engine — **Dexie.js (`4.4.5`) IndexedDB (`BiddalokDB` schema `v21`)** for Web/PWA + **Electron `better-sqlite3` (`13.0.3`, schema `v10`, WAL + `FULL` durability)** (`electron/database.cjs`) for Windows Desktop, coordinated by `src/db/startupOrchestrator.ts` and `src/db/DatabaseProvider.ts`.
   - **Optional Server & Sync:** Express `4.22.3` (`server.ts` → `dist/server.cjs`), `multer`, `pg` (multi-device PG sync **default-off / Partially Completed**).
   - **Documents, Printing, Import & Fonts:** `@fontsource/noto-serif-bengali`, `jspdf`, `jspdf-autotable`, `html-to-image`, `html2canvas`, `docx`, `@e965/xlsx`, `qrcode.react`, `tesseract.js` (v7). Note: unused `@google/genai` was **removed** (`Superseded`).
-- **Verified Engineering Gate Baseline (as of commit `3217e17`, 2026-12-26):**
+- **Verified Engineering Gate Baseline (as of 2026-12-26, post-`BUG-ONB-01` remediation):**
   - `npm run typecheck`: **Verified** (`0` errors)
   - `npm run lint`: **Verified** (`0` errors, `0` warnings)
-  - `npx vitest run`: **Verified** (`58/58` test files, `446/446` tests PASS)
+  - `npm run verify:version`: **Verified** (`v1.1.4` canonical consistency)
+  - `npx vitest run`: **Verified** (`59/59` test files, `456/456` tests PASS — including `src/tests/onboardingLifecycleAndSecurity.test.ts` covering browser/Dexie + real `better-sqlite3` desktop atomic bootstrap)
   - `npm run build`: **Verified** (Vite + Workbox PWA `skipWaiting`/`clientsClaim` + `dist/server.cjs`)
-  - `npm run smoke:prod`: **Verified** (clean onboarding, 5 profiles, dashboard, curriculum, refresh/upgrade persistence, offline operation)
+  - `npm run smoke:prod`: **Verified** (clean onboarding with realistic Step 3 Institution Head BN/EN + PDS + Address + Contacts, 5 profiles, dashboard, curriculum, post-reload single linked HR headmaster `staff_head_primary`, upgrade transition, offline operation)
   - `npm audit --omit=dev`: **Verified** (`0` vulnerabilities in latest audit log)
   - **Unverified / Pending Release Gates:** Interactive Windows VM installer in-place upgrade over older `v1.1.1` binary (P1-12), Authenticode code signing / Microsoft Store submission, physical mobile browser & A4 print inspection, 5-year scale benchmark (7,500 students × 5 × 150 KB SVG), and external CLI scanners (`semgrep`, `gitleaks`, `coderabbit` absent from local PATH).
 

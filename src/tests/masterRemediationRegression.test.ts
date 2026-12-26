@@ -140,8 +140,11 @@ describe('Master Remediation & Release Gate Regression Suite (C-01..C-10, CR-01.
         const oldLocalAuthRaw = storageMap.get('localAdminAuth')!;
         expect(oldLocalAuthRaw).toBeTruthy();
 
-        // Rotate password to NEW password (increments canonical revision in Dexie + IDB)
-        await useAuthStore.getState().setOnboarded('admin_c02', 'New-Strong-Pass-2026!');
+        // Rotate password to NEW password via authenticated changePassword (increments canonical revision in Dexie + IDB)
+        const rotRes = await useAuthStore
+          .getState()
+          .changePassword!('Old-Valid-Pass-2026!', 'New-Strong-Pass-2026!');
+        expect(rotRes.success).toBe(true);
 
         // Inject the OLD valid credential hash back into stale localStorage (C-02 attack/stale cache)
         useAuthStore.getState().resetAuth();

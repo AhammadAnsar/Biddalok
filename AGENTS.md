@@ -8,7 +8,7 @@ This file is automatically loaded at the start of every new session to guarantee
 ---
 
 ## 1. Project Overview & Core Philosophy
-- **Application Name**: বিদ্যালোক (Biddalok) Education Management Software (`v1.1.4`, `Apache-2.0`, by SoftDows)
+- **Application Name**: বিদ্যালোক (Biddalok) Education Management Software (`v1.1.5`, `Apache-2.0`, by SoftDows)
 - **Tech Stack**: React 19 (TypeScript), Vite, Tailwind CSS, Zustand, React Router v7, Dexie (IndexedDB), Electron + `better-sqlite3`, Express (`server.ts`), Lucide React, QRCodeSVG, `@fontsource/noto-serif-bengali`, `jspdf`.
 - **Core Directives & Non-Negotiable Rules**:
   1. **Strict No-Dummy / No-AI-Slop Policy**: Never generate dummy placeholder data, hardcoded subject/student lists, or simulated non-functional UI modules. Everything must connect to real Zustand + database state and relational models.
@@ -61,14 +61,20 @@ This file is automatically loaded at the start of every new session to guarantee
 
 ---
 
-## 5. Permanent Project Continuity, Development & Verification Rules
-On every new conversation:
-1. **Targeted Context Loading (Save Tokens):** Read `AGENTS.md`, the relevant module entry in [`docs/PROJECT_MEMORY.md`](./docs/PROJECT_MEMORY.md) (Section 3), and the listed module files — do **not** reload the entire repository or unrelated docs unnecessarily.
-2. **Respect Existing Architecture & Decisions:** Follow [`docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`](./DATABASE_AND_STUDENT_ENGINEERING_POLICY.md), [`docs/architecture/adr-001-canonical-storage.md`](./docs/architecture/adr-001-canonical-storage.md), central RBAC (`src/security/permissions.ts`, `src/store/commandBridge.ts`, `electron/database.cjs`), and existing relational models before modifying state.
-3. **Zero Cross-Module Regressions:** Inspect `/src/types/index.ts` and `/src/store/useAppStore.ts` before changing shared state; never break unrelated modules or existing institutional data.
-4. **Update Documentation After Each Task:** Whenever a feature, fix, requirement, decision, or audit item changes, update the existing authoritative doc (`docs/PROJECT_MEMORY.md`, `docs/BIDDALOK-REMEDIATION-STATUS.md`, `AUDIT-STATUS.md`, `ROADMAP.md`, or `CHANGELOG.md`) — never create redundant duplicate docs.
-5. **UI, Versioning & Security Discipline:** Preserve mobile uniform single-line button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px` in `src/index.css`), canonical `package.json` version (`1.1.4`) unless asked to bump, and zero secrets/PII in code or docs.
-6. **Verification Gate:** Always run `npm run typecheck`, `npm run lint`, and `npm test` (plus `npm run build` / `smoke:prod` for structural changes) before concluding code changes.
+## 5. Permanent Project Continuity, Engineering Mandates & Verification Rules
+On every new conversation and across **all modules** (not only onboarding):
+1. **Lifecycle-Aware Authorization:** Every operation must explicitly define its valid lifecycle state, actor, permission, and allowed data scope. Ordinary authenticated mutations (`hr:manage_staff`, `students:*`, `media:upload`, etc.) must **never** be invoked from an unauthenticated workflow.
+2. **Security by Default:** Never add temporary permission bypasses, anonymous HR/business permissions, hardcoded admins, or blanket exceptions to fix workflow failures. Bootstrap paths must be narrowly scoped, independently secured, and strictly inaccessible (replay-blocked) after completion.
+3. **Database Consistency:** Maintain one canonical business/data model and one authoritative database adapter per runtime (SQLite on Desktop, Dexie on Browser/PWA). Avoid independent dual writes and silent persistence failures.
+4. **Transactional Integrity:** Validate before mutation, use atomic transactions or recoverable staged commits with rollback/recovery, and verify durable read-back persistence before advancing UI state.
+5. **Idempotency:** Repeated submissions, retries, double-clicks, interrupted operations, device restarts, and reconnects must never create duplicate or orphaned records, lose entered drafts, or overwrite genuine existing data.
+6. **Explicit State Transitions:** Navigation, setup completion, and success indicators must reflect verified persisted business state—never optimistic UI clicks or unawaited background calls.
+7. **Realistic Testing:** Never test only empty optional fields or ideal happy paths. Always test populated fields (Bangla-only, English-only, bilingual, blank optional), valid/invalid inputs, permission boundaries (with real RBAC enabled), persistence failures, retries, and fresh/legacy states.
+8. **Regression-First Development:** Every confirmed production defect requires a permanent automated regression test that fails before the fix and passes afterward, kept permanently in CI.
+9. **No Silent Failures:** Eliminate unjustified empty `catch` blocks, swallowed persistence errors, unhandled promise rejections, and misleading success toasts/notifications.
+10. **Release Gate:** A green build or aggregate test count alone is not proof of readiness. Any confirmed P0/P1 defect, failed required test, or unresolved data-integrity/security regression must block release.
+11. **Documentation & Context Discipline:** Load targeted context (`AGENTS.md`, relevant section of [`docs/PROJECT_MEMORY.md`](./docs/PROJECT_MEMORY.md), and module files), follow [`docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`](./docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md) and [`docs/architecture/adr-001-canonical-storage.md`](./docs/architecture/adr-001-canonical-storage.md), preserve mobile uniform button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px`) and canonical `package.json` version (`1.1.4`), and update existing source-of-truth docs (`docs/PROJECT_MEMORY.md`, `AUDIT-STATUS.md`, `CHANGELOG.md`) honestly—never label unverified work as verified.
+12. **Verification Gate:** Always run `npm run typecheck`, `npm run lint`, and `npm test` (plus `npm run build` and `npm run smoke:prod` for structural/startup/onboarding changes) before concluding code changes.
 
 ---
 

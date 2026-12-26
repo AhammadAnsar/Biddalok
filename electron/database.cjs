@@ -106,6 +106,7 @@ const ONBOARDING_WRITABLE_SETTING_KEYS = new Set([
   'institution',
   'whiteLabel',
   'onboardingState',
+  'onboardingDraft',
   'systemFontSettings',
   'uiPreferences',
   'authorityLogos',
@@ -117,6 +118,7 @@ const ONBOARDING_WRITABLE_SETTING_KEYS = new Set([
   'curriculums',
   'curriculumMappings',
   'masterSubjects',
+  'learnedLocations',
 ]);
 
 function filterPublicInstitutionBranding(rawValue) {
@@ -1606,8 +1608,11 @@ function initDatabase(mainWindow) {
       if (hasCompletedAdmin) {
         state = 'COMPLETED';
         currentStep = 4;
-      } else if (persistedOnboarding && persistedOnboarding.state === 'IN_PROGRESS') {
-        state = 'IN_PROGRESS';
+      } else if (
+        persistedOnboarding &&
+        (persistedOnboarding.state === 'IN_PROGRESS' || persistedOnboarding.state === 'FAILED_RECOVERABLE')
+      ) {
+        state = persistedOnboarding.state;
         currentStep = Math.min(4, Math.max(1, Number(persistedOnboarding.currentStep || (hasInstitution ? 4 : 1))));
       } else if (hasInstitution) {
         state = 'IN_PROGRESS';
@@ -1652,7 +1657,7 @@ function initDatabase(mainWindow) {
     }
   });
 
-  ipcMain.handle('auth:setup', (event, username, password) => {
+  ipcMain.handle('auth:setup', (event, username, password, bootstrapBundle) => {
     try {
       validateSender(event);
       if (!db) return { success: false, error: 'Database not ready' };
@@ -1670,6 +1675,7 @@ function initDatabase(mainWindow) {
       const token = generateSessionToken();
       const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
       let userId = 'usr_admin_001';
+      let committedHeadmasterId = '';
 
       db.exec('BEGIN IMMEDIATE TRANSACTION');
       try {
@@ -1696,6 +1702,59 @@ function initDatabase(mainWindow) {
           ).run(userId, cleanUser, passHash, salt, 'super_admin');
         }
 
+        // Narrowly scoped, atomic first-admin institutional & HR headmaster bootstrap
+        if (bootstrapBundle && typeof bootstrapBundle === 'object') {
+          const putSettingStmt = db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)');
+          const instPayload =
+            bootstrapBundle.institution && typeof bootstrapBundle.institution === 'object'
+              ? { ...bootstrapBundle.institution }
+              : null;
+
+          // Idempotent single institution-head staff linkage inside the same SQLite transaction
+          if (bootstrapBundle.headmasterStaff && typeof bootstrapBundle.headmasterStaff === 'object') {
+            const incomingHead = { ...bootstrapBundle.headmasterStaff };
+            const existingStaffRows = db.prepare('SELECT * FROM staff').all().map(parseSqliteRowToEntity).filter(Boolean);
+            const existingHead = existingStaffRows.find(
+              (s) =>
+                (instPayload?.headmasterStaffId && s.id === instPayload.headmasterStaffId) ||
+                (incomingHead.id && s.id === incomingHead.id) ||
+                (incomingHead.pdsId && (s.pdsId === incomingHead.pdsId || s.customStaffId === incomingHead.pdsId)) ||
+                s.role === 'headmaster'
+            );
+            const finalHeadId = existingHead?.id || incomingHead.id || 'staff_head_primary';
+            const mergedHead = existingHead
+              ? { ...existingHead, ...incomingHead, id: finalHeadId, role: 'headmaster', status: 'active' }
+              : { ...incomingHead, id: finalHeadId, role: 'headmaster', status: 'active' };
+            upsertSqliteTableRecords(db, 'staff', [mergedHead], 'merge_overwrite', new Map());
+            committedHeadmasterId = finalHeadId;
+            if (instPayload) {
+              instPayload.headmasterStaffId = finalHeadId;
+            }
+          }
+
+          if (instPayload) {
+            putSettingStmt.run('institution', JSON.stringify(instPayload));
+          }
+          if (Array.isArray(bootstrapBundle.academicClasses) && bootstrapBundle.academicClasses.length > 0) {
+            putSettingStmt.run('academicClasses', JSON.stringify(bootstrapBundle.academicClasses));
+          }
+          if (Array.isArray(bootstrapBundle.curriculums) && bootstrapBundle.curriculums.length > 0) {
+            putSettingStmt.run('curriculums', JSON.stringify(bootstrapBundle.curriculums));
+          }
+          if (Array.isArray(bootstrapBundle.masterSubjects) && bootstrapBundle.masterSubjects.length > 0) {
+            putSettingStmt.run('masterSubjects', JSON.stringify(bootstrapBundle.masterSubjects));
+          }
+          if (Array.isArray(bootstrapBundle.curriculumMappings) && bootstrapBundle.curriculumMappings.length > 0) {
+            putSettingStmt.run('curriculumMappings', JSON.stringify(bootstrapBundle.curriculumMappings));
+          }
+          if (Array.isArray(bootstrapBundle.learnedLocations) && bootstrapBundle.learnedLocations.length > 0) {
+            putSettingStmt.run('learnedLocations', JSON.stringify(bootstrapBundle.learnedLocations));
+          }
+
+          // Clear temporary onboarding draft after atomic commit
+          db.prepare('DELETE FROM system_settings WHERE key = ?').run('onboardingDraft');
+        }
+
         const onboardingPayload = JSON.stringify({
           state: 'COMPLETED',
           currentStep: 4,
@@ -1718,15 +1777,31 @@ function initDatabase(mainWindow) {
 
       checkpointDatabase(db);
 
-      // Durable read-back verification: guarantee the committed credential verifies the password
+      // Durable read-back verification: guarantee committed credential, institution, and headmaster linkage
       const verifiedRow = db.prepare('SELECT * FROM auth_users WHERE id = ? AND isActive = 1').get(userId);
       if (!verifiedRow || !verifyPasswordHash(cleanPass, verifiedRow.salt, verifiedRow.passHash)) {
         return { success: false, error: 'Credential persistence verification failed after commit.' };
       }
 
+      if (bootstrapBundle && typeof bootstrapBundle === 'object') {
+        if (bootstrapBundle.institution) {
+          const verifiedInstRow = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('institution');
+          if (!verifiedInstRow || !verifiedInstRow.value) {
+            return { success: false, error: 'Institution configuration read-back verification failed.' };
+          }
+        }
+        if (committedHeadmasterId) {
+          const verifiedHeadRow = db.prepare('SELECT id FROM staff WHERE id = ?').get(committedHeadmasterId);
+          if (!verifiedHeadRow) {
+            return { success: false, error: 'Institution head HR record read-back verification failed.' };
+          }
+        }
+      }
+
       return {
         success: true,
         token,
+        headmasterStaffId: committedHeadmasterId || undefined,
         user: { id: userId, username: cleanUser, role: 'super_admin', mustChangePassword: false }
       };
     } catch (e) {
@@ -2966,8 +3041,13 @@ function initDatabase(mainWindow) {
         if (domain === 'system_settings') {
           if (!user) {
             // P0-15: Unauthenticated reads return ONLY explicitly allowlisted public branding fields
+            // (plus onboardingDraft strictly while initial onboarding is incomplete, 0 auth_users)
             data = rows
-              .filter((r) => PUBLIC_BRANDING_SETTING_KEYS.has(r.key))
+              .filter(
+                (r) =>
+                  PUBLIC_BRANDING_SETTING_KEYS.has(r.key) ||
+                  (isInitialOnboarding && r.key === 'onboardingDraft')
+              )
               .map((r) => {
                 if (r.key === 'institution') {
                   const pub = filterPublicInstitutionBranding(r.value);

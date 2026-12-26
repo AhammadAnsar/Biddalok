@@ -10,6 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.5] — 2026-12-26
+
+### Fixed & Hardened (Onboarding Lifecycle & Security Remediation)
+- **Canonical Onboarding State Machine & Atomic First-Admin Bootstrap (`BUG-ONB-01`):** Fixed fresh-install onboarding Step 3 -> Step 4 failure caused by invoking authenticated HR `addStaffMember`/`updateStaffMember` (`hr:manage_staff`) before admin creation. Introduced `src/services/onboardingService.ts` with explicit states (`NOT_STARTED`, `IN_PROGRESS`, `COMMITTING`, `FAILED_RECOVERABLE`, `COMPLETED`), scoped durable setup draft (`onboardingDraft`), awaited step transitions with double-click guards, local-only pre-auth image compression (removing unauthenticated `/api/upload-document` calls), atomic SQLite `auth:setup` transaction with linked headmaster HR record + readback verification on Desktop, and recoverable RBAC-enforced staged bootstrap on Browser/PWA.
+- **Browser Onboarding Replay Protection & Cross-Module Permission Hardening:** Blocked replaying `setOnboarded()` / `completeOnboardingBootstrap()` after completion on Browser/PWA (matching Desktop SQLite); guarded optional HR headmaster sync in `InstitutionSettings.tsx` with `checkPermission('hr:manage_staff')` and awaited persistence before success toast.
+- **Realistic Production Smoke & Regression Gates:** Updated `scripts/smoke-test-production.cjs` to populate realistic institution-head (BN/EN + PDS ID), address, and contact fields in Step 3 and verify single linked HR headmaster persistence in IndexedDB after browser reload; added `src/tests/onboardingLifecycleAndSecurity.test.ts` (10 tests covering browser + real SQLite).
+
+---
+
 ## [1.1.4] — 2026-12-26
 
 ### Added & Improved

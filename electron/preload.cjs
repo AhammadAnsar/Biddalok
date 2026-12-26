@@ -71,7 +71,7 @@ contextBridge.exposeInMainWorld('desktopApi', {
   auth: {
     login: (user, pass, eiin) => safeInvoke('auth:login', user, pass, eiin),
     logout: (token) => safeInvoke('auth:logout', token),
-    setup: (user, pass) => safeInvoke('auth:setup', user, pass),
+    setup: (user, pass, bootstrapBundle) => safeInvoke('auth:setup', user, pass, bootstrapBundle),
     status: () => safeInvoke('auth:status'),
     setUserActive: (token, targetUserId, isActive) => safeInvoke('auth:set-user-active', token, targetUserId, isActive),
     changePassword: (token, currentPass, newPass) => safeInvoke('auth:change-password', token, currentPass, newPass),

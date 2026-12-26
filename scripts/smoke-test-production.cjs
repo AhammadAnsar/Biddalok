@@ -383,7 +383,34 @@ async function run() {
     );
     await new Promise((r) => setTimeout(r, 350));
 
-    // Submit Step 3 (Address & Head)
+    // Fill Step 3 (Realistic Institution Head + Address + Contacts) and submit to Step 4
+    await cdp.evaluate(`(() => {
+      ${SET_INPUT_HELPER}
+      const form = document.querySelector('#onboarding-scroll-container form');
+      if (!form) throw new Error('Step 3 form not found');
+      const inputs = Array.from(form.querySelectorAll('input')).filter(
+        (i) => i.type !== 'file' && i.type !== 'hidden' && !i.disabled
+      );
+      // 0: Principal Name (Bangla), 1: Principal Name (English), 2: PDS / Index ID
+      if (inputs[0]) setReactInput(inputs[0], 'মোঃ রফিকুল ইসলাম');
+      if (inputs[1]) setReactInput(inputs[1], 'Md. Rafiqul Islam');
+      if (inputs[2]) setReactInput(inputs[2], 'PDS-202601');
+
+      // Fill House/Holding, Para/Road, Mobile, Email by matching placeholders/types
+      for (const inp of inputs.slice(3)) {
+        const ph = (inp.placeholder || '').toLowerCase();
+        if (inp.type === 'email' || ph.includes('example.com') || ph.includes('@')) {
+          setReactInput(inp, 'head@smoketest.edu.bd');
+        } else if (ph.includes('017') || ph.includes('০১৭')) {
+          setReactInput(inp, '01711000111');
+        } else if (ph.includes('house') || ph.includes('বাড়ি') || ph.includes('হোল্ডিং')) {
+          setReactInput(inp, 'House-14');
+        } else if (ph.includes('para') || ph.includes('road') || ph.includes('পাড়া') || ph.includes('রোড')) {
+          setReactInput(inp, 'College Road');
+        }
+      }
+    })()`);
+    await new Promise((r) => setTimeout(r, 150));
     await cdp.evaluate(`(() => {
       const form = document.querySelector('#onboarding-scroll-container form');
       if (form && form.requestSubmit) form.requestSubmit();
@@ -396,7 +423,7 @@ async function run() {
     await waitForCondition(
       cdp,
       'document.body.innerText.includes("Step 4 of 4") && document.querySelectorAll("#onboarding-scroll-container form input[type=password]").length > 0',
-      'Transition to Onboarding Step 4 form',
+      'Transition to Onboarding Step 4 form after filling realistic Institution Head & Contacts',
       8000
     );
 
@@ -544,7 +571,63 @@ async function run() {
       15000
     );
     assertNoErrors('browser refresh and upgrade transition');
-    console.log('[smoke] PASS: 5. Browser refresh & version-upgrade transition preserved institutional data.');
+    const postReloadIntegrity = await cdp.evaluate(`(async () => {
+      return await new Promise((resolve) => {
+        const req = indexedDB.open('BiddalokDB');
+        req.onerror = () => resolve({ error: 'idb open failed' });
+        req.onsuccess = () => {
+          const db = req.result;
+          try {
+            const tx = db.transaction(['staff', 'systemSettings'], 'readonly');
+            const staffReq = tx.objectStore('staff').getAll();
+            const instReq = tx.objectStore('systemSettings').get('institution');
+            const stateReq = tx.objectStore('systemSettings').get('onboardingState');
+            const draftReq = tx.objectStore('systemSettings').get('onboardingDraft');
+            tx.oncomplete = () => {
+              db.close();
+              const staffList = staffReq.result || [];
+              const inst = instReq.result && instReq.result.value ? JSON.parse(instReq.result.value) : null;
+              const obState = stateReq.result && stateReq.result.value ? JSON.parse(stateReq.result.value) : null;
+              resolve({
+                staffCount: staffList.length,
+                headmasters: staffList.filter((s) => s.role === 'headmaster').map((s) => ({
+                  id: s.id,
+                  name: s.name,
+                  nameBn: s.nameBn,
+                  pdsId: s.pdsId,
+                })),
+                instHeadmasterStaffId: inst ? inst.headmasterStaffId : null,
+                instHeadmasterName: inst ? inst.headmasterName : null,
+                onboardingState: obState ? obState.state : null,
+                hasDraftRemaining: Boolean(draftReq.result),
+              });
+            };
+          } catch (e) {
+            db.close();
+            resolve({ error: String(e) });
+          }
+        };
+      });
+    })()`);
+    if (
+      !postReloadIntegrity ||
+      postReloadIntegrity.error ||
+      !Array.isArray(postReloadIntegrity.headmasters) ||
+      postReloadIntegrity.headmasters.length !== 1 ||
+      postReloadIntegrity.headmasters[0].name !== 'Md. Rafiqul Islam' ||
+      postReloadIntegrity.headmasters[0].nameBn !== 'মোঃ রফিকুল ইসলাম' ||
+      postReloadIntegrity.headmasters[0].pdsId !== 'PDS-202601' ||
+      postReloadIntegrity.instHeadmasterStaffId !== postReloadIntegrity.headmasters[0].id ||
+      postReloadIntegrity.onboardingState !== 'COMPLETED' ||
+      postReloadIntegrity.hasDraftRemaining
+    ) {
+      throw new Error(
+        `Post-reload HR/onboarding integrity check failed: ${JSON.stringify(postReloadIntegrity)}`
+      );
+    }
+    console.log(
+      `[smoke] PASS: 5. Browser refresh & version-upgrade transition preserved institutional data and single linked HR headmaster (${postReloadIntegrity.instHeadmasterStaffId}).`
+    );
 
     // 6. Offline startup/operation check (emulate offline network and verify app remains interactive without errors)
     await cdp.send('Network.emulateNetworkConditions', {

@@ -372,7 +372,12 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
     if (domain === 'system_settings') {
       const allSettings = await readAllBrowserSystemSettings();
       if (!readCtx.isAuthenticated) {
-        return allSettings.filter((row) => PUBLIC_BRANDING_SETTING_KEYS.has(row.key)) as unknown as T;
+        const allowOnboardingDraft = !useAuthStore.getState().isOnboarded;
+        return allSettings.filter(
+          (row) =>
+            PUBLIC_BRANDING_SETTING_KEYS.has(row.key) ||
+            (allowOnboardingDraft && row.key === 'onboardingDraft')
+        ) as unknown as T;
       }
       if (readCtx.role !== 'super_admin' && readCtx.role !== 'admin') {
         return allSettings.filter((row) => NON_ADMIN_READABLE_SETTING_KEYS.has(row.key)) as unknown as T;
@@ -414,6 +419,24 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
   if (action === 'delete') {
     const id = typeof payload === 'string' ? payload : (payload.id || '');
     if (id) {
+      if (domain === 'system_settings') {
+        if (hasIndexedDbRuntime()) {
+          try {
+            await dexieDb.systemSettings.delete(id);
+          } catch (err) {
+            if (!isMissingIndexedDbApiError(err)) throw err;
+          }
+        }
+        if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+          try {
+            localStorage.removeItem(`biddalok_setting_${id}`);
+          } catch {
+            // ignore
+          }
+        }
+        pureNodeMemorySettings.delete(id);
+        return { success: true } as unknown as T;
+      }
       await (dexieDb as any)[domain].delete(id);
     }
     return { success: true } as unknown as T;

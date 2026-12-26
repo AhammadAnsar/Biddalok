@@ -57,3 +57,12 @@
 ## 7. Seamless Legacy Upgrade & Layout/Structure Merge
 1. Every update must automatically migrate and reconcile legacy device state non-destructively (clearing outdated PWA caches via `skipWaiting`/`cleanupOutdatedCaches`, enforcing single academic defaults, normalizing 3-digit rolls, and backfilling bilingual location labels from `learnedLocations`).
 2. Whenever legacy layout/cache/schema drift is detected—or at the user's request—provide a 1-click **Merge Latest Layout & Structure** action that upgrades UI/schema state while preserving 100% of institutional data.
+
+---
+
+## 8. Lifecycle-Aware Authorization, Transactional Integrity & Idempotency
+1. **Lifecycle-Scoped Drafts vs. Authenticated Mutations:** Pre-authentication workflows (such as fresh installation onboarding) MUST persist only strictly scoped, validated setup drafts (`onboardingDraft` + `onboardingState`) and MUST NEVER call ordinary authenticated business mutations (`addStaffMember`, `updateStaffMember`, `/api/upload-document`, etc.).
+2. **Atomic / Recoverable First-Admin Bootstrap & Replay Lock:** Final onboarding submission commits admin credentials, institution configuration, academic master data, and at most one deterministically linked institution-head HR record (`CANONICAL_HEADMASTER_STAFF_ID = 'staff_head_primary'`) atomically (SQLite `BEGIN IMMEDIATE TRANSACTION` on Desktop; recoverable RBAC-enforced staged commit with durable read-back verification on Browser/PWA). Completed onboarding is strictly terminal and replay-blocked on both runtimes.
+3. **No Silent Persistence Failures or Optimistic False Success:** Critical state transitions and settings saves MUST await durable persistence and verify read-back where applicable before advancing UI state or displaying success notifications; failures must roll back transient state and surface specific localized errors.
+4. **Cross-Module Permission Guards:** When an authenticated screen performs an optional secondary sync to another domain (e.g., `InstitutionSettings` syncing headmaster metadata to HR `staff`), it MUST check the secondary domain's permission (`checkPermission('hr:manage_staff')`) before mutating and handle errors cleanly.
+
