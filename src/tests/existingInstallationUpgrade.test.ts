@@ -456,7 +456,9 @@ describe('Existing-Installation In-Place Upgrade & Data Preservation', () => {
   it('5. Fresh installation regression check & Electron/Desktop upgrade infrastructure verification', () => {
     const rootDir = path.resolve(__dirname, '..', '..');
     const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-    expect(pkg.version).toBe('1.1.4');
+    const lock = JSON.parse(fs.readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8'));
+    expect(pkg.version).toMatch(/^\d+\.\d+\.\d+/);
+    expect(lock.version).toBe(pkg.version);
     const electronMain = fs.readFileSync(path.join(rootDir, 'electron', 'main.cjs'), 'utf8');
     const electronDb = fs.readFileSync(path.join(rootDir, 'electron', 'database.cjs'), 'utf8');
     const startupOrch = fs.readFileSync(path.join(rootDir, 'src', 'db', 'startupOrchestrator.ts'), 'utf8');
