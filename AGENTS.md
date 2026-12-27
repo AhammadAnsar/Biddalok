@@ -52,7 +52,12 @@ This file is automatically loaded at the start of every new session to guarantee
    - Applicants (`admissionApplicants`, `admissionApplications`) are strictly isolated from `students`, `enrollments`, `examResults`, and `invoices` until authorized finalization via `finalizeAdmission()` (`src/services/admission/admissionEnrollmentService.ts`) or its canonical orchestrator `confirmApplicationAdmission()` (`src/services/admission/admissionOrchestrationService.ts`).
    - Seat capacity invariant (`confirmedCount + reservedCount <= totalCapacity`) is enforced atomically via OCC on `admissionSeatPools`.
    - `applicationNo`, `admissionExamRoll`, `Student.id`, `Student.studentId` (`<=7` digits), and `enrollment.roll` (`001`–`999`) are strictly distinct.
-   - When `isMandatoryCentralSelection === true`, local lottery, admission test, direct admission, and unauthorized TC exceptions are hard-blocked at the authoritative service boundary; local lottery (`FISHER_YATES_CSPRNG_REJECTION_V1`) is committed once, replay-verifiable, and Live Draw Studio only reveals committed outcomes.
+   - When `isMandatoryCentralSelection === true`, local lottery, admission test, direct admission, and unauthorized TC exceptions are hard-blocked at the authoritative service boundary; local lottery (`FISHER_YATES_CSPRNG_REJECTION_V1`) is committed once, replay-verifiable, and Live Draw Studio (`LotteryLiveDrawStudio.tsx`) only reveals committed outcomes.
+   - **Mandatory Four-Way Import & Admission Separation (Enforced Permanently in CI):**
+     - **Student Import** (`AddStudentHubModal` -> `bulkAddStudents`): ONLY for Entry A (`সরাসরি ভর্তি / Direct Admission` of already-admitted students); blocked for mandatory central-selection classes.
+     - **Applicant Import** (`ApplicantImportModal` -> `importAdmissionApplicantsBatch()` -> `saveAdmissionApplication()`): ONLY inside an Admission Campaign under Entry B (`ভর্তি প্রক্রিয়া / Admission Process`); gated on `admission:application_write`; preserves exact 17-digit BRN and leading-zero phone numbers (`XLSX.read(..., { raw: true })`); NEVER generates `studentId` or class `roll` and NEVER writes to `students`, `enrollments`, `invoices`, or confirmed seat pools. Enforced by Suite 7 of `src/tests/databaseArchitectureEnforcement.test.ts`.
+     - **Central Result Import** (`OfficialSelectionImportPanel` -> `importOfficialSelectionResult()`): Official selected/waitlist records only; no local reranking or redraw.
+     - **Final Admission** (`confirmApplicationAdmission()` -> `finalizeAdmission()`): Sole authoritative path converting a verified/selected applicant into a `Student` + `Enrollment`.
 
 ---
 

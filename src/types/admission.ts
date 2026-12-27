@@ -53,6 +53,71 @@ export interface BulkAdmissionResult {
   failed: BulkAdmissionItemResult[];
 }
 
+/**
+ * Distinctly typed Applicant Import row payload (NEVER carries Student ID or Class Roll).
+ * Academic year, class, session, group, and section are bound strictly to the active campaign;
+ * spreadsheet academic columns are inspected ONLY to surface mismatch warnings.
+ */
+export interface ApplicantImportRowInput {
+  rowNumber: number;
+  applicantData: Partial<AdmissionApplicant>;
+  quotaCode?: string;
+  externalApplicantId?: string;
+  requestedRoute?: AdmissionSelectionMode;
+  spreadsheetAcademicHints?: {
+    year?: string;
+    session?: string;
+    className?: string;
+    group?: string;
+    section?: string;
+  };
+}
+
+export interface ApplicantImportRowResult {
+  rowNumber: number;
+  status: 'imported' | 'duplicate' | 'invalid';
+  applicationId?: string;
+  applicationNo?: string;
+  applicantName: string;
+  warnings: string[];
+  reason?: string;
+}
+
+export interface ApplicantImportBatchResult {
+  campaignId: string;
+  totalRows: number;
+  importedCount: number;
+  duplicateCount: number;
+  failedCount: number;
+  warningCount: number;
+  results: ApplicantImportRowResult[];
+}
+
+export interface ErroneousImportAuditItem {
+  studentId: string;
+  publicStudentId: string;
+  studentName: string;
+  classId: string;
+  sessionId: string;
+  roll: string;
+  matchedCampaignId: string;
+  matchedCampaignCode: string;
+  classification: 'confirmed_admission_conversion' | 'ambiguous_review_required';
+  hasLinkedExamResults: boolean;
+  hasLinkedInvoices: boolean;
+  hasLinkedAttendance: boolean;
+  note: string;
+}
+
+export interface ErroneousImportReconciliationReport {
+  auditedAt: string;
+  totalStudentsChecked: number;
+  confirmedConversionCount: number;
+  ambiguousReviewCount: number;
+  provenanceLimitationNote: string;
+  items: ErroneousImportAuditItem[];
+}
+
 export type AdmissionPolicyStatus = 'draft' | 'approved' | 'frozen' | 'closed';
 
 export type AdmissionApplicationStatus =

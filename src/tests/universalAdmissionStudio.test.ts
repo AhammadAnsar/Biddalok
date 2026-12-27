@@ -11,8 +11,10 @@ import { useAppStore } from '../store/useAppStore';
 import { AuthorizationError } from '../security/guard';
 import {
   assignCampaignSelectionMethod,
+  auditErroneousAdmissionImports,
   computeFreeSeats,
   createAdmissionCampaign,
+  importAdmissionApplicantsBatch,
   inspectApplicationIssues,
   resolveDuplicateApplicantReview,
   saveAdmissionApplication,
@@ -1312,5 +1314,315 @@ describe('Biddalok Universal Admission Studio — Full Canonical End-to-End Suit
         'portrait'
       );
     });
+  });
+
+  describe('9. Applicant Import Isolation, 100-Row Repeat Idempotency, 300/100 Lottery Scale, Real SQLite Import & Read-Only Reconciliation Audit', () => {
+    it('imports 100 fictional applicants into a pending campaign with ZERO Student/Enrollment/Seat writes, rejects all 100 on repeat, and enforces isolation across lottery/test/central/direct modes + RBAC', async () => {
+      // 1. Pending campaign — import 100 fictional applicants
+      const pendingCamp = await createAdmissionCampaign({
+        titleBn: 'শত আবেদনকারী ইমপোর্ট পরীক্ষা ২০২৭',
+        titleEn: '100 Applicant Import Test 2027',
+        institutionLevel: 'school_secondary',
+        admissionYearId: 'yr_2027',
+        admissionYearLabel: '2027',
+        sessionId: 'ses_2027',
+        sessionLabel: '2027',
+        classId: 'cls_6',
+        classLabel: 'Class 6',
+        classLabelBn: 'ষষ্ঠ শ্রেণি',
+        seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 50 }],
+        autoApprovePolicy: true,
+      });
+
+      const hundredRows = Array.from({ length: 100 }, (_, i) => ({
+        rowNumber: i + 2,
+        applicantData: {
+          name: `Fictional Applicant ${i + 1}`,
+          nameBn: `আবেদনকারী ${i + 1}`,
+          birthRegistrationNo: `201400000000${String(10001 + i)}`,
+          dateOfBirth: '2014-05-10',
+          fatherName: `Father ${i + 1}`,
+          fatherMobile: `01711${String(100000 + i)}`,
+        },
+        spreadsheetAcademicHints:
+          i === 0 ? { className: 'Class 9', year: '2026' } : undefined,
+      }));
+
+      // Authorized staff writer (admission:application_write) MUST be able to import applicants (not restricted to canFinalize!)
+      setActor('staff');
+      const firstBatch = await importAdmissionApplicantsBatch({
+        campaignId: pendingCamp.data.campaign.id,
+        rows: hundredRows,
+        sourceFileName: '100_applicants.xlsx',
+      });
+
+      expect(firstBatch.totalRows).toBe(100);
+      expect(firstBatch.importedCount).toBe(100);
+      expect(firstBatch.duplicateCount).toBe(0);
+      expect(firstBatch.failedCount).toBe(0);
+      expect(firstBatch.warningCount).toBeGreaterThanOrEqual(2); // row 1 had conflicting class & year hints!
+      expect(await dexieDb.admissionApplications.count()).toBe(100);
+      expect(await dexieDb.students.count()).toBe(0);
+      expect(await dexieDb.enrollments.count()).toBe(0);
+      expect((await dexieDb.admissionSeatPools.get(pendingCamp.data.seatPools[0].id))?.confirmedCount).toBe(0);
+
+      // 2. Repeat exact same 100-row file -> ZERO duplicates created, all 100 reported as duplicate!
+      const repeatBatch = await importAdmissionApplicantsBatch({
+        campaignId: pendingCamp.data.campaign.id,
+        rows: hundredRows,
+        sourceFileName: '100_applicants.xlsx',
+      });
+      expect(repeatBatch.importedCount).toBe(0);
+      expect(repeatBatch.duplicateCount).toBe(100);
+      expect(await dexieDb.admissionApplications.count()).toBe(100);
+      expect(await dexieDb.students.count()).toBe(0);
+
+      // 3. Unauthorized role (student) must be blocked by RBAC
+      setActor('student');
+      await expect(
+        importAdmissionApplicantsBatch({
+          campaignId: pendingCamp.data.campaign.id,
+          rows: [{ rowNumber: 2, applicantData: { name: 'Blocked User' } }],
+        })
+      ).rejects.toBeInstanceOf(AuthorizationError);
+
+      // 4. Import into direct, local_lottery, admission_test, and official_import campaigns -> NEVER creates Students!
+      setActor('admin');
+      for (const mode of ['direct', 'local_lottery', 'admission_test', 'official_import'] as const) {
+        const c = await createAdmissionCampaign({
+          titleBn: `ক্যাম্পেইন ${mode}`,
+          titleEn: `Campaign ${mode}`,
+          institutionLevel: 'school_secondary',
+          admissionYearId: 'yr_2027',
+          admissionYearLabel: '2027',
+          sessionId: 'ses_2027',
+          sessionLabel: '2027',
+          classId: 'cls_6',
+          classLabel: 'Class 6',
+          selectionMode: mode,
+          isMandatoryCentralSelection: mode === 'official_import',
+          seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 10 }],
+          autoApprovePolicy: true,
+        });
+        const imp = await importAdmissionApplicantsBatch({
+          campaignId: c.data.campaign.id,
+          rows: [
+            {
+              rowNumber: 2,
+              applicantData: {
+                name: `Mode ${mode} Candidate`,
+                nameBn: 'প্রার্থী',
+                birthRegistrationNo: `2014999900001000${mode.length % 10}`,
+              },
+            },
+            {
+              rowNumber: 3,
+              applicantData: {
+                name: '',
+                nameBn: '',
+              },
+            },
+          ],
+        });
+        expect(imp.importedCount).toBe(1);
+        expect(imp.failedCount).toBe(1);
+      }
+      expect(await dexieDb.students.count()).toBe(0);
+      expect(await dexieDb.enrollments.count()).toBe(0);
+    }, 25000);
+
+    it('runs a 300-eligible / 100-seat auditable lottery deterministically with locked waitlist order and valid capacity promotion', async () => {
+      const campRes = await createAdmissionCampaign({
+        titleBn: '৩০০ প্রার্থী ১০০ আসন লটারি ২০২৭',
+        titleEn: '300 Applicants 100 Seats Lottery 2027',
+        institutionLevel: 'school_secondary',
+        admissionYearId: 'yr_2027',
+        admissionYearLabel: '2027',
+        sessionId: 'ses_2027',
+        sessionLabel: '2027',
+        classId: 'cls_6',
+        classLabel: 'Class 6',
+        selectionMode: 'local_lottery',
+        seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 100 }],
+        autoApprovePolicy: true,
+      });
+      const campId = campRes.data.campaign.id;
+      const poolId = campRes.data.seatPools[0].id;
+      const now = new Date().toISOString();
+
+      // Seed 300 verified eligible applicants cleanly via canonical Dexie tables for high-scale lottery verification
+      const applicants300 = Array.from({ length: 300 }, (_, i) => ({
+        id: `admpl_300_${i + 1}`,
+        institutionId: 'inst_adm_test',
+        name: `Lottery Candidate ${i + 1}`,
+        nameBn: `লটারি প্রার্থী ${i + 1}`,
+        birthRegistrationNo: `201500000000${String(10001 + i)}`,
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+      }));
+      const apps300 = applicants300.map((ap, i) => ({
+        id: `admapp_300_${i + 1}`,
+        institutionId: 'inst_adm_test',
+        applicationNo: `A-27-${String(i + 1).padStart(4, '0')}`,
+        campaignId: campId,
+        applicantId: ap.id,
+        seatPoolId: poolId,
+        admissionYearId: 'yr_2027',
+        sessionId: 'ses_2027',
+        classId: 'cls_6',
+        quotaCode: 'GENERAL',
+        status: 'eligible' as const,
+        assignedRoute: 'local_lottery' as const,
+        applicationDate: '2027-01-10',
+        tcVerificationStatus: 'not_applicable' as const,
+        duplicateReviewStatus: 'none' as const,
+        revision: 1,
+        createdBy: 'Admin',
+        createdAt: now,
+        updatedAt: now,
+      }));
+      await dexieDb.admissionApplicants.bulkAdd(applicants300);
+      await dexieDb.admissionApplications.bulkAdd(apps300);
+
+      const drawRes = await executeAuditableLotteryDraw(campId);
+      const selected = drawRes.data.entries.filter((e) => e.outcome === 'selected');
+      const waitlisted = drawRes.data.entries.filter((e) => e.outcome === 'waitlisted');
+
+      expect(drawRes.data.frozenEligibleIds).toHaveLength(300);
+      expect(selected).toHaveLength(100);
+      expect(waitlisted).toHaveLength(200);
+      expect(waitlisted[0].waitlistPosition).toBe(1);
+      expect(waitlisted[199].waitlistPosition).toBe(200);
+
+      // Independent cryptographic replay verifier must pass 100%
+      const verify = await verifyLotteryRunDeterminism(drawRes.data);
+      expect(verify.verified).toBe(true);
+
+      // Approve run, confirm #1 selected winner, confirm zero premature students for unconfirmed winners
+      await approveSelectionRun(drawRes.data.id);
+      expect(await dexieDb.students.count()).toBe(0);
+
+      const confirmedFirst = await confirmApplicationAdmission({
+        applicationId: selected[0].applicationId,
+      });
+      expect(confirmedFirst.data.student.studentId).toBeTruthy();
+      expect(await dexieDb.students.count()).toBe(1);
+    }, 20000);
+
+    it('isolates Applicant Batch Import on real Windows Electron SQLite (zero Students, zero Dexie dual writes) and runs read-only erroneous import reconciliation audit', async () => {
+      const env = loadRealElectronSqliteEnv();
+      try {
+        env.initDatabase(null);
+        const setup = await env.handlers.get('auth:setup')!(
+          env.mockEvent,
+          'sq_imp_admin',
+          'StrongSqlPass#2027',
+          { institution: { id: 'inst_sq_imp', name: 'SQLite Model School', eiin: '555111' } }
+        );
+        const token = setup.token;
+
+        (globalThis as any).localStorage = { getItem: () => token, setItem: () => {}, removeItem: () => {} };
+        (globalThis as any).window = {
+          desktopApi: {
+            db: {
+              invoke: (cmd: string, domain: string, payload: any, tok: string) =>
+                env.handlers.get('db:invoke')!(env.mockEvent, cmd, domain, payload, tok),
+            },
+          },
+        };
+        setActor('super_admin');
+
+        const sqCamp = await createAdmissionCampaign({
+          titleBn: 'এসকিউলাইট ইমপোর্ট ক্যাম্পেইন',
+          titleEn: 'SQLite Import Campaign',
+          institutionLevel: 'school_secondary',
+          admissionYearId: 'yr_2027',
+          admissionYearLabel: '2027',
+          sessionId: 'ses_2027',
+          sessionLabel: '2027',
+          classId: 'cls_6',
+          classLabel: 'Class 6',
+          seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 30 }],
+          autoApprovePolicy: true,
+        });
+
+        const sqRows = Array.from({ length: 25 }, (_, i) => ({
+          rowNumber: i + 2,
+          applicantData: {
+            name: `SQLite Applicant ${i + 1}`,
+            nameBn: `এসকিউলাইট প্রার্থী ${i + 1}`,
+            birthRegistrationNo: `201488880000${String(10001 + i)}`,
+          },
+        }));
+
+        const sqImp = await importAdmissionApplicantsBatch({
+          campaignId: sqCamp.data.campaign.id,
+          rows: sqRows,
+          sourceFileName: 'sqlite_25.xlsx',
+        });
+        expect(sqImp.importedCount).toBe(25);
+        expect(sqImp.duplicateCount).toBe(0);
+
+        // Verify SQLite students table has 0 rows while admissionApplications has 25 rows, and Dexie has 0 rows!
+        const sqStudents = await env.handlers.get('db:invoke')!(env.mockEvent, 'getAll', 'students', {}, token);
+        const sqApps = await env.handlers.get('db:invoke')!(env.mockEvent, 'getAll', 'admissionApplications', {}, token);
+        expect(sqStudents.data).toHaveLength(0);
+        expect(sqApps.data).toHaveLength(25);
+        expect(await dexieDb.admissionApplications.count()).toBe(0);
+      } finally {
+        env.cleanup();
+      }
+
+      // Read-only erroneous import reconciliation audit on Dexie
+      (globalThis as any).window = undefined;
+      setActor('super_admin');
+      await clearAllDexieTables();
+
+      const audCamp = await createAdmissionCampaign({
+        titleBn: 'অডিট ক্যাম্পেইন ২০২৭',
+        titleEn: 'Audit Campaign 2027',
+        institutionLevel: 'school_secondary',
+        admissionYearId: 'yr_2027',
+        admissionYearLabel: '2027',
+        sessionId: 'ses_2027',
+        sessionLabel: '2027',
+        classId: 'cls_6',
+        classLabel: 'Class 6',
+        selectionMode: 'direct',
+        seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 10 }],
+        autoApprovePolicy: true,
+      });
+
+      // 1 legitimate admitted student via canonical finalizeAdmission
+      const legitApp = await saveAdmissionApplication({
+        campaignId: audCamp.data.campaign.id,
+        mode: 'submit',
+        applicantData: { name: 'Legit Student', nameBn: 'বৈধ শিক্ষার্থী', birthRegistrationNo: '20147777000011111' },
+      });
+      await confirmApplicationAdmission({ applicationId: legitApp.data.application.id });
+
+      // 1 unlinked student in same (cls_6, ses_2027) cohort (simulating earlier direct/erroneous bulk import)
+      await dexieDb.students.put({
+        id: 'std_unlinked_1',
+        studentId: '2706099',
+        name: 'Unlinked Student',
+        nameBn: 'অসংযুক্ত শিক্ষার্থী',
+        class: 'Class 6',
+        classId: 'cls_6',
+        session: '2027',
+        sessionId: 'ses_2027',
+        roll: '099',
+        status: 'active',
+      } as any);
+
+      const report = await auditErroneousAdmissionImports();
+      expect(report.totalStudentsChecked).toBe(2);
+      expect(report.confirmedConversionCount).toBe(1);
+      expect(report.ambiguousReviewCount).toBe(1);
+      expect(report.provenanceLimitationNote).toContain('.bdlk');
+      // Strictly read-only: student count MUST remain 2!
+      expect(await dexieDb.students.count()).toBe(2);
+    }, 25000);
   });
 });

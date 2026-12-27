@@ -42,6 +42,7 @@ import {
   Student,
 } from '../types';
 import {
+  auditErroneousAdmissionImports,
   computeFreeSeats,
   getAdmissionWorkspaceSnapshot,
   inspectApplicationIssues,
@@ -78,6 +79,7 @@ import { OfficialSelectionImportPanel } from '../components/admission/OfficialSe
 import { LotteryLiveDrawStudio } from '../components/admission/LotteryLiveDrawStudio';
 import { FinalizeAdmissionModal } from '../components/admission/FinalizeAdmissionModal';
 import { BulkConfirmAdmissionModal } from '../components/admission/BulkConfirmAdmissionModal';
+import { ApplicantImportModal } from '../components/admission/ApplicantImportModal';
 import {
   exportAdmissionApplicationsExcel,
   exportAdmissionConfirmationPdf,
@@ -89,7 +91,9 @@ import {
 import { generateStudentId } from '../utils/generateId';
 import { toBengaliNumber } from '../utils/bengaliUtils';
 import { notifyStudentAdded, toast } from '../utils/toast';
+import type { ErroneousImportReconciliationReport } from '../types';
 
+type EntryMode = 'process' | 'direct';
 type StudioTab = 'applications' | 'method' | 'results';
 type ResultsFilter = 'selected' | 'waitlisted' | 'admitted' | 'issues';
 type AppListFilter = 'all' | 'ready' | 'issues' | 'admitted';
@@ -100,7 +104,7 @@ const METHOD_LABELS: Record<string, { bn: string; en: string }> = {
   tc_transfer: { bn: 'সরাসরি ভর্তি (টিসি)', en: 'Direct Admission (TC)' },
   admission_test: { bn: 'ভর্তি পরীক্ষা', en: 'Admission Test' },
   local_lottery: { bn: 'লটারি', en: 'Lottery' },
-  official_import: { bn: 'সেন্ট্রাল ফলাফল', en: 'Central Result' },
+  official_import: { bn: 'কেন্দ্রীয় ফলাফল', en: 'Central Result' },
 };
 
 const SIMPLE_STATUS_LABELS: Record<string, { bn: string; en: string; tone: string }> = {
@@ -139,6 +143,7 @@ const AdmissionEnrollment: React.FC = () => {
   const isBn = language === 'bn';
 
   // Granular RBAC (UI visibility only — authoritative enforcement is in services + commandBridge + SQLite)
+  const canCreateStudents = hasRolePermission(activeRole, 'students:create', allowedModules);
   const canManageCampaign = hasRolePermission(activeRole, 'admission:manage_campaign', allowedModules);
   const canWriteApp = hasRolePermission(activeRole, 'admission:application_write', allowedModules);
   const canVerify = hasRolePermission(activeRole, 'admission:verify', allowedModules);
@@ -166,7 +171,8 @@ const AdmissionEnrollment: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<boolean>(false);
 
-  // Simple workspace navigation
+  // Top-level two-choice entry mode + workspace tabs
+  const [entryMode, setEntryMode] = useState<EntryMode>('process');
   const [activeTab, setActiveTab] = useState<StudioTab>('applications');
   const [appFilter, setAppFilter] = useState<AppListFilter>('all');
   const [resultsFilter, setResultsFilter] = useState<ResultsFilter>('selected');
@@ -178,6 +184,7 @@ const AdmissionEnrollment: React.FC = () => {
   const [showCampaignModal, setShowCampaignModal] = useState(false);
   const [showMethodModal, setShowMethodModal] = useState(false);
   const [showAppFormModal, setShowAppFormModal] = useState(false);
+  const [showApplicantImportModal, setShowApplicantImportModal] = useState(false);
   const [editingApplication, setEditingApplication] = useState<AdmissionApplication | null>(null);
   const [showHubModal, setShowHubModal] = useState(false);
   const [showSmartModal, setShowSmartModal] = useState(false);
@@ -186,6 +193,7 @@ const AdmissionEnrollment: React.FC = () => {
   const [liveDrawRun, setLiveDrawRun] = useState<AdmissionSelectionRun | null>(null);
   const [confirmLotteryModal, setConfirmLotteryModal] = useState(false);
   const [bulkConfirmIds, setBulkConfirmIds] = useState<string[] | null>(null);
+  const [auditReport, setAuditReport] = useState<ErroneousImportReconciliationReport | null>(null);
   const [finalizingTarget, setFinalizingTarget] = useState<{
     application: AdmissionApplication;
     applicant: AdmissionApplicant;
@@ -778,83 +786,223 @@ const AdmissionEnrollment: React.FC = () => {
 
   const activeOffersCount = offers.filter((o) => o.status === 'offered' || o.status === 'accepted').length;
 
+  const mandatoryCentralCampaigns = useMemo(
+    () => campaigns.filter((c) => c.isMandatoryCentralSelection && c.policyStatus !== 'closed'),
+    [campaigns]
+  );
+
+  const handleOpenImportAudit = async () => {
+    setBusyAction(true);
+    try {
+      const report = await auditErroneousAdmissionImports();
+      setAuditReport(report);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to run import reconciliation audit.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
-      {/* Compact Header Bar — Clean, High Contrast, Single Row on Desktop */}
-      <header className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-            {isBn ? 'ভর্তি স্টুডিও' : 'Admission Studio'}
-          </h1>
-          {campaigns.length > 0 && (
-            <select
-              aria-label={isBn ? 'ভর্তি কার্যক্রম নির্বাচন' : 'Select Admission Campaign'}
-              value={selectedCampaignId}
-              onChange={(e) => {
-                setSelectedCampaignId(e.target.value);
-                setSelectedAppIds([]);
-                setExpandedAppId(null);
-                setActiveTab('applications');
-                loadWorkspace(e.target.value);
-              }}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-slate-100 max-w-xs"
+      {/* Top Header + Two Clear New Admission Entry Choices (Always Visible by Permission) */}
+      <header className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-5 py-4 space-y-3.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+              {isBn ? 'নতুন ভর্তি' : 'New Admission'}
+            </h1>
+            {entryMode === 'process' && campaigns.length > 0 && (
+              <select
+                aria-label={isBn ? 'ভর্তি কার্যক্রম নির্বাচন' : 'Select Admission Campaign'}
+                value={selectedCampaignId}
+                onChange={(e) => {
+                  setSelectedCampaignId(e.target.value);
+                  setSelectedAppIds([]);
+                  setExpandedAppId(null);
+                  setActiveTab('applications');
+                  loadWorkspace(e.target.value);
+                }}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-slate-100 max-w-xs"
+              >
+                {campaigns.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {isBn ? c.titleBn : c.titleEn} ({isBn ? toBengaliNumber(c.sessionLabel) : c.sessionLabel})
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {entryMode === 'process' && activeCampaign && canWriteApp && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingApplication(null);
+                  setSmartPrefill(null);
+                  setShowAppFormModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{isBn ? 'নতুন আবেদন' : 'New Application'}</span>
+              </button>
+            )}
+
+            {entryMode === 'process' && canManageCampaign && (
+              <button
+                type="button"
+                onClick={() => setShowCampaignModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-800 dark:text-slate-100 text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{isBn ? 'নতুন কার্যক্রম' : 'New Campaign'}</span>
+              </button>
+            )}
+
+            {canManageCampaign && (
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={handleOpenImportAudit}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4 text-slate-500" />
+                <span>{isBn ? 'ইমপোর্ট অডিট' : 'Import Audit'}</span>
+              </button>
+            )}
+
+            <Link
+              to="/students/list"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 text-slate-700 dark:text-slate-200 text-xs font-semibold"
             >
-              {campaigns.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {isBn ? c.titleBn : c.titleEn} ({isBn ? toBengaliNumber(c.sessionLabel) : c.sessionLabel})
-                </option>
-              ))}
-            </select>
-          )}
+              <Users className="w-4 h-4" />
+              <span>{isBn ? 'শিক্ষার্থী তালিকা' : 'Students'}</span>
+            </Link>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {activeCampaign && canWriteApp && (
+        {/* EXACTLY TWO CLEAR ENTRY CHOICES: A. সরাসরি ভর্তি  |  B. ভর্তি প্রক্রিয়া */}
+        <div
+          role="tablist"
+          aria-label={isBn ? 'ভর্তির ধরন নির্বাচন' : 'Select Admission Entry Mode'}
+          className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800"
+        >
+          {canCreateStudents && (
             <button
               type="button"
-              onClick={() => {
-                setEditingApplication(null);
-                setSmartPrefill(null);
-                setShowAppFormModal(true);
-              }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              role="tab"
+              aria-selected={entryMode === 'direct'}
+              onClick={() => setEntryMode('direct')}
+              className={`px-4 py-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                entryMode === 'direct'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50/70 dark:bg-slate-800/50 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+              }`}
             >
-              <UserPlus className="w-4 h-4" />
-              <span>{isBn ? 'নতুন আবেদন' : 'New Application'}</span>
+              <div className="text-sm font-bold">
+                {isBn ? 'সরাসরি ভর্তি (Direct Admission)' : 'Direct Admission'}
+              </div>
+              <div className={`text-xs mt-0.5 ${entryMode === 'direct' ? 'text-slate-300' : 'text-slate-500'}`}>
+                {isBn
+                  ? 'ইতিমধ্যে ভর্তিকৃত শিক্ষার্থীদের সরাসরি নিবন্ধন বা এক্সেল ইমপোর্ট (রোল ও আইডিসহ)।'
+                  : 'Enroll already-admitted students directly or import regular student spreadsheets.'}
+              </div>
             </button>
           )}
 
-          {canManageCampaign && (
-            <button
-              type="button"
-              onClick={() => setShowCampaignModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-800 dark:text-slate-100 text-xs font-semibold cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{isBn ? 'নতুন কার্যক্রম' : 'New Campaign'}</span>
-            </button>
-          )}
-
-          <Link
-            to="/students/list"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 text-slate-700 dark:text-slate-200 text-xs font-semibold"
+          <button
+            type="button"
+            role="tab"
+            aria-selected={entryMode === 'process'}
+            onClick={() => setEntryMode('process')}
+            className={`px-4 py-3 rounded-xl border text-left transition-colors cursor-pointer ${
+              entryMode === 'process'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-slate-50/70 dark:bg-slate-800/50 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:bg-slate-100'
+            }`}
           >
-            <Users className="w-4 h-4" />
-            <span>{isBn ? 'শিক্ষার্থী তালিকা' : 'Students'}</span>
-          </Link>
+            <div className="text-sm font-bold">
+              {isBn ? 'ভর্তি প্রক্রিয়া (Admission Process)' : 'Admission Process'}
+            </div>
+            <div className={`text-xs mt-0.5 ${entryMode === 'process' ? 'text-slate-300' : 'text-slate-500'}`}>
+              {isBn
+                ? 'আবেদন সংগ্রহ ও ইমপোর্ট, লটারি, ভর্তি পরীক্ষা বা কেন্দ্রীয় ফলাফলের মাধ্যমে চূড়ান্ত ভর্তি।'
+                : 'Collect or import applicants, run Lottery / Exam / Central Result, and confirm final admission.'}
+            </div>
+          </button>
         </div>
       </header>
 
-      {/* Empty State — Simple Start */}
-      {!loading && !activeCampaign ? (
+      {/* =====================================================================
+          ENTRY A: DIRECT ADMISSION (Regular Student Enrollment & Student Import)
+         ===================================================================== */}
+      {entryMode === 'direct' && canCreateStudents ? (
+        <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-5">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              {isBn ? 'সরাসরি শিক্ষার্থী নিবন্ধন ও ইমপোর্ট' : 'Direct Regular Student Enrollment & Import'}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-2xl">
+              {isBn
+                ? 'যেসব শিক্ষার্থী ইতিমধ্যে চূড়ান্তভাবে ভর্তি হয়েছেন, তাদের একক ফর্ম বা এক্সেল ফাইলের মাধ্যমে সরাসরি শিক্ষার্থী তালিকায় যুক্ত করুন। আবেদনকারী (যাদের এখনো ভর্তি চূড়ান্ত হয়নি) যুক্ত করতে “ভর্তি প্রক্রিয়া” ব্যবহার করুন।'
+                : 'Use this for already-admitted students who need immediate Student ID and Class Roll allocation. For prospective applicants before selection, switch to Admission Process.'}
+            </p>
+          </div>
+
+          {mandatoryCentralCampaigns.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">
+                  {isBn
+                    ? 'সরকারি/কেন্দ্রীয় নির্বাচন বাধ্যতামূলক শ্রেণি সুরক্ষিত রয়েছে:'
+                    : 'Mandatory Central Selection Policy Active:'}
+                </div>
+                <p className="mt-0.5">
+                  {mandatoryCentralCampaigns
+                    .map((c) => `${isBn ? c.classLabelBn || c.classLabel : c.classLabel} (${c.sessionLabel})`)
+                    .join(', ')}{' '}
+                  —{' '}
+                  {isBn
+                    ? 'এই শ্রেণিগুলোতে সরাসরি ভর্তি নিষিদ্ধ; “ভর্তি প্রক্রিয়া” থেকে কেন্দ্রীয় ফলাফল আমদানি করুন।'
+                    : 'Direct admission is blocked for these classes; import official results under Admission Process.'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowDirectEnrollModal(true)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>{isBn ? 'নতুন শিক্ষার্থী ভর্তি (একক ফর্ম)' : 'Enroll Single Student'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowHubModal(true)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-800 dark:text-slate-100 text-sm font-semibold cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
+              <span>{isBn ? 'শিক্ষার্থী ইমপোর্ট (Excel)' : 'Import Admitted Students (Excel)'}</span>
+            </button>
+          </div>
+        </section>
+      ) : !loading && !activeCampaign ? (
+        /* ENTRY B Empty State — Start First Admission Campaign */
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-6 py-10 text-center space-y-4">
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
             {isBn ? 'ভর্তি কার্যক্রম শুরু করুন' : 'Start Your First Admission Campaign'}
           </h2>
           <p className="text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
             {isBn
-              ? 'শ্রেণি ও আসন সংখ্যা নির্ধারণ করে এখনই আবেদন গ্রহণ শুরু করুন। আবেদন সংগ্রহের পর সরাসরি ভর্তি, লটারি, ভর্তি পরীক্ষা বা সেন্ট্রাল ফলাফল বেছে নিতে পারবেন।'
-              : 'Pick a class and seat count to start collecting applications. Choose Direct Admission, Lottery, Admission Test, or Central Result whenever you are ready.'}
+              ? 'শ্রেণি ও আসন সংখ্যা নির্ধারণ করে আবেদন গ্রহণ বা আবেদনকারী ইমপোর্ট শুরু করুন। পরে সরাসরি ভর্তি, লটারি, ভর্তি পরীক্ষা বা কেন্দ্রীয় ফলাফল বেছে নিতে পারবেন।'
+              : 'Pick a class and seat count to start collecting or importing applicants. Choose Direct Admission, Lottery, Admission Test, or Central Result whenever you are ready.'}
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             {canManageCampaign && (
@@ -865,16 +1013,6 @@ const AdmissionEnrollment: React.FC = () => {
               >
                 <Plus className="w-4 h-4" />
                 <span>{isBn ? 'নতুন ভর্তি কার্যক্রম শুরু করুন' : 'Start Admission Campaign'}</span>
-              </button>
-            )}
-            {canFinalize && (
-              <button
-                type="button"
-                onClick={() => setShowDirectEnrollModal(true)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                <span>{isBn ? 'দ্রুত সরাসরি ভর্তি' : 'Quick Direct Enroll'}</span>
               </button>
             )}
           </div>
@@ -1096,24 +1234,24 @@ const AdmissionEnrollment: React.FC = () => {
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   {canWriteApp && (
-                    <button
-                      type="button"
-                      onClick={() => setShowSmartModal(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                      <span>{isBn ? 'স্মার্ট ফিল' : 'Smart Fill'}</span>
-                    </button>
-                  )}
-                  {canFinalize && (
-                    <button
-                      type="button"
-                      onClick={() => setShowHubModal(true)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>{isBn ? 'বাল্ক ইমপোর্ট' : 'Bulk Import'}</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowApplicantImportModal(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>{isBn ? 'আবেদনকারী ইমপোর্ট' : 'Import Applicants'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowSmartModal(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>{isBn ? 'স্মার্ট ফিল' : 'Smart Fill'}</span>
+                      </button>
+                    </>
                   )}
                   {canExport && applications.length > 0 && (
                     <>
@@ -2341,6 +2479,10 @@ const AdmissionEnrollment: React.FC = () => {
         <LotteryLiveDrawStudio
           isOpen={Boolean(liveDrawRun)}
           onClose={() => setLiveDrawRun(null)}
+          onOpenResults={() => {
+            setActiveTab('results');
+            setResultsFilter('selected');
+          }}
           institution={institution}
           campaign={activeCampaign}
           run={liveDrawRun}
@@ -2348,7 +2490,20 @@ const AdmissionEnrollment: React.FC = () => {
         />
       )}
 
-      {/* Smart Fill & Bulk Import Preservation */}
+      {/* Isolated Campaign-Scoped Applicant Import (NEVER creates Student / Enrollment / Finance!) */}
+      {showApplicantImportModal && activeCampaign && (
+        <ApplicantImportModal
+          isOpen={showApplicantImportModal}
+          onClose={() => setShowApplicantImportModal(false)}
+          campaign={activeCampaign}
+          isBn={isBn}
+          onImported={async () => {
+            await loadWorkspace(activeCampaign.id);
+          }}
+        />
+      )}
+
+      {/* Smart Fill for Single Application Intake */}
       {showSmartModal && (
         <SmartImportModal
           isOpen={showSmartModal}
@@ -2361,11 +2516,30 @@ const AdmissionEnrollment: React.FC = () => {
         />
       )}
 
+      {/* Regular Student Bulk Import (ONLY accessible from Entry A: Direct Admission for already-admitted students!) */}
       {showHubModal && (
         <AddStudentHubModal
           isOpen={showHubModal}
           onClose={() => setShowHubModal(false)}
           onExcelImportSubmit={async (importedList) => {
+            // Enforce mandatory central selection policy: block direct import into classes locked by a central campaign
+            if (mandatoryCentralCampaigns.length > 0) {
+              const blocked = importedList.find((s) =>
+                mandatoryCentralCampaigns.some(
+                  (c) =>
+                    (c.classId === s.classId || c.classLabel === s.class) &&
+                    (c.sessionId === s.sessionId || c.sessionLabel === s.session)
+                )
+              );
+              if (blocked) {
+                toast.error(
+                  isBn
+                    ? `সরকারি বাধ্যতামূলক নির্বাচন প্রযোজ্য শ্রেণিতে (${blocked.class}) সরাসরি শিক্ষার্থী ইমপোর্ট নিষিদ্ধ।`
+                    : `Direct student import is blocked for mandatory central-selection class (${blocked.class}).`
+                );
+                return;
+              }
+            }
             const existing = [...students];
             const toAdd: Student[] = [];
             for (const s of importedList) {
@@ -2390,13 +2564,28 @@ const AdmissionEnrollment: React.FC = () => {
         />
       )}
 
-      {/* Legacy Direct Enrollment Fallback (only when no Admission Campaign exists yet) */}
+      {/* Regular Direct Single-Student Enrollment (Entry A: Direct Admission) */}
       {showDirectEnrollModal && (
         <StudentEnrollmentModal
           isOpen={showDirectEnrollModal}
           mode="enrollment"
           onClose={() => setShowDirectEnrollModal(false)}
           onSave={async (data) => {
+            if (mandatoryCentralCampaigns.length > 0) {
+              const locked = mandatoryCentralCampaigns.find(
+                (c) =>
+                  (c.classId === data.classId || c.classLabel === data.class) &&
+                  (c.sessionId === data.sessionId || c.sessionLabel === data.session)
+              );
+              if (locked) {
+                toast.error(
+                  isBn
+                    ? `সরকারি বাধ্যতামূলক নির্বাচন প্রযোজ্য শ্রেণিতে (${locked.classLabelBn || locked.classLabel}) সরাসরি ভর্তি নিষিদ্ধ।`
+                    : `Direct enrollment is blocked for mandatory central-selection class (${locked.classLabel}).`
+                );
+                return;
+              }
+            }
             const sid =
               data.studentId ||
               generateStudentId(data.class || '6', students, {
@@ -2410,6 +2599,87 @@ const AdmissionEnrollment: React.FC = () => {
             setShowDirectEnrollModal(false);
           }}
         />
+      )}
+
+      {/* Read-Only Erroneous Import Reconciliation Report Modal (Section 8) */}
+      {auditReport && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden text-xs"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  {isBn ? 'ভর্তি ও ইমপোর্ট সামঞ্জস্য অডিট (শুধুমাত্র পাঠযোগ্য)' : 'Admission Import Reconciliation Audit (Read-Only)'}
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {isBn
+                    ? `পরীক্ষিত শিক্ষার্থী: ${toBengaliNumber(auditReport.totalStudentsChecked)} · নিশ্চিত ভর্তি কনভার্সন: ${toBengaliNumber(auditReport.confirmedConversionCount)} · পর্যালোচনা প্রয়োজন: ${toBengaliNumber(auditReport.ambiguousReviewCount)}`
+                    : `Checked: ${auditReport.totalStudentsChecked} · Confirmed Conversions: ${auditReport.confirmedConversionCount} · Ambiguous Review: ${auditReport.ambiguousReviewCount}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuditReport(null)}
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <XCircle className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-3">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 leading-relaxed">
+                {auditReport.provenanceLimitationNote}
+              </div>
+              {auditReport.items.length === 0 ? (
+                <div className="py-8 text-center text-slate-500">
+                  {isBn ? 'ভর্তি কার্যক্রমের শ্রেণি/সেশনে কোনো অসামঞ্জস্যপূর্ণ শিক্ষার্থী পাওয়া যায়নি।' : 'No ambiguous student records found in campaign cohorts.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                  {auditReport.items.map((item) => (
+                    <div key={item.studentId} className="px-3.5 py-2.5 flex items-start justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-slate-900 dark:text-slate-100">
+                          {item.studentName}{' '}
+                          <span className="font-mono text-slate-500">
+                            (ID: {item.publicStudentId}, Roll: {item.roll})
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 mt-0.5">{item.note}</div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 border ${
+                          item.classification === 'confirmed_admission_conversion'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-amber-50 text-amber-900 border-amber-200'
+                        }`}
+                      >
+                        {item.classification === 'confirmed_admission_conversion'
+                          ? isBn
+                            ? 'নিশ্চিত ভর্তি'
+                            : 'Confirmed'
+                          : isBn
+                            ? 'অ্যাডমিন পর্যালোচনা'
+                            : 'Review Needed'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setAuditReport(null)}
+                className="px-4 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+              >
+                {isBn ? 'বন্ধ করুন' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

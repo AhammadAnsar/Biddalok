@@ -491,4 +491,27 @@ describe('Biddalok Permanent Database Architecture Enforcement & Regression Suit
       }
     });
   });
+
+  describe('7. Permanent Applicant Import vs Student Import Isolation Guard', () => {
+    it('prevents ApplicantImportModal and admissionCoreService from ever invoking Student/Enrollment creation', () => {
+      const applicantModalSrc = fs.readFileSync(
+        path.join(ROOT, 'src/components/admission/ApplicantImportModal.tsx'),
+        'utf8'
+      );
+      const coreServiceSrc = fs.readFileSync(
+        path.join(ROOT, 'src/services/admission/admissionCoreService.ts'),
+        'utf8'
+      );
+
+      // ApplicantImportModal must NEVER touch Student creation or AddStudentHubModal
+      expect(applicantModalSrc).not.toMatch(/\b(addStudent|bulkAddStudents|AddStudentHubModal|finalizeAdmission)\b/);
+      expect(applicantModalSrc).toMatch(/importAdmissionApplicantsBatch/);
+
+      // admissionCoreService must NEVER write to students or enrollments tables
+      expect(coreServiceSrc).not.toMatch(/tx\.students\.(add|put|bulkAdd|bulkPut|delete)/);
+      expect(coreServiceSrc).not.toMatch(/db\.students\.(add|put|bulkAdd|bulkPut|delete)/);
+      expect(coreServiceSrc).not.toMatch(/tx\.enrollments\.(add|put|bulkAdd|bulkPut|delete)/);
+      expect(coreServiceSrc).not.toMatch(/db\.enrollments\.(add|put|bulkAdd|bulkPut|delete)/);
+    });
+  });
 });

@@ -33,6 +33,11 @@ import {
   AdmissionSelectionMode,
   AdmissionTieBreakRule,
   AdmissionVisibleMethod,
+  ApplicantImportBatchResult,
+  ApplicantImportRowInput,
+  ApplicantImportRowResult,
+  ErroneousImportAuditItem,
+  ErroneousImportReconciliationReport,
   Student,
 } from '../../types';
 
@@ -1542,5 +1547,371 @@ export async function getAdmissionWorkspaceSnapshot(campaignId?: string): Promis
     auditLogs: auditLogs
       .filter((l) => l.campaignId === campaignId || (l.applicationId && appIds.has(l.applicationId)))
       .sort((a, b) => (b.timestamp > a.timestamp ? 1 : -1)),
+  };
+}
+
+// ============================================================================
+// 4. CANONICAL APPLICANT BATCH IMPORT (STRICTLY ISOLATED FROM STUDENT MASTER)
+// ============================================================================
+
+function normalizeCompareToken(val?: string): string {
+  return normalizeBnDigitsToAscii(String(val || ''))
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function buildApplicantIdentityFingerprints(ap: Partial<AdmissionApplicant>): string[] {
+  const keys: string[] = [];
+  const brn = normalizeBnDigitsToAscii(ap.birthRegistrationNo || '').replace(/\D/g, '');
+  if (brn.length === 17) {
+    keys.push(`brn:${brn}`);
+  }
+  const nameKey = normalizeCompareToken(ap.name || ap.nameBn);
+  const dob = (ap.dateOfBirth || '').trim();
+  const phone = normalizeBnDigitsToAscii(ap.fatherMobile || ap.guardianMobile || ap.motherMobile || '').replace(/\D/g, '');
+  const fatherKey = normalizeCompareToken(ap.fatherName || ap.fatherNameBn);
+
+  if (nameKey && dob && phone) {
+    keys.push(`ndp:${nameKey}|${dob}|${phone}`);
+  }
+  if (nameKey && fatherKey && phone) {
+    keys.push(`nfp:${nameKey}|${fatherKey}|${phone}`);
+  }
+  if (nameKey && dob && fatherKey) {
+    keys.push(`ndf:${nameKey}|${dob}|${fatherKey}`);
+  }
+  return keys;
+}
+
+function detectCampaignAcademicHintWarnings(
+  campaign: AdmissionCampaign,
+  hints?: ApplicantImportRowInput['spreadsheetAcademicHints']
+): string[] {
+  if (!hints) return [];
+  const warnings: string[] = [];
+  const norm = (v?: string) => normalizeCompareToken(v);
+
+  if (hints.year && norm(hints.year) !== norm(campaign.admissionYearLabel)) {
+    warnings.push(
+      `ফাইলের সাল "${hints.year}" কার্যক্রমের সাল "${campaign.admissionYearLabel}"-এর সাথে অমিল — কার্যক্রমের সাল ব্যবহৃত হয়েছে।`
+    );
+  }
+  if (hints.session && norm(hints.session) !== norm(campaign.sessionLabel)) {
+    warnings.push(
+      `ফাইলের সেশন "${hints.session}" কার্যক্রমের সেশন "${campaign.sessionLabel}"-এর সাথে অমিল — কার্যক্রমের সেশন ব্যবহৃত হয়েছে।`
+    );
+  }
+  if (
+    hints.className &&
+    norm(hints.className) !== norm(campaign.classLabel) &&
+    norm(hints.className) !== norm(campaign.classLabelBn)
+  ) {
+    warnings.push(
+      `ফাইলের শ্রেণি "${hints.className}" কার্যক্রমের শ্রেণি "${campaign.classLabelBn || campaign.classLabel}"-এর সাথে অমিল — কার্যক্রমের শ্রেণি ব্যবহৃত হয়েছে।`
+    );
+  }
+  if (hints.group && campaign.groupLabel && norm(hints.group) !== norm(campaign.groupLabel)) {
+    warnings.push(
+      `ফাইলের বিভাগ "${hints.group}" কার্যক্রমের বিভাগ "${campaign.groupLabel}"-এর সাথে অমিল — কার্যক্রমের বিভাগ ব্যবহৃত হয়েছে।`
+    );
+  }
+  if (hints.section && campaign.sectionLabel && norm(hints.section) !== norm(campaign.sectionLabel)) {
+    warnings.push(
+      `ফাইলের শাখা "${hints.section}" কার্যক্রমের শাখা "${campaign.sectionLabel}"-এর সাথে অমিল — কার্যক্রমের শাখা ব্যবহৃত হয়েছে।`
+    );
+  }
+  return warnings;
+}
+
+/**
+ * Canonical Applicant Batch Import Service.
+ *
+ * NON-NEGOTIABLE ISOLATION GUARANTEE:
+ * - Saves ONLY `admissionApplicants`, `admissionApplications`, `admissionDocumentChecks`, and `admissionAuditLogs`.
+ * - NEVER creates `students`, `enrollments`, `invoices`, `receipts`, or confirmed/reserved seats.
+ * - NEVER allocates Student IDs or Class Rolls.
+ * - Authorized for `admission:application_write` (staff/admin/super_admin), NOT restricted to finalizers.
+ * - Safe on repeat import: rejects already-present applicants in the same campaign without creating duplicates.
+ */
+export async function importAdmissionApplicantsBatch(params: {
+  campaignId: string;
+  rows: ApplicantImportRowInput[];
+  sourceFileName?: string;
+}): Promise<ApplicantImportBatchResult> {
+  assertPermission('admission:application_write', 'Import Admission Applicants');
+
+  if (!params.campaignId?.trim()) {
+    throw new Error('আবেদনকারী ইমপোর্ট করতে প্রথমে একটি ভর্তি কার্যক্রম নির্বাচন করুন।');
+  }
+  if (!Array.isArray(params.rows) || params.rows.length === 0) {
+    throw new Error('ইমপোর্ট করার জন্য ফাইলে কোনো সারি পাওয়া যায়নি।');
+  }
+
+  const campaign = await db.admissionCampaigns.get(params.campaignId);
+  if (!campaign) {
+    throw new Error(`Admission campaign not found: ${params.campaignId}`);
+  }
+  if (campaign.policyStatus === 'closed') {
+    throw new Error('বন্ধ হয়ে যাওয়া ভর্তি কার্যক্রমে আবেদনকারী ইমপোর্ট করা যাবে না।');
+  }
+
+  // Load existing active applications in this campaign once for deterministic duplicate rejection
+  const [existingCampaignApps, allExistingApplicants] = await Promise.all([
+    db.admissionApplications.where('campaignId').equals(campaign.id).toArray(),
+    db.admissionApplicants.toArray(),
+  ]);
+  const applicantById = new Map<string, AdmissionApplicant>(
+    allExistingApplicants.map((ap) => [ap.id, ap])
+  );
+  const activeFingerprints = new Map<string, string>(); // fingerprint -> existing applicationNo
+  for (const app of existingCampaignApps) {
+    if (['withdrawn', 'cancelled'].includes(app.status)) continue;
+    const ap = applicantById.get(app.applicantId);
+    if (!ap) continue;
+    for (const fp of buildApplicantIdentityFingerprints(ap)) {
+      activeFingerprints.set(fp, app.applicationNo);
+    }
+  }
+
+  const results: ApplicantImportRowResult[] = [];
+  let importedCount = 0;
+  let duplicateCount = 0;
+  let failedCount = 0;
+  let warningCount = 0;
+
+  for (const row of params.rows) {
+    const cleanData: Partial<AdmissionApplicant> = {
+      ...row.applicantData,
+      name: (row.applicantData.name || '').trim(),
+      nameBn: (row.applicantData.nameBn || '').trim(),
+      birthRegistrationNo: row.applicantData.birthRegistrationNo
+        ? normalizeBnDigitsToAscii(row.applicantData.birthRegistrationNo).replace(/\D/g, '')
+        : undefined,
+      bloodGroup: (row.applicantData.bloodGroup || '').trim(),
+    };
+
+    const applicantName = cleanData.nameBn || cleanData.name || `Row #${row.rowNumber}`;
+    const warnings = detectCampaignAcademicHintWarnings(campaign, row.spreadsheetAcademicHints);
+    if (warnings.length > 0) warningCount += warnings.length;
+
+    // 1. Validate bilingual & BRN fields before touching persistence
+    const validationErrors = validateBilingualApplicantFields(cleanData);
+    if (validationErrors.length > 0) {
+      failedCount++;
+      results.push({
+        rowNumber: row.rowNumber,
+        status: 'invalid',
+        applicantName,
+        warnings,
+        reason: validationErrors[0],
+      });
+      continue;
+    }
+
+    // 2. Deterministic duplicate check within this campaign (prevents duplicates on repeat file upload)
+    const rowFingerprints = buildApplicantIdentityFingerprints(cleanData);
+    const matchedExistingAppNo = rowFingerprints
+      .map((fp) => activeFingerprints.get(fp))
+      .find((appNo): appNo is string => Boolean(appNo));
+
+    if (matchedExistingAppNo) {
+      duplicateCount++;
+      results.push({
+        rowNumber: row.rowNumber,
+        status: 'duplicate',
+        applicantName,
+        warnings,
+        reason: `ডুপ্লিকেট আবেদনকারী: এই কার্যক্রমে ইতিমধ্যে আবেদন (${matchedExistingAppNo}) রয়েছে।`,
+      });
+      continue;
+    }
+
+    // 3. Persist strictly via canonical saveAdmissionApplication() — NEVER touches Student/Enrollment/Finance
+    try {
+      const saved = await saveAdmissionApplication({
+        campaignId: campaign.id,
+        quotaCode: row.quotaCode,
+        mode: 'submit',
+        applicantData: cleanData,
+        externalApplicantId: row.externalApplicantId,
+        requestedRoute:
+          row.requestedRoute === 'tc_transfer' && campaign.allowTcException
+            ? 'tc_transfer'
+            : undefined,
+      });
+
+      for (const fp of rowFingerprints) {
+        activeFingerprints.set(fp, saved.data.application.applicationNo);
+      }
+      if (saved.data.duplicates.reasons.length > 0) {
+        warnings.push(
+          'বিদ্যমান শিক্ষার্থী বা অন্য কার্যক্রমের সাথে সম্ভাব্য মিল পাওয়া গেছে — পর্যালোচনা প্রয়োজন।'
+        );
+        warningCount++;
+      }
+
+      importedCount++;
+      results.push({
+        rowNumber: row.rowNumber,
+        status: 'imported',
+        applicationId: saved.data.application.id,
+        applicationNo: saved.data.application.applicationNo,
+        applicantName,
+        warnings,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to import applicant row.';
+      const isDupErr = /ইতিমধ্যে একটি সক্রিয় আবেদন|duplicate/i.test(msg);
+      if (isDupErr) {
+        duplicateCount++;
+        results.push({
+          rowNumber: row.rowNumber,
+          status: 'duplicate',
+          applicantName,
+          warnings,
+          reason: msg,
+        });
+      } else {
+        failedCount++;
+        results.push({
+          rowNumber: row.rowNumber,
+          status: 'invalid',
+          applicantName,
+          warnings,
+          reason: msg,
+        });
+      }
+    }
+  }
+
+  // Record a single batch-level audit summary entry
+  await db.transaction('rw', [db.admissionAuditLogs], async (tx) => {
+    await tx.admissionAuditLogs.add(
+      buildAdmissionAuditLog({
+        institutionId: campaign.institutionId,
+        campaignId: campaign.id,
+        entityType: 'campaign',
+        entityId: campaign.id,
+        action: 'IMPORT_APPLICANTS_BATCH',
+        metadata: {
+          sourceFileName: params.sourceFileName || 'spreadsheet',
+          totalRows: params.rows.length,
+          importedCount,
+          duplicateCount,
+          failedCount,
+          warningCount,
+        },
+      })
+    );
+  });
+
+  return {
+    campaignId: campaign.id,
+    totalRows: params.rows.length,
+    importedCount,
+    duplicateCount,
+    failedCount,
+    warningCount,
+    results,
+  };
+}
+
+// ============================================================================
+// 5. READ-ONLY AUDIT & RECONCILIATION FOR EARLIER ERRONEOUS IMPORTS (SECTION 8)
+// ============================================================================
+
+/**
+ * Strictly READ-ONLY reconciliation audit identifying Students inside an admission campaign's
+ * `(classId, sessionId)` cohort that have NO linked `admissionConversions` record.
+ *
+ * NEVER deletes students, NEVER invents applicant records, NEVER mutates marks/attendance/fees.
+ * Clearly discloses provenance limitations when legacy records cannot be automatically
+ * distinguished from legitimate manual Direct Enrollment.
+ */
+export async function auditErroneousAdmissionImports(): Promise<ErroneousImportReconciliationReport> {
+  assertPermission('admission:view', 'Audit Erroneous Admission Imports');
+
+  const [students, campaigns, conversions, examResults, invoices, attendance] = await Promise.all([
+    db.students.toArray(),
+    db.admissionCampaigns.toArray(),
+    db.admissionConversions.toArray(),
+    db.examResults.toArray(),
+    db.invoices.toArray(),
+    db.studentAttendance.toArray(),
+  ]);
+
+  const conversionByStudentId = new Map(
+    conversions.filter((c) => c.status === 'committed').map((c) => [c.studentId, c])
+  );
+  const examStudentIds = new Set((examResults as Array<{ studentId?: string }>).map((r) => r.studentId).filter(Boolean));
+  const invoiceStudentIds = new Set((invoices as Array<{ studentId?: string }>).map((i) => i.studentId).filter(Boolean));
+  const attendanceStudentIds = new Set((attendance as Array<{ studentId?: string }>).map((a) => a.studentId).filter(Boolean));
+
+  const items: ErroneousImportAuditItem[] = [];
+  let confirmedConversionCount = 0;
+  let ambiguousReviewCount = 0;
+
+  for (const st of students as Student[]) {
+    const matchedCampaign = campaigns.find(
+      (c) =>
+        (c.classId === st.classId || c.classLabel === st.class) &&
+        (c.sessionId === st.sessionId || c.sessionLabel === st.session)
+    );
+    if (!matchedCampaign) continue;
+
+    const conv = conversionByStudentId.get(st.id);
+    const hasLinkedExamResults = examStudentIds.has(st.id);
+    const hasLinkedInvoices = invoiceStudentIds.has(st.id);
+    const hasLinkedAttendance = attendanceStudentIds.has(st.id);
+
+    if (conv) {
+      confirmedConversionCount++;
+      items.push({
+        studentId: st.id,
+        publicStudentId: st.studentId,
+        studentName: st.nameBn || st.name,
+        classId: st.classId || st.class,
+        sessionId: st.sessionId || st.session,
+        roll: st.roll,
+        matchedCampaignId: matchedCampaign.id,
+        matchedCampaignCode: matchedCampaign.code,
+        classification: 'confirmed_admission_conversion',
+        hasLinkedExamResults,
+        hasLinkedInvoices,
+        hasLinkedAttendance,
+        note: 'অনুমোদিত ভর্তি প্রক্রিয়ার মাধ্যমে চূড়ান্ত ভর্তিকৃত।',
+      });
+    } else {
+      ambiguousReviewCount++;
+      items.push({
+        studentId: st.id,
+        publicStudentId: st.studentId,
+        studentName: st.nameBn || st.name,
+        classId: st.classId || st.class,
+        sessionId: st.sessionId || st.session,
+        roll: st.roll,
+        matchedCampaignId: matchedCampaign.id,
+        matchedCampaignCode: matchedCampaign.code,
+        classification: 'ambiguous_review_required',
+        hasLinkedExamResults,
+        hasLinkedInvoices,
+        hasLinkedAttendance,
+        note:
+          hasLinkedExamResults || hasLinkedInvoices || hasLinkedAttendance
+            ? 'ভর্তি কনভার্সন লিংক নেই, তবে একাডেমিক/আর্থিক/উপস্থিতি রেকর্ড যুক্ত আছে — স্বয়ংক্রিয় পরিবর্তন নিষিদ্ধ; অ্যাডমিন পর্যালোচনা প্রয়োজন।'
+            : 'ভর্তি কনভার্সন লিংক নেই — এটি বৈধ সরাসরি ভর্তি অথবা পূর্বের ভুল বাল্ক ইমপোর্ট হতে পারে। ব্যাকআপ নিয়ে অ্যাডমিন পর্যালোচনা করুন।',
+      });
+    }
+  }
+
+  return {
+    auditedAt: new Date().toISOString(),
+    totalStudentsChecked: students.length,
+    confirmedConversionCount,
+    ambiguousReviewCount,
+    provenanceLimitationNote:
+      'পূর্বের বাল্ক ইমপোর্ট থেকে সরাসরি তৈরি হওয়া শিক্ষার্থী ও বৈধ সরাসরি ভর্তিকৃত শিক্ষার্থীদের মধ্যে স্বয়ংক্রিয় পার্থক্য নির্ণয়ের জন্য পর্যাপ্ত উৎস-তথ্য না থাকায় কোনো রেকর্ড স্বয়ংক্রিয়ভাবে মুছে ফেলা হয়নি। যেকোনো সংশোধনের আগে একটি যাচাইকৃত .bdlk ব্যাকআপ সংরক্ষণ ও অ্যাডমিনিস্ট্রেটর পর্যালোচনা বাধ্যতামূলক।',
+    items,
   };
 }
