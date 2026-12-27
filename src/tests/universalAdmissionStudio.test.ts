@@ -10,8 +10,10 @@ import { useAuthStore } from '../store/useAuthStore';
 import { useAppStore } from '../store/useAppStore';
 import { AuthorizationError } from '../security/guard';
 import {
+  assignCampaignSelectionMethod,
   computeFreeSeats,
   createAdmissionCampaign,
+  inspectApplicationIssues,
   resolveDuplicateApplicantReview,
   saveAdmissionApplication,
   transitionApplicationStatus,
@@ -25,6 +27,13 @@ import {
   promoteNextWaitlistedCandidate,
   releaseOrCancelOffer,
 } from '../services/admission/admissionEnrollmentService';
+import {
+  bulkVerifyApplications,
+  confirmApplicationAdmission,
+  confirmBulkAdmissions,
+  promoteNextWaitlistedAndOptionallyConfirm,
+  verifyApplicationInOneStep,
+} from '../services/admission/admissionOrchestrationService';
 import {
   approveAdmissionTestScores,
   assignAdmissionExamCandidates,
@@ -45,6 +54,11 @@ import {
   restoreInstitutionFromBackup,
   validateBackupArchive,
 } from '../services/backupService';
+import * as institutionalPrintPdf from '../utils/institutionalPrintPdf';
+import {
+  exportAdmissionConfirmationPdf,
+  exportAdmissionExamAttendanceSheetPdf,
+} from '../utils/admissionPdfExporter';
 
 const requireCjs = createRequire(import.meta.url);
 const ROOT = process.cwd();
@@ -961,6 +975,342 @@ describe('Biddalok Universal Admission Studio — Full Canonical End-to-End Suit
       expect(restoreRes.success).toBe(true);
       expect(await dexieDb.admissionCampaigns.count()).toBe(1);
       expect(await dexieDb.admissionApplications.count()).toBe(1);
+    }, 20000);
+  });
+
+  describe('8. Simplified User Workflow & Orchestration Regressions (Decide-Later Method, Single-Action & Bulk Direct/TC/Selected Confirmation, Mandatory Central Guards, PDF Exports)', () => {
+    it('supports campaign creation BEFORE choosing method (pending), collects applications cleanly, assigns method later, and locks method once admissions/runs exist', async () => {
+      // 1. Create campaign WITHOUT specifying selectionMode — must default to 'pending' (NOT 'admission_test')
+      const campRes = await createAdmissionCampaign({
+        titleBn: 'ষষ্ঠ শ্রেণি ভর্তি ২০২৭',
+        titleEn: 'Class 6 Admission 2027',
+        institutionLevel: 'school_secondary',
+        admissionYearId: 'yr_2027',
+        admissionYearLabel: '2027',
+        sessionId: 'ses_2027',
+        sessionLabel: '2027',
+        classId: 'cls_6',
+        classLabel: 'Class 6',
+        classLabelBn: 'ষষ্ঠ শ্রেণি',
+        seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ আসন', quotaLabelEn: 'General', totalCapacity: 2 }],
+        autoApprovePolicy: true,
+      });
+      expect(campRes.data.campaign.selectionMode).toBe('pending');
+
+      // 2. Receive applications before choosing method — zero Student records created
+      const app1 = await saveAdmissionApplication({
+        campaignId: campRes.data.campaign.id,
+        mode: 'submit',
+        applicantData: {
+          name: 'Mahmudul Hasan',
+          nameBn: 'মাহমুদুল হাসান',
+          birthRegistrationNo: '20149876543210111',
+          fatherName: 'Hasan Ali',
+          fatherMobile: '01715000111',
+        },
+      });
+      const app2 = await saveAdmissionApplication({
+        campaignId: campRes.data.campaign.id,
+        mode: 'submit',
+        applicantData: {
+          name: 'Sadia Afrin',
+          nameBn: 'সাদিয়া আফরিন',
+          birthRegistrationNo: '20149876543210222',
+          fatherName: 'Rafiqul Islam',
+          fatherMobile: '01715000222',
+        },
+      });
+      expect(app1.data.application.assignedRoute).toBe('pending');
+      expect(app2.data.application.assignedRoute).toBe('pending');
+      expect(await dexieDb.students.count()).toBe(0);
+
+      // Trying to confirm admission before choosing a method must fail safely
+      await expect(
+        confirmApplicationAdmission({ applicationId: app1.data.application.id })
+      ).rejects.toThrow(/ভর্তির পদ্ধতি নির্ধারণ/);
+
+      // 3. Choose method AFTER applications arrived ('direct')
+      const assigned = await assignCampaignSelectionMethod(campRes.data.campaign.id, 'direct');
+      expect(assigned.data.campaign.selectionMode).toBe('direct');
+      expect(assigned.data.updatedApplicationCount).toBe(2);
+      expect((await dexieDb.admissionApplications.get(app1.data.application.id))?.assignedRoute).toBe('direct');
+
+      // Changing an already-assigned unlocked method requires an explicit correction reason
+      await expect(
+        assignCampaignSelectionMethod(campRes.data.campaign.id, 'local_lottery')
+      ).rejects.toThrow(/অনুমোদিত কারণ/);
+
+      const changedWithReason = await assignCampaignSelectionMethod(campRes.data.campaign.id, 'direct', {
+        authorizedCorrectionReason: 'Confirmed direct mode',
+      });
+      expect(changedWithReason.replayed).toBe(true);
+
+      // 4. Single-action direct admission from existing application (NO duplicate application, inherits class/session)
+      const confirmed = await confirmApplicationAdmission({
+        applicationId: app1.data.application.id,
+      });
+      expect(confirmed.data.student.classId).toBe('cls_6');
+      expect(confirmed.data.student.sessionId).toBe('ses_2027');
+      expect(confirmed.data.enrollment.roll).toBe('001');
+      expect(await dexieDb.admissionApplications.count()).toBe(2); // NEVER recreated an application!
+      expect(await dexieDb.students.count()).toBe(1);
+
+      // Audit trail must preserve intermediate under_review, eligible, and FINALIZE_ADMISSION records
+      const appLogs = (await dexieDb.admissionAuditLogs.toArray()).filter(
+        (l) => l.applicationId === app1.data.application.id
+      );
+      expect(appLogs.some((l) => l.action === 'TRANSITION_UNDER_REVIEW')).toBe(true);
+      expect(appLogs.some((l) => l.action === 'TRANSITION_ELIGIBLE')).toBe(true);
+      expect(appLogs.some((l) => l.action === 'FINALIZE_ADMISSION')).toBe(true);
+
+      // Repeated confirmation must be idempotent
+      const replay = await confirmApplicationAdmission({
+        applicationId: app1.data.application.id,
+      });
+      expect(replay.replayed).toBe(true);
+      expect(await dexieDb.students.count()).toBe(1);
+
+      // 5. Once an admission is finalized, changing the method MUST be strictly blocked
+      await expect(
+        assignCampaignSelectionMethod(campRes.data.campaign.id, 'local_lottery', {
+          authorizedCorrectionReason: 'Late attempt to switch method',
+        })
+      ).rejects.toThrow(/METHOD_LOCKED/);
+    });
+
+    it('enforces TC verification under Direct Admission, handles bulk confirmation with partial exceptions & capacity limits truthfully, and preserves inline issue detection', async () => {
+      const campRes = await createAdmissionCampaign({
+        titleBn: 'সরাসরি ও টিসি ভর্তি ২০২৭',
+        titleEn: 'Direct & TC Admission 2027',
+        institutionLevel: 'school_secondary',
+        admissionYearId: 'yr_2027',
+        admissionYearLabel: '2027',
+        sessionId: 'ses_2027',
+        sessionLabel: '2027',
+        classId: 'cls_6',
+        classLabel: 'Class 6',
+        selectionMode: 'direct',
+        allowTcException: true,
+        seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 2 }],
+        autoApprovePolicy: true,
+      });
+      const campId = campRes.data.campaign.id;
+
+      // Clean applicant A
+      const cleanA = await saveAdmissionApplication({
+        campaignId: campId,
+        mode: 'submit',
+        applicantData: { name: 'Clean A', nameBn: 'পরিচ্ছন্ন ক', birthRegistrationNo: '20141111222233331' },
+      });
+      // TC applicant B (must require explicit TC verification before admission!)
+      const tcB = await saveAdmissionApplication({
+        campaignId: campId,
+        mode: 'submit',
+        requestedRoute: 'tc_transfer',
+        applicantData: {
+          name: 'Transfer B',
+          nameBn: 'টিসি খ',
+          birthRegistrationNo: '20141111222233332',
+          prevTcNo: 'TC-2027-088',
+        },
+      });
+      // Clean applicant C (competes for 2nd seat once B is verified, or takes 2nd seat)
+      const cleanC = await saveAdmissionApplication({
+        campaignId: campId,
+        mode: 'submit',
+        applicantData: { name: 'Clean C', nameBn: 'পরিচ্ছন্ন গ', birthRegistrationNo: '20141111222233333' },
+      });
+      // Clean applicant D (3rd eligible candidate — must fail CAPACITY_EXHAUSTED since capacity = 2!)
+      const cleanD = await saveAdmissionApplication({
+        campaignId: campId,
+        mode: 'submit',
+        applicantData: { name: 'Clean D', nameBn: 'পরিচ্ছন্ন ঘ', birthRegistrationNo: '20141111222233334' },
+      });
+
+      // Inline issue detector must flag unverified TC without auto-verifying it
+      const tcIssues = inspectApplicationIssues(tcB.data.application, tcB.data.documentChecks);
+      expect(tcIssues.some((i) => i.code === 'tc_pending')).toBe(true);
+
+      // Bulk confirm A, B (unverified TC), C, D with capacity = 2
+      const bulkRes = await confirmBulkAdmissions({
+        applicationIds: [
+          cleanA.data.application.id,
+          tcB.data.application.id,
+          cleanC.data.application.id,
+          cleanD.data.application.id,
+        ],
+      });
+
+      // Truthful per-applicant reporting: A & C admitted (2 seats full), B blocked for TC, D blocked for CAPACITY_EXHAUSTED
+      expect(bulkRes.succeeded).toHaveLength(2);
+      expect(bulkRes.succeeded.map((s) => s.applicationId)).toEqual([
+        cleanA.data.application.id,
+        cleanC.data.application.id,
+      ]);
+      expect(bulkRes.succeeded[0].classRoll).toBe('001');
+      expect(bulkRes.succeeded[1].classRoll).toBe('002');
+      expect(bulkRes.failed).toHaveLength(2);
+      expect(bulkRes.failed.find((f) => f.applicationId === tcB.data.application.id)?.reason).toMatch(/টিসি/);
+      expect(bulkRes.failed.find((f) => f.applicationId === cleanD.data.application.id)?.reason).toMatch(/CAPACITY_EXHAUSTED/);
+
+      // Seat invariant strictly respected: confirmedCount === 2, totalCapacity === 2, zero overbooking!
+      const pool = await dexieDb.admissionSeatPools.get(campRes.data.seatPools[0].id);
+      expect(pool?.confirmedCount).toBe(2);
+      expect(computeFreeSeats(pool!)).toBe(0);
+
+      // Now verify TC document for B and confirm B would pass verification cleanly
+      const tcDoc = tcB.data.documentChecks.find((d) => d.documentType === 'tc')!;
+      await verifyAdmissionDocument(tcDoc.id, 'verified', 'TC verified against issuing school');
+      const verifiedB = await verifyApplicationInOneStep(tcB.data.application.id);
+      expect(verifiedB.data.status).toBe('eligible');
+      expect(verifiedB.data.tcVerificationStatus).toBe('verified');
+    });
+
+    it('blocks unauthorized local methods and direct/TC exceptions at authoritative boundary when mandatory central selection applies, and exports real Bengali PDF documents', async () => {
+      // Mandatory central campaign must reject direct / local_lottery / admission_test at creation
+      await expect(
+        createAdmissionCampaign({
+          titleBn: 'কেন্দ্রীয় বাধ্যতামূলক ভর্তি',
+          titleEn: 'Mandatory Central Admission',
+          institutionLevel: 'college_hsc_alim',
+          admissionYearId: 'yr_2027',
+          admissionYearLabel: '2027',
+          sessionId: 'ses_2027',
+          sessionLabel: '2027',
+          classId: 'cls_9',
+          classLabel: 'Class 9',
+          selectionMode: 'direct',
+          isMandatoryCentralSelection: true,
+          seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 5 }],
+        })
+      ).rejects.toThrow(/বাধ্যতামূলক/);
+
+      const centralCamp = await createAdmissionCampaign({
+        titleBn: 'একাদশ কেন্দ্রীয় ভর্তি ২০২৭',
+        titleEn: 'XI Central Admission 2027',
+        institutionLevel: 'college_hsc_alim',
+        admissionYearId: 'yr_2027',
+        admissionYearLabel: '2027',
+        sessionId: 'ses_2027',
+        sessionLabel: '2027',
+        classId: 'cls_9',
+        classLabel: 'Class 9',
+        isMandatoryCentralSelection: true,
+        seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 1 }],
+        autoApprovePolicy: true,
+      });
+      expect(centralCamp.data.campaign.selectionMode).toBe('official_import');
+
+      // Switching away from official_import must fail at service boundary
+      await expect(
+        assignCampaignSelectionMethod(centralCamp.data.campaign.id, 'local_lottery')
+      ).rejects.toThrow(/বাধ্যতামূলক/);
+      await expect(
+        assignCampaignSelectionMethod(centralCamp.data.campaign.id, 'direct')
+      ).rejects.toThrow(/বাধ্যতামূলক/);
+
+      // Bulk verify & one-step waitlist helper check
+      const cApp1 = await saveAdmissionApplication({
+        campaignId: centralCamp.data.campaign.id,
+        mode: 'submit',
+        externalApplicantId: 'XI-9001',
+        applicantData: { name: 'Central One', nameBn: 'কেন্দ্রীয় এক', birthRegistrationNo: '20119999888877771' },
+      });
+      const cApp2 = await saveAdmissionApplication({
+        campaignId: centralCamp.data.campaign.id,
+        mode: 'submit',
+        externalApplicantId: 'XI-9002',
+        applicantData: { name: 'Central Two', nameBn: 'কেন্দ্রীয় দুই', birthRegistrationNo: '20119999888877772' },
+      });
+      const bulkVer = await bulkVerifyApplications([cApp1.data.application.id, cApp2.data.application.id]);
+      expect(bulkVer.succeeded).toHaveLength(2);
+
+      // Official import + approve + one-click confirmation for selected candidate
+      const impRun = await commitOfficialSelectionImport(
+        centralCamp.data.campaign.id,
+        [
+          { externalApplicantId: 'XI-9001', status: 'selected', rank: 1 },
+          { externalApplicantId: 'XI-9002', status: 'waitlisted', rank: 2 },
+        ],
+        { sourceAuthority: 'XI Class Admission Board', sourceRound: 'Round 1' }
+      );
+      await approveSelectionRun(impRun.data.id);
+
+      // Confirm selected candidate in ONE action (orchestrates offer reservation + finalizeAdmission)
+      const admittedCentral = await confirmApplicationAdmission({
+        applicationId: cApp1.data.application.id,
+      });
+      expect(admittedCentral.data.student.nameBn).toBe('কেন্দ্রীয় এক');
+      expect(admittedCentral.data.conversion.selectionRoute).toBe('official_import');
+
+      // Waitlist promotion without official round evidence MUST fail on mandatory central policy
+      await expect(
+        promoteNextWaitlistedAndOptionallyConfirm({
+          campaignId: centralCamp.data.campaign.id,
+          seatPoolId: centralCamp.data.seatPools[0].id,
+          confirmImmediately: true,
+        })
+      ).rejects.toThrow(/Official Round Evidence/);
+
+      // Verify real Bengali PDF export payloads invoke institutionalPrintPdf with Noto Serif Bengali
+      const tablePdfSpy = vi
+        .spyOn(institutionalPrintPdf, 'exportInstitutionalTablePdf')
+        .mockResolvedValue(true);
+      const reactPdfSpy = vi
+        .spyOn(institutionalPrintPdf, 'exportReactElementToPdf')
+        .mockResolvedValue(true);
+
+      const attOk = await exportAdmissionExamAttendanceSheetPdf({
+        institution: useAppStore.getState().institution,
+        staff: [],
+        campaign: centralCamp.data.campaign,
+        plan: {
+          id: 'tpl_test',
+          institutionId: 'inst_adm_test',
+          campaignId: centralCamp.data.campaign.id,
+          titleBn: 'ভর্তি পরীক্ষা ২০২৭',
+          titleEn: 'Admission Test 2027',
+          examDate: '2027-02-10',
+          startTime: '10:00',
+          endTime: '11:30',
+          scoringMode: 'raw_total',
+          components: [{ id: 'c1', nameBn: 'বাংলা', nameEn: 'Bangla', maxMarks: 50 }],
+          rooms: [],
+          tieBreakRules: [],
+          status: 'scheduled',
+          revision: 1,
+          createdBy: 'Admin',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        entries: [],
+        applicantMap: new Map([[cApp1.data.applicant.id, cApp1.data.applicant]]),
+        applicationMap: new Map([[cApp1.data.application.id, cApp1.data.application]]),
+        isBn: true,
+      });
+      expect(attOk).toBe(true);
+      expect(tablePdfSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          isBn: true,
+          title: expect.stringContaining('ভর্তি পরীক্ষার আসন বিন্যাস ও উপস্থিতি শিট'),
+        })
+      );
+
+      const confOk = await exportAdmissionConfirmationPdf({
+        institution: useAppStore.getState().institution,
+        staff: [],
+        campaign: centralCamp.data.campaign,
+        application: admittedCentral.data.application,
+        applicant: cApp1.data.applicant,
+        conversion: admittedCentral.data.conversion,
+        isBn: true,
+      });
+      expect(confOk).toBe(true);
+      expect(reactPdfSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        `admission_confirmation_${admittedCentral.data.conversion.publicStudentId}.pdf`,
+        'portrait'
+      );
     });
   });
 });

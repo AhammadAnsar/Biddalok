@@ -965,6 +965,14 @@ export async function finalizeAdmission(
       consumedExistingReservation = true;
     } else {
       // Single-step finalization is ONLY permitted for verified eligible Direct or TC-verified applications
+      if (campaign.isMandatoryCentralSelection) {
+        if (application.assignedRoute === 'direct') {
+          throw new Error('সরকারি বাধ্যতামূলক নির্বাচন কার্যক্রমে সরাসরি ভর্তি অনুমোদিত নয়।');
+        }
+        if (application.assignedRoute === 'tc_transfer' && !campaign.allowTcException) {
+          throw new Error('সরকারি বাধ্যতামূলক নির্বাচনে অনুমোদনবিহীন টিসি ভর্তি নিষিদ্ধ।');
+        }
+      }
       if (
         application.status !== 'eligible' ||
         (application.assignedRoute !== 'direct' && application.assignedRoute !== 'tc_transfer')

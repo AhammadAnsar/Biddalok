@@ -19,6 +19,7 @@ import { normalizeBnDigitsToAscii } from '../../utils/studentFieldRegistry';
 import {
   AdmissionApplicant,
   AdmissionApplication,
+  AdmissionApplicationIssue,
   AdmissionApplicationStatus,
   AdmissionAuditLog,
   AdmissionCampaign,
@@ -31,6 +32,7 @@ import {
   AdmissionSeatPool,
   AdmissionSelectionMode,
   AdmissionTieBreakRule,
+  AdmissionVisibleMethod,
   Student,
 } from '../../types';
 
@@ -177,15 +179,15 @@ export interface CreateAdmissionCampaignInput {
   sectionLabel?: string;
   shiftId?: string;
   shiftLabel?: string;
-  selectionMode: AdmissionSelectionMode;
+  selectionMode?: AdmissionSelectionMode;
   allowDirectException?: boolean;
   allowTcException?: boolean;
   isMandatoryCentralSelection?: boolean;
   authorityName?: string;
   circularRef?: string;
   sourceUrl?: string;
-  applicationStartDate: string;
-  applicationEndDate: string;
+  applicationStartDate?: string;
+  applicationEndDate?: string;
   admissionDeadline?: string;
   minAgeYears?: number;
   maxAgeYears?: number;
@@ -232,12 +234,22 @@ export async function createAdmissionCampaign(
     }
   }
 
-  // Enforce government mandatory central selection safety
+  // Enforce government mandatory central selection safety at the authoritative service boundary
   const isMandatoryCentral = Boolean(input.isMandatoryCentralSelection);
-  if (isMandatoryCentral && input.selectionMode === 'local_lottery') {
-    throw new Error(
-      'সরকারি/কেন্দ্রীয় নির্বাচন বাধ্যতামূলক হলে স্থানীয় লটারি নির্বাচন পদ্ধতি অনুমোদিত নয়। (Local lottery is forbidden when central government selection is mandatory.)'
-    );
+  const resolvedSelectionMode: AdmissionSelectionMode =
+    input.selectionMode ?? (isMandatoryCentral ? 'official_import' : 'pending');
+
+  if (isMandatoryCentral) {
+    if (resolvedSelectionMode !== 'official_import') {
+      throw new Error(
+        'সরকারি/কেন্দ্রীয় নির্বাচন বাধ্যতামূলক হলে স্থানীয় লটারি, ভর্তি পরীক্ষা বা সরাসরি ভর্তি অনুমোদিত নয়। কেবল সরকারি ফলাফল আমদানি চালু করা যাবে। (Local selection methods including local lottery are forbidden when central government selection is mandatory.)'
+      );
+    }
+    if (input.allowDirectException) {
+      throw new Error(
+        'সরকারি/কেন্দ্রীয় নির্বাচন বাধ্যতামূলক হলে সরাসরি ভর্তি ব্যতিক্রম অনুমোদিত নয়।'
+      );
+    }
   }
 
   const institutionId = getAdmissionInstitutionId();
@@ -270,9 +282,9 @@ export async function createAdmissionCampaign(
     sectionLabel: input.sectionLabel || '',
     shiftId: input.shiftId || '',
     shiftLabel: input.shiftLabel || '',
-    selectionMode: input.selectionMode,
-    allowDirectException: Boolean(input.allowDirectException),
-    allowTcException: Boolean(input.allowTcException),
+    selectionMode: resolvedSelectionMode,
+    allowDirectException: isMandatoryCentral ? false : Boolean(input.allowDirectException),
+    allowTcException: isMandatoryCentral ? Boolean(input.allowTcException) : Boolean(input.allowTcException),
     isMandatoryCentralSelection: isMandatoryCentral,
     policyVersion: 1,
     policyStatus,
@@ -433,10 +445,13 @@ export async function updateAdmissionCampaignPolicy(
           ? patch.isMandatoryCentralSelection
           : existing.isMandatoryCentralSelection;
       const nextMode = patch.selectionMode || existing.selectionMode;
-      if (nextMandatory && nextMode === 'local_lottery') {
+      if (nextMandatory && nextMode !== 'official_import') {
         throw new Error(
-          'সরকারি বাধ্যতামূলক নির্বাচনে স্থানীয় লটারি চালু করা যাবে না।'
+          'সরকারি বাধ্যতামূলক নির্বাচনে স্থানীয় নির্বাচন পদ্ধতি (লটারি, পরীক্ষা বা সরাসরি ভর্তি) চালু করা যাবে না।'
         );
+      }
+      if (nextMandatory && patch.allowDirectException) {
+        throw new Error('সরকারি বাধ্যতামূলক নির্বাচনে সরাসরি ভর্তি ব্যতিক্রম অনুমোদিত নয়।');
       }
 
       const now = new Date().toISOString();
@@ -444,6 +459,7 @@ export async function updateAdmissionCampaignPolicy(
       const next: AdmissionCampaign = {
         ...existing,
         ...patch,
+        allowDirectException: nextMandatory ? false : (patch.allowDirectException ?? existing.allowDirectException),
         policyVersion:
           patch.selectionMode || patch.requiredDocuments || patch.tieBreakRules
             ? existing.policyVersion + 1
@@ -479,6 +495,242 @@ export async function updateAdmissionCampaignPolicy(
     entityId: updated.id,
     revision: updated.revision,
   };
+}
+
+export interface AssignCampaignMethodOptions {
+  expectedRevision?: number;
+  /** Required only when formally changing an already-assigned method before any freeze/offer/conversion */
+  authorizedCorrectionReason?: string;
+}
+
+/**
+ * Authoritatively assigns (or, if unlocked & formally justified, updates) the admission selection method
+ * for a campaign and propagates it consistently to undecided/non-terminal applications inside ONE scoped transaction.
+ *
+ * Strictly prevents changing the method once selection is frozen, a selection run is committed,
+ * offers are issued, or admissions are finalized.
+ */
+export async function assignCampaignSelectionMethod(
+  campaignId: string,
+  method: AdmissionVisibleMethod,
+  options?: AssignCampaignMethodOptions
+): Promise<AdmissionMutationResult<{ campaign: AdmissionCampaign; updatedApplicationCount: number }>> {
+  assertPermission('admission:manage_campaign', 'Assign Admission Selection Method');
+
+  const actor = getAdmissionActor();
+
+  const result = await db.transaction(
+    'rw',
+    [
+      db.admissionCampaigns,
+      db.admissionApplications,
+      db.admissionSelectionRuns,
+      db.admissionOffers,
+      db.admissionConversions,
+      db.admissionAuditLogs,
+    ],
+    async (tx) => {
+      const existing = await tx.admissionCampaigns.get(campaignId);
+      if (!existing) {
+        throw new Error(`Admission campaign not found: ${campaignId}`);
+      }
+      if (options?.expectedRevision !== undefined && existing.revision !== options.expectedRevision) {
+        throw new Error(
+          `CONFLICT: Campaign ${existing.code} revision mismatch (expected ${options.expectedRevision}, found ${existing.revision}).`
+        );
+      }
+      if (existing.policyStatus === 'closed') {
+        throw new Error('বন্ধ ভর্তি কার্যক্রমের পদ্ধতি পরিবর্তন করা যাবে না।');
+      }
+
+      // Enforce mandatory centralized selection at the authoritative service boundary
+      if (existing.isMandatoryCentralSelection && method !== 'official_import') {
+        throw new Error(
+          'সরকারি/কেন্দ্রীয় নির্বাচন বাধ্যতামূলক থাকায় স্থানীয় ভর্তি পদ্ধতি (সরাসরি, লটারি বা ভর্তি পরীক্ষা) নির্বাচন নিষিদ্ধ।'
+        );
+      }
+
+      // Idempotent no-op if already set to the exact same method
+      if (existing.selectionMode === method) {
+        return { campaign: existing, updatedApplicationCount: 0, replayed: true };
+      }
+
+      // Enforce freeze/offer/conversion lock guards
+      const [runs, offers, conversions, apps] = await Promise.all([
+        tx.admissionSelectionRuns.where('campaignId').equals(campaignId).toArray(),
+        tx.admissionOffers.where('campaignId').equals(campaignId).toArray(),
+        tx.admissionConversions.where('campaignId').equals(campaignId).toArray(),
+        tx.admissionApplications.where('campaignId').equals(campaignId).toArray(),
+      ]);
+
+      const activeConversions = conversions.filter((c) => c.status === 'committed');
+      if (activeConversions.length > 0) {
+        throw new Error(
+          'METHOD_LOCKED: ইতিমধ্যে চূড়ান্ত ভর্তি সম্পন্ন হয়ে যাওয়ায় ভর্তির পদ্ধতি পরিবর্তন করা যাবে না।'
+        );
+      }
+
+      const activeOffers = offers.filter((o) => ['offered', 'accepted', 'admitted'].includes(o.status));
+      if (activeOffers.length > 0) {
+        throw new Error(
+          'METHOD_LOCKED: সক্রিয় আসন সংরক্ষণ/অফার থাকা অবস্থায় ভর্তির পদ্ধতি পরিবর্তন করা যাবে না।'
+        );
+      }
+
+      const activeRuns = runs.filter((r) => ['draft', 'approved', 'published'].includes(r.status));
+      if (existing.policyStatus === 'frozen' || activeRuns.length > 0) {
+        throw new Error(
+          'METHOD_LOCKED: নির্বাচন ফলাফল বা লটারি/মেধাতালিকা তৈরি হয়ে যাওয়ায় ভর্তির পদ্ধতি পরিবর্তন করা যাবে না।'
+        );
+      }
+
+      // If changing from an already-selected non-pending method, require an explicit auditable correction reason
+      const isCorrectionChange = existing.selectionMode !== 'pending';
+      if (isCorrectionChange && !options?.authorizedCorrectionReason?.trim()) {
+        throw new Error(
+          'পূর্বনির্ধারিত ভর্তির পদ্ধতি পরিবর্তন করতে অনুমোদিত কারণ উল্লেখ করা আবশ্যক।'
+        );
+      }
+
+      const now = new Date().toISOString();
+      const nextCampaign: AdmissionCampaign = {
+        ...existing,
+        selectionMode: method,
+        policyVersion: existing.policyVersion + 1,
+        policyStatus: existing.policyStatus === 'draft' ? 'approved' : existing.policyStatus,
+        approvedBy: existing.approvedBy || actor.name,
+        approvedAt: existing.approvedAt || now,
+        revision: existing.revision + 1,
+        updatedAt: now,
+      };
+
+      await tx.admissionCampaigns.put(nextCampaign);
+
+      // Propagate method consistently to all undecided / policy-bound non-terminal applications
+      let updatedApplicationCount = 0;
+      for (const app of apps) {
+        if (['admitted', 'withdrawn', 'cancelled'].includes(app.status)) continue;
+        // Preserve explicit TC transfer exceptions unless campaign is mandatory central without TC exception
+        if (
+          app.assignedRoute === 'tc_transfer' &&
+          (existing.allowTcException || !existing.isMandatoryCentralSelection)
+        ) {
+          continue;
+        }
+        if (app.assignedRoute === 'pending' || app.assignedRoute === existing.selectionMode) {
+          await tx.admissionApplications.put({
+            ...app,
+            assignedRoute: method,
+            revision: app.revision + 1,
+            updatedAt: now,
+          });
+          updatedApplicationCount++;
+        }
+      }
+
+      await tx.admissionAuditLogs.add(
+        buildAdmissionAuditLog({
+          institutionId: existing.institutionId,
+          campaignId,
+          entityType: 'campaign',
+          entityId: campaignId,
+          action: isCorrectionChange ? 'CHANGE_SELECTION_METHOD_CORRECTION' : 'ASSIGN_SELECTION_METHOD',
+          fromStatus: existing.selectionMode,
+          toStatus: method,
+          reason: options?.authorizedCorrectionReason?.trim() || `Assigned selection method: ${method}`,
+          metadata: {
+            previousMode: existing.selectionMode,
+            nextMode: method,
+            updatedApplicationCount,
+            policyVersion: nextCampaign.policyVersion,
+          },
+        })
+      );
+
+      return { campaign: nextCampaign, updatedApplicationCount, replayed: false };
+    }
+  );
+
+  return {
+    success: true,
+    data: {
+      campaign: result.campaign,
+      updatedApplicationCount: result.updatedApplicationCount,
+    },
+    entityId: result.campaign.id,
+    revision: result.campaign.revision,
+    replayed: result.replayed,
+  };
+}
+
+/**
+ * Pure deterministic evaluator of unresolved exceptions on an application.
+ * Never mutates records or auto-verifies documents; exposes actionable inline indicators.
+ */
+export function inspectApplicationIssues(
+  application: AdmissionApplication,
+  documentChecks: AdmissionDocumentCheck[] = []
+): AdmissionApplicationIssue[] {
+  const issues: AdmissionApplicationIssue[] = [];
+
+  if (application.status === 'admitted' || application.status === 'withdrawn' || application.status === 'cancelled') {
+    return issues;
+  }
+
+  if (application.duplicateReviewStatus === 'flagged') {
+    issues.push({
+      code: 'duplicate',
+      severity: 'error',
+      labelBn: 'ডুপ্লিকেট যাচাই বাকি',
+      labelEn: 'Duplicate review required',
+    });
+  }
+
+  if (application.assignedRoute === 'tc_transfer' && application.tcVerificationStatus === 'rejected') {
+    issues.push({
+      code: 'tc_rejected',
+      severity: 'error',
+      labelBn: 'টিসি বাতিল / অমিল',
+      labelEn: 'TC rejected / mismatch',
+    });
+  } else if (application.assignedRoute === 'tc_transfer' && application.tcVerificationStatus !== 'verified') {
+    issues.push({
+      code: 'tc_pending',
+      severity: 'warning',
+      labelBn: 'টিসি যাচাই বাকি',
+      labelEn: 'TC verification pending',
+    });
+  }
+
+  if (application.status === 'needs_correction') {
+    issues.push({
+      code: 'needs_correction',
+      severity: 'warning',
+      labelBn: 'সংশোধন প্রয়োজন',
+      labelEn: 'Needs correction',
+    });
+  }
+
+  if (application.status === 'ineligible') {
+    issues.push({
+      code: 'ineligible',
+      severity: 'error',
+      labelBn: 'অযোগ্য চিহ্নিত',
+      labelEn: 'Marked ineligible',
+    });
+  }
+
+  const badDocs = documentChecks.filter((d) => d.status === 'rejected' || d.status === 'mismatch' || d.status === 'missing');
+  if (badDocs.length > 0) {
+    issues.push({
+      code: 'missing_docs',
+      severity: 'warning',
+      labelBn: `${badDocs.length}টি কাগজপত্রে সমস্যা`,
+      labelEn: `${badDocs.length} document issue(s)`,
+    });
+  }
+
+  return issues;
 }
 
 export async function updateSeatPoolCapacity(
@@ -1141,8 +1393,17 @@ export async function transitionApplicationStatus(
       // Validate authorized selection routing against campaign policy
       let nextRoute = app.assignedRoute;
       if (input.assignedRoute && input.assignedRoute !== app.assignedRoute) {
-        if (campaign.isMandatoryCentralSelection && input.assignedRoute === 'local_lottery') {
-          throw new Error('সরকারি বাধ্যতামূলক নির্বাচনে স্থানীয় লটারি রুট অনুমোদিত নয়।');
+        if (campaign.isMandatoryCentralSelection) {
+          if (
+            input.assignedRoute === 'local_lottery' ||
+            input.assignedRoute === 'direct' ||
+            input.assignedRoute === 'admission_test'
+          ) {
+            throw new Error('সরকারি বাধ্যতামূলক নির্বাচনে স্থানীয় ভর্তি পদ্ধতি অনুমোদিত নয়।');
+          }
+          if (input.assignedRoute === 'tc_transfer' && !campaign.allowTcException) {
+            throw new Error('সরকারি বাধ্যতামূলক নির্বাচনে অনুমোদনবিহীন টিসি ব্যতিক্রম নিষিদ্ধ।');
+          }
         }
         if (
           input.assignedRoute === 'direct' &&

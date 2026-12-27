@@ -12,12 +12,15 @@ import {
   Plus,
   Clock,
   Users,
-  Award,
   Sparkles,
   FileText,
   Download,
   AlertTriangle,
-  ArrowRight,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
+  Shuffle,
+  Award,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAppStore } from '../store/useAppStore';
@@ -35,25 +38,28 @@ import {
   AdmissionSelectionRun,
   AdmissionTestEntry,
   AdmissionTestPlan,
-  AdmissionUserStage,
+  AdmissionVisibleMethod,
   Student,
 } from '../types';
 import {
   computeFreeSeats,
   getAdmissionWorkspaceSnapshot,
+  inspectApplicationIssues,
   resolveDuplicateApplicantReview,
   saveAdmissionApplication,
   transitionApplicationStatus,
   verifyAdmissionDocument,
 } from '../services/admission/admissionCoreService';
 import {
-  acceptAdmissionOffer,
   expireOverdueOffers,
   getAdmissionOffersAndConversions,
-  issueAdmissionOffer,
-  promoteNextWaitlistedCandidate,
   releaseOrCancelOffer,
 } from '../services/admission/admissionEnrollmentService';
+import {
+  bulkVerifyApplications,
+  promoteNextWaitlistedAndOptionallyConfirm,
+  verifyApplicationInOneStep,
+} from '../services/admission/admissionOrchestrationService';
 import { getAdmissionTestWorkspace } from '../services/admission/admissionTestService';
 import {
   approveSelectionRun,
@@ -66,12 +72,15 @@ import { StudentEnrollmentModal } from '../components/StudentEnrollmentModal';
 import { AddStudentHubModal } from '../components/AddStudentHubModal';
 import { SmartImportModal } from '../components/SmartImportModal';
 import { CampaignPolicyModal } from '../components/admission/CampaignPolicyModal';
+import { AdmissionMethodPickerModal } from '../components/admission/AdmissionMethodPickerModal';
 import { AdmissionTestWorkspace } from '../components/admission/AdmissionTestWorkspace';
 import { OfficialSelectionImportPanel } from '../components/admission/OfficialSelectionImportPanel';
 import { LotteryLiveDrawStudio } from '../components/admission/LotteryLiveDrawStudio';
 import { FinalizeAdmissionModal } from '../components/admission/FinalizeAdmissionModal';
+import { BulkConfirmAdmissionModal } from '../components/admission/BulkConfirmAdmissionModal';
 import {
   exportAdmissionApplicationsExcel,
+  exportAdmissionConfirmationPdf,
   exportApplicantRegisterPdf,
   exportApplicationReceiptPdf,
   exportFinalAdmissionSummaryPdf,
@@ -81,28 +90,33 @@ import { generateStudentId } from '../utils/generateId';
 import { toBengaliNumber } from '../utils/bengaliUtils';
 import { notifyStudentAdded, toast } from '../utils/toast';
 
-const SELECTION_MODE_LABELS: Record<string, { bn: string; en: string }> = {
+type StudioTab = 'applications' | 'method' | 'results';
+type ResultsFilter = 'selected' | 'waitlisted' | 'admitted' | 'issues';
+type AppListFilter = 'all' | 'ready' | 'issues' | 'admitted';
+
+const METHOD_LABELS: Record<string, { bn: string; en: string }> = {
+  pending: { bn: 'পদ্ধতি নির্ধারিত নয়', en: 'Method Not Set' },
   direct: { bn: 'সরাসরি ভর্তি', en: 'Direct Admission' },
-  tc_transfer: { bn: 'টিসি-সহ বদলি ভর্তি', en: 'Transfer-in (TC)' },
-  admission_test: { bn: 'ভর্তি পরীক্ষা ও মেধাতালিকা', en: 'Admission Test' },
-  local_lottery: { bn: 'অডিটযোগ্য স্থানীয় লটারি', en: 'Auditable Local Lottery' },
-  official_import: { bn: 'সরকারি / কেন্দ্রীয় ফল আমদানি', en: 'Official Central Import' },
+  tc_transfer: { bn: 'সরাসরি ভর্তি (টিসি)', en: 'Direct Admission (TC)' },
+  admission_test: { bn: 'ভর্তি পরীক্ষা', en: 'Admission Test' },
+  local_lottery: { bn: 'লটারি', en: 'Lottery' },
+  official_import: { bn: 'সেন্ট্রাল ফলাফল', en: 'Central Result' },
 };
 
-const STATUS_LABELS: Record<string, { bn: string; en: string; tone: string }> = {
+const SIMPLE_STATUS_LABELS: Record<string, { bn: string; en: string; tone: string }> = {
   draft: { bn: 'খসড়া', en: 'Draft', tone: 'bg-slate-100 text-slate-700 border-slate-200' },
   submitted: { bn: 'জমা হয়েছে', en: 'Submitted', tone: 'bg-sky-50 text-sky-800 border-sky-200' },
-  under_review: { bn: 'যাচাই চলছে', en: 'Under Review', tone: 'bg-amber-50 text-amber-800 border-amber-200' },
+  under_review: { bn: 'পর্যালোচনায়', en: 'In Review', tone: 'bg-amber-50 text-amber-800 border-amber-200' },
   needs_correction: { bn: 'সংশোধন প্রয়োজন', en: 'Needs Correction', tone: 'bg-orange-50 text-orange-800 border-orange-200' },
-  eligible: { bn: 'যোগ্য', en: 'Eligible', tone: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  eligible: { bn: 'প্রস্তুত (যোগ্য)', en: 'Ready (Eligible)', tone: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
   ineligible: { bn: 'অযোগ্য', en: 'Ineligible', tone: 'bg-rose-50 text-rose-800 border-rose-200' },
   withdrawn: { bn: 'প্রত্যাহারকৃত', en: 'Withdrawn', tone: 'bg-slate-100 text-slate-500 border-slate-200' },
   selected: { bn: 'নির্বাচিত', en: 'Selected', tone: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
-  waitlisted: { bn: 'অপেক্ষমাণ', en: 'Waitlisted', tone: 'bg-amber-50 text-amber-800 border-amber-200' },
+  waitlisted: { bn: 'অপেক্ষমাণ', en: 'Waiting', tone: 'bg-amber-50 text-amber-800 border-amber-200' },
   not_selected: { bn: 'অনির্বাচিত', en: 'Not Selected', tone: 'bg-slate-100 text-slate-600 border-slate-200' },
-  offered: { bn: 'অফার ইস্যুকৃত', en: 'Offered', tone: 'bg-violet-50 text-violet-800 border-violet-200' },
-  accepted: { bn: 'নিশ্চয়নকৃত', en: 'Accepted', tone: 'bg-teal-50 text-teal-800 border-teal-200' },
-  admitted: { bn: 'চূড়ান্ত ভর্তিকৃত', en: 'Admitted', tone: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
+  offered: { bn: 'আসন সংরক্ষিত', en: 'Seat Reserved', tone: 'bg-violet-50 text-violet-800 border-violet-200' },
+  accepted: { bn: 'ভর্তির জন্য প্রস্তুত', en: 'Ready to Admit', tone: 'bg-teal-50 text-teal-800 border-teal-200' },
+  admitted: { bn: 'ভর্তি সম্পন্ন', en: 'Admitted', tone: 'bg-emerald-100 text-emerald-900 border-emerald-300' },
   cancelled: { bn: 'বাতিল', en: 'Cancelled', tone: 'bg-rose-50 text-rose-700 border-rose-200' },
 };
 
@@ -124,7 +138,7 @@ const AdmissionEnrollment: React.FC = () => {
   const allowedModules = useAuthStore((s) => s.currentUser?.allowedModules);
   const isBn = language === 'bn';
 
-  // Granular RBAC checks (UI visibility only — authoritative enforcement is in services + commandBridge + SQLite!)
+  // Granular RBAC (UI visibility only — authoritative enforcement is in services + commandBridge + SQLite)
   const canManageCampaign = hasRolePermission(activeRole, 'admission:manage_campaign', allowedModules);
   const canWriteApp = hasRolePermission(activeRole, 'admission:application_write', allowedModules);
   const canVerify = hasRolePermission(activeRole, 'admission:verify', allowedModules);
@@ -137,7 +151,7 @@ const AdmissionEnrollment: React.FC = () => {
   const canFinalize = hasRolePermission(activeRole, 'admission:finalize', allowedModules);
   const canExport = hasRolePermission(activeRole, 'admission:export', allowedModules);
 
-  // Core studio data loaded from canonical DB
+  // Canonical DB state
   const [campaigns, setCampaigns] = useState<AdmissionCampaign[]>([]);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>('');
   const [seatPools, setSeatPools] = useState<AdmissionSeatPool[]>([]);
@@ -152,13 +166,17 @@ const AdmissionEnrollment: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [busyAction, setBusyAction] = useState<boolean>(false);
 
-  // Navigation & filter state
-  const [activeStage, setActiveStage] = useState<AdmissionUserStage>('application');
+  // Simple workspace navigation
+  const [activeTab, setActiveTab] = useState<StudioTab>('applications');
+  const [appFilter, setAppFilter] = useState<AppListFilter>('all');
+  const [resultsFilter, setResultsFilter] = useState<ResultsFilter>('selected');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [expandedAppId, setExpandedAppId] = useState<string | null>(null);
+  const [selectedAppIds, setSelectedAppIds] = useState<string[]>([]);
 
-  // Modals
+  // Modals & confirmations
   const [showCampaignModal, setShowCampaignModal] = useState(false);
+  const [showMethodModal, setShowMethodModal] = useState(false);
   const [showAppFormModal, setShowAppFormModal] = useState(false);
   const [editingApplication, setEditingApplication] = useState<AdmissionApplication | null>(null);
   const [showHubModal, setShowHubModal] = useState(false);
@@ -166,61 +184,66 @@ const AdmissionEnrollment: React.FC = () => {
   const [smartPrefill, setSmartPrefill] = useState<Partial<Student> | null>(null);
   const [showDirectEnrollModal, setShowDirectEnrollModal] = useState(false);
   const [liveDrawRun, setLiveDrawRun] = useState<AdmissionSelectionRun | null>(null);
+  const [confirmLotteryModal, setConfirmLotteryModal] = useState(false);
+  const [bulkConfirmIds, setBulkConfirmIds] = useState<string[] | null>(null);
   const [finalizingTarget, setFinalizingTarget] = useState<{
     application: AdmissionApplication;
     applicant: AdmissionApplicant;
     offer?: AdmissionOffer | null;
   } | null>(null);
 
-  const loadWorkspace = useCallback(async (preferredCampaignId?: string) => {
-    try {
-      const snap = await getAdmissionWorkspaceSnapshot();
-      const sortedCampaigns = [...snap.campaigns].sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
-      setCampaigns(sortedCampaigns);
+  const loadWorkspace = useCallback(
+    async (preferredCampaignId?: string) => {
+      try {
+        const snap = await getAdmissionWorkspaceSnapshot();
+        const sortedCampaigns = [...snap.campaigns].sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1));
+        setCampaigns(sortedCampaigns);
 
-      const targetId =
-        preferredCampaignId ||
-        (selectedCampaignId && sortedCampaigns.some((c) => c.id === selectedCampaignId)
-          ? selectedCampaignId
-          : sortedCampaigns[0]?.id || '');
+        const targetId =
+          preferredCampaignId ||
+          (selectedCampaignId && sortedCampaigns.some((c) => c.id === selectedCampaignId)
+            ? selectedCampaignId
+            : sortedCampaigns[0]?.id || '');
 
-      setSelectedCampaignId(targetId);
+        setSelectedCampaignId(targetId);
 
-      if (!targetId) {
-        setSeatPools([]);
-        setApplicants([]);
-        setApplications([]);
-        setDocumentChecks([]);
-        setTestPlans([]);
-        setTestEntries([]);
-        setSelectionRuns([]);
-        setOffers([]);
-        setConversions([]);
-        return;
+        if (!targetId) {
+          setSeatPools([]);
+          setApplicants([]);
+          setApplications([]);
+          setDocumentChecks([]);
+          setTestPlans([]);
+          setTestEntries([]);
+          setSelectionRuns([]);
+          setOffers([]);
+          setConversions([]);
+          return;
+        }
+
+        const [campSnap, testWs, runs, offerConv] = await Promise.all([
+          getAdmissionWorkspaceSnapshot(targetId),
+          getAdmissionTestWorkspace(targetId),
+          getSelectionRunsForCampaign(targetId),
+          getAdmissionOffersAndConversions(targetId),
+        ]);
+
+        setSeatPools(campSnap.seatPools.sort((a, b) => a.priorityOrder - b.priorityOrder));
+        setApplicants(campSnap.applicants);
+        setApplications(campSnap.applications.sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1)));
+        setDocumentChecks(campSnap.documentChecks);
+        setTestPlans(testWs.plans);
+        setTestEntries(testWs.entries);
+        setSelectionRuns(runs);
+        setOffers(offerConv.offers.sort((a, b) => (b.issuedAt > a.issuedAt ? 1 : -1)));
+        setConversions(offerConv.conversions.sort((a, b) => (b.convertedAt > a.convertedAt ? 1 : -1)));
+      } catch (err: unknown) {
+        console.error('[AdmissionStudio] Failed to load workspace:', err);
+      } finally {
+        setLoading(false);
       }
-
-      const [campSnap, testWs, runs, offerConv] = await Promise.all([
-        getAdmissionWorkspaceSnapshot(targetId),
-        getAdmissionTestWorkspace(targetId),
-        getSelectionRunsForCampaign(targetId),
-        getAdmissionOffersAndConversions(targetId),
-      ]);
-
-      setSeatPools(campSnap.seatPools.sort((a, b) => a.priorityOrder - b.priorityOrder));
-      setApplicants(campSnap.applicants);
-      setApplications(campSnap.applications.sort((a, b) => (b.createdAt > a.createdAt ? 1 : -1)));
-      setDocumentChecks(campSnap.documentChecks);
-      setTestPlans(testWs.plans);
-      setTestEntries(testWs.entries);
-      setSelectionRuns(runs);
-      setOffers(offerConv.offers.sort((a, b) => (b.issuedAt > a.issuedAt ? 1 : -1)));
-      setConversions(offerConv.conversions.sort((a, b) => (b.convertedAt > a.convertedAt ? 1 : -1)));
-    } catch (err: any) {
-      console.error('[AdmissionStudio] Failed to load workspace:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, [selectedCampaignId]);
+    },
+    [selectedCampaignId]
+  );
 
   useEffect(() => {
     loadWorkspace();
@@ -271,7 +294,16 @@ const AdmissionEnrollment: React.FC = () => {
     return map;
   }, [documentChecks]);
 
-  // Real-time authoritative capacity totals
+  // Inline exception lookup for every application (never auto-verifies documents!)
+  const issuesByAppMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof inspectApplicationIssues>>();
+    for (const app of applications) {
+      map.set(app.id, inspectApplicationIssues(app, checksByAppMap.get(app.id) || []));
+    }
+    return map;
+  }, [applications, checksByAppMap]);
+
+  // Real-time authoritative seat capacity totals
   const capacityStats = useMemo(() => {
     const total = seatPools.reduce((s, p) => s + p.totalCapacity, 0);
     const confirmed = seatPools.reduce((s, p) => s + p.confirmedCount, 0);
@@ -280,29 +312,41 @@ const AdmissionEnrollment: React.FC = () => {
     return { total, confirmed, reserved, free };
   }, [seatPools]);
 
-  // Stage counts
-  const stageCounts = useMemo(() => {
-    const verification = applications.filter((a) =>
-      ['submitted', 'under_review', 'needs_correction'].includes(a.status)
-    ).length;
-    const selection = applications.filter((a) =>
-      ['eligible', 'selected', 'waitlisted'].includes(a.status)
-    ).length;
-    const finalAdmission = applications.filter((a) =>
-      ['selected', 'offered', 'accepted', 'admitted'].includes(a.status)
-    ).length;
-    return {
-      application: applications.length,
-      verification,
-      selection,
-      final_admission: finalAdmission,
-    };
-  }, [applications]);
+  const activeRun = useMemo(
+    () => selectionRuns.find((r) => r.status !== 'cancelled' && r.status !== 'superseded') || selectionRuns[0] || null,
+    [selectionRuns]
+  );
 
-  const filteredApplications = useMemo(() => {
+  // Whether the campaign method is locked (cannot be changed once frozen, runs exist, offers exist, or admissions exist)
+  const isMethodLocked = useMemo(() => {
+    if (!activeCampaign) return true;
+    if (activeCampaign.policyStatus === 'frozen' || activeCampaign.policyStatus === 'closed') return true;
+    if (conversions.some((c) => c.status === 'committed')) return true;
+    if (offers.some((o) => ['offered', 'accepted', 'admitted'].includes(o.status))) return true;
+    if (selectionRuns.some((r) => ['draft', 'approved', 'published'].includes(r.status))) return true;
+    return false;
+  }, [activeCampaign, conversions, offers, selectionRuns]);
+
+  const hasDedicatedMethodStudio =
+    activeCampaign?.selectionMode === 'local_lottery' ||
+    activeCampaign?.selectionMode === 'admission_test' ||
+    activeCampaign?.selectionMode === 'official_import';
+
+  // Ensure activeTab stays valid when switching campaigns
+  useEffect(() => {
+    if (activeTab === 'method' && !hasDedicatedMethodStudio) {
+      setActiveTab('applications');
+    }
+    if (activeTab === 'results' && activeCampaign?.selectionMode === 'pending') {
+      setActiveTab('applications');
+    }
+  }, [activeTab, hasDedicatedMethodStudio, activeCampaign?.selectionMode]);
+
+  // Search-filtered applications
+  const searchedApplications = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
+    if (!q) return applications;
     return applications.filter((app) => {
-      if (!q) return true;
       const ap = applicantMap.get(app.applicantId);
       return (
         app.applicationNo.toLowerCase().includes(q) ||
@@ -314,10 +358,94 @@ const AdmissionEnrollment: React.FC = () => {
     });
   }, [applications, applicantMap, searchTerm]);
 
+  // Application list filter counts & rows
+  const appCounts = useMemo(() => {
+    const issues = applications.filter((a) => (issuesByAppMap.get(a.id)?.length || 0) > 0).length;
+    const admitted = applications.filter((a) => a.status === 'admitted').length;
+    const ready = applications.filter(
+      (a) =>
+        !['admitted', 'withdrawn', 'cancelled', 'ineligible', 'needs_correction', 'draft'].includes(a.status) &&
+        (issuesByAppMap.get(a.id)?.length || 0) === 0
+    ).length;
+    return { all: applications.length, ready, issues, admitted };
+  }, [applications, issuesByAppMap]);
+
+  const visibleApplications = useMemo(() => {
+    return searchedApplications.filter((app) => {
+      const issues = issuesByAppMap.get(app.id) || [];
+      if (appFilter === 'admitted') return app.status === 'admitted';
+      if (appFilter === 'issues') return issues.length > 0;
+      if (appFilter === 'ready') {
+        return (
+          !['admitted', 'withdrawn', 'cancelled', 'ineligible', 'needs_correction', 'draft'].includes(app.status) &&
+          issues.length === 0
+        );
+      }
+      return true;
+    });
+  }, [searchedApplications, appFilter, issuesByAppMap]);
+
+  // Shared Results Workspace cohorts (নির্বাচিত / অপেক্ষমাণ / ভর্তি সম্পন্ন / সমস্যা)
+  const resultCohorts = useMemo(() => {
+    const isDirectMode =
+      activeCampaign?.selectionMode === 'direct' || activeCampaign?.selectionMode === 'tc_transfer';
+
+    const selected = searchedApplications.filter((a) => {
+      if (['selected', 'offered', 'accepted'].includes(a.status)) return true;
+      if (
+        isDirectMode &&
+        ['submitted', 'under_review', 'eligible'].includes(a.status) &&
+        (issuesByAppMap.get(a.id)?.length || 0) === 0
+      ) {
+        return true;
+      }
+      return false;
+    });
+
+    // Waitlisted sorted strictly by locked selection run rank order
+    const waitlistRankMap = new Map<string, number>();
+    if (activeRun) {
+      for (const e of activeRun.entries) {
+        if (e.outcome === 'waitlisted') {
+          waitlistRankMap.set(e.applicationId, e.waitlistPosition ?? e.rank);
+        }
+      }
+    }
+    const waitlisted = searchedApplications
+      .filter((a) => a.status === 'waitlisted')
+      .sort((a, b) => (waitlistRankMap.get(a.id) ?? 99999) - (waitlistRankMap.get(b.id) ?? 99999));
+
+    const admitted = searchedApplications.filter((a) => a.status === 'admitted');
+    const issues = searchedApplications.filter((a) => (issuesByAppMap.get(a.id)?.length || 0) > 0);
+
+    return { selected, waitlisted, admitted, issues, waitlistRankMap };
+  }, [searchedApplications, activeCampaign?.selectionMode, issuesByAppMap, activeRun]);
+
+  const eligibleForSelectionCount = useMemo(
+    () => applications.filter((a) => a.status === 'eligible').length,
+    [applications]
+  );
+
+  const submittedCleanCount = useMemo(
+    () =>
+      applications.filter(
+        (a) =>
+          ['submitted', 'under_review'].includes(a.status) &&
+          (issuesByAppMap.get(a.id)?.length || 0) === 0
+      ).length,
+    [applications, issuesByAppMap]
+  );
+
+  // Handlers
+  const toggleSelectApp = (id: string) => {
+    setSelectedAppIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
   const handleSaveApplicationFromForm = async (formStudentData: Partial<Student>) => {
     if (!activeCampaign) return;
     setBusyAction(true);
     try {
+      const hasTcInfo = Boolean(formStudentData.prevTcNo || formStudentData.documentTc);
       const res = await saveAdmissionApplication({
         applicationId: editingApplication?.id,
         applicantId: editingApplication?.applicantId,
@@ -398,75 +526,121 @@ const AdmissionEnrollment: React.FC = () => {
           documentRegistrationCard: formStudentData.documentRegistrationCard,
           documentTc: formStudentData.documentTc,
         },
-        requestedRoute: formStudentData.prevTcNo || formStudentData.documentTc ? 'tc_transfer' : undefined,
+        requestedRoute: hasTcInfo && activeCampaign.allowTcException ? 'tc_transfer' : undefined,
       });
 
       toast.success(
         isBn
-          ? `আবেদন ${res.data.application.applicationNo} সংরক্ষিত হয়েছে (শিক্ষার্থী তালিকা অপরিবর্তিত)।`
-          : `Application ${res.data.application.applicationNo} saved (not yet enrolled as Student).`
+          ? `আবেদন ${res.data.application.applicationNo} সংরক্ষিত হয়েছে।`
+          : `Application ${res.data.application.applicationNo} saved.`
       );
       if (res.data.duplicates.reasons.length > 0) {
         toast.error(
           isBn
-            ? 'সম্ভাব্য ডুপ্লিকেট আবেদনকারী পাওয়া গেছে — যাচাই ধাপে পর্যালোচনা করুন।'
-            : 'Potential duplicate applicant detected — review in Verification stage.'
+            ? 'সম্ভাব্য ডুপ্লিকেট আবেদনকারী চিহ্নিত হয়েছে — তালিকা থেকে বিস্তারিত খুলে যাচাই করুন।'
+            : 'Potential duplicate applicant flagged — open application details to resolve.'
         );
       }
       setShowAppFormModal(false);
       setEditingApplication(null);
       setSmartPrefill(null);
       await loadWorkspace(activeCampaign.id);
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to save admission application.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to save admission application.');
     } finally {
       setBusyAction(false);
     }
   };
 
-  const handleTransition = async (
-    app: AdmissionApplication,
-    toStatus: AdmissionApplication['status'],
-    promptReason?: boolean
-  ) => {
-    let reason: string | undefined;
-    if (promptReason) {
-      const entered = window.prompt(
-        isBn ? 'কারণ উল্লেখ করুন:' : 'Enter reason:'
-      );
-      if (!entered || !entered.trim()) return;
-      reason = entered.trim();
-    }
+  const handleQuickVerify = async (appId: string) => {
     setBusyAction(true);
     try {
+      await verifyApplicationInOneStep(appId);
+      toast.success(isBn ? 'আবেদনটি যাচাইকৃত ও যোগ্য হিসেবে অনুমোদিত হয়েছে।' : 'Application verified and marked eligible.');
+      await loadWorkspace();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Verification failed.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleBulkVerify = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    setBusyAction(true);
+    try {
+      const res = await bulkVerifyApplications(ids, 'Bulk verified from Applications list');
+      if (res.failed.length === 0) {
+        toast.success(
+          isBn
+            ? `${toBengaliNumber(res.succeeded.length)}টি আবেদন যাচাই সম্পন্ন হয়েছে।`
+            : `${res.succeeded.length} application(s) verified.`
+        );
+      } else {
+        toast.error(
+          isBn
+            ? `${toBengaliNumber(res.succeeded.length)}টি যাচাইকৃত, ${toBengaliNumber(res.failed.length)}টিতে সমস্যা রয়েছে।`
+            : `${res.succeeded.length} verified, ${res.failed.length} require attention.`
+        );
+      }
+      setSelectedAppIds([]);
+      await loadWorkspace();
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Bulk verification failed.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleTransitionWithReason = async (
+    app: AdmissionApplication,
+    toStatus: 'needs_correction' | 'ineligible'
+  ) => {
+    const reason = window.prompt(isBn ? 'কারণ উল্লেখ করুন:' : 'Enter reason:');
+    if (!reason?.trim()) return;
+    setBusyAction(true);
+    try {
+      let current = app;
+      if (current.status === 'submitted') {
+        const rev = await transitionApplicationStatus({
+          applicationId: current.id,
+          toStatus: 'under_review',
+          expectedRevision: current.revision,
+        });
+        current = rev.data;
+      }
       await transitionApplicationStatus({
-        applicationId: app.id,
+        applicationId: current.id,
         toStatus,
-        expectedRevision: app.revision,
-        reason,
+        expectedRevision: current.revision,
+        reason: reason.trim(),
       });
       toast.success(isBn ? 'আবেদনের অবস্থা হালনাগাদ হয়েছে।' : 'Application status updated.');
       await loadWorkspace();
-    } catch (err: any) {
-      toast.error(err?.message || 'Status transition failed.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Status update failed.');
     } finally {
       setBusyAction(false);
     }
   };
 
-  const handleRunLottery = async () => {
+  const handleExecuteLottery = async (openLiveAfter: boolean) => {
     if (!activeCampaign) return;
     setBusyAction(true);
     try {
       const res = await executeAuditableLotteryDraw(activeCampaign.id);
+      setConfirmLotteryModal(false);
       toast.success(
         isBn
-          ? `লটারি ড্র (${res.data.runNo}) নিরাপদে সম্পন্ন ও সংরক্ষিত হয়েছে।`
-          : `Auditable lottery draw (${res.data.runNo}) committed securely.`
+          ? `লটারি ড্র (${res.data.runNo}) নিরাপদে সম্পন্ন ও লক হয়েছে।`
+          : `Lottery draw (${res.data.runNo}) committed and locked.`
       );
       await loadWorkspace();
-    } catch (err: any) {
-      toast.error(err?.message || 'Lottery draw failed.');
+      if (openLiveAfter) {
+        setLiveDrawRun(res.data);
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Lottery draw failed.');
     } finally {
       setBusyAction(false);
     }
@@ -477,11 +651,11 @@ const AdmissionEnrollment: React.FC = () => {
     if (check.verified) {
       toast.success(
         isBn
-          ? `ক্রিপ্টোগ্রাফিক যাচাই সফল: ${run.runNo}-এর ড্র ক্রম ও হ্যাশ ১০০% নির্ভুল ও অপরিবর্তিত।`
-          : `Cryptographic verification PASSED: ${run.runNo} draw order and SHA-256 hash match 100%.`
+          ? `অডিট যাচাই সফল: ${run.runNo}-এর ড্র ক্রম ও SHA-256 হ্যাশ ১০০% নির্ভুল।`
+          : `Audit PASSED: ${run.runNo} draw order and SHA-256 hash match 100%.`
       );
     } else {
-      toast.error(check.reason || 'Lottery verification failed!');
+      toast.error(check.reason || 'Lottery verification failed.');
     }
   };
 
@@ -489,10 +663,14 @@ const AdmissionEnrollment: React.FC = () => {
     setBusyAction(true);
     try {
       await approveSelectionRun(run.id, 'Approved by admission authority');
-      toast.success(isBn ? `ফলাফল (${run.runNo}) অনুমোদিত হয়েছে।` : `Selection run ${run.runNo} approved.`);
+      toast.success(
+        isBn
+          ? `ফলাফল (${run.runNo}) অনুমোদিত হয়েছে। এখন নির্বাচিতদের ভর্তি নিশ্চিত করুন।`
+          : `Result (${run.runNo}) approved. You can now confirm selected admissions.`
+      );
       await loadWorkspace();
-    } catch (err: any) {
-      toast.error(err?.message || 'Run approval failed.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Approval failed.');
     } finally {
       setBusyAction(false);
     }
@@ -502,43 +680,22 @@ const AdmissionEnrollment: React.FC = () => {
     setBusyAction(true);
     try {
       await publishSelectionRun(run.id);
-      toast.success(isBn ? `ফলাফল (${run.runNo}) প্রকাশিত হয়েছে।` : `Selection run ${run.runNo} published.`);
+      toast.success(isBn ? `ফলাফল (${run.runNo}) প্রকাশিত হয়েছে।` : `Result (${run.runNo}) published.`);
       await loadWorkspace();
-    } catch (err: any) {
-      toast.error(err?.message || 'Run publication failed.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Publication failed.');
     } finally {
       setBusyAction(false);
     }
   };
 
-  const handleIssueOffer = async (app: AdmissionApplication, selectionRunId?: string) => {
-    setBusyAction(true);
-    try {
-      const res = await issueAdmissionOffer({
-        applicationId: app.id,
-        seatPoolId: app.seatPoolId,
-        selectionRunId,
-      });
-      toast.success(
-        isBn
-          ? `আসন সংরক্ষণ ও অফার (${res.data.offer.offerNo}) ইস্যু হয়েছে।`
-          : `Seat reserved and offer (${res.data.offer.offerNo}) issued.`
-      );
-      await loadWorkspace();
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to issue offer.');
-    } finally {
-      setBusyAction(false);
-    }
-  };
-
-  const handlePromoteWaitlist = async (poolId: string) => {
+  const handlePromoteNextWaitlist = async (poolId: string, confirmNow: boolean) => {
     if (!activeCampaign) return;
     let officialRef: string | undefined;
     if (activeCampaign.isMandatoryCentralSelection) {
       const entered = window.prompt(
         isBn
-          ? 'সরকারি/বোর্ডের অনুমোদিত পরবর্তী রাউন্ডের স্মারক/রেফারেন্স নম্বর দিন:'
+          ? 'সরকারি/বোর্ডের অনুমোদিত পরবর্তী রাউন্ডের স্মারক নম্বর দিন:'
           : 'Enter official next-round approval reference:'
       );
       if (!entered?.trim()) return;
@@ -546,19 +703,28 @@ const AdmissionEnrollment: React.FC = () => {
     }
     setBusyAction(true);
     try {
-      const res = await promoteNextWaitlistedCandidate({
+      const res = await promoteNextWaitlistedAndOptionallyConfirm({
         campaignId: activeCampaign.id,
         seatPoolId: poolId,
         officialRoundEvidenceRef: officialRef,
+        confirmImmediately: confirmNow,
       });
-      toast.success(
-        isBn
-          ? `অপেক্ষমাণ তালিকা থেকে অফার (${res.data.offer.offerNo}) ইস্যু হয়েছে।`
-          : `Waitlist candidate promoted with offer ${res.data.offer.offerNo}.`
-      );
+      if (res.mode === 'admitted') {
+        toast.success(
+          isBn
+            ? `অপেক্ষমাণ প্রার্থী ভর্তি সম্পন্ন! আইডি: ${res.output.student.studentId}, রোল: ${toBengaliNumber(res.output.enrollment.roll)}`
+            : `Waitlisted candidate admitted! ID: ${res.output.student.studentId}, Roll: ${res.output.enrollment.roll}`
+        );
+      } else {
+        toast.success(
+          isBn
+            ? `অপেক্ষমাণ প্রার্থী (${res.applicationNo})-এর জন্য আসন সংরক্ষিত হয়েছে।`
+            : `Seat reserved for next waitlisted candidate (${res.applicationNo}).`
+        );
+      }
       await loadWorkspace();
-    } catch (err: any) {
-      toast.error(err?.message || 'Waitlist promotion failed.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Waitlist promotion failed.');
     } finally {
       setBusyAction(false);
     }
@@ -571,12 +737,12 @@ const AdmissionEnrollment: React.FC = () => {
       const res = await expireOverdueOffers(activeCampaign.id);
       toast.success(
         isBn
-          ? `${toBengaliNumber(res.expiredOfferIds.length)}টি মেয়াদোত্তীর্ণ অফারের আসন মুক্ত করা হয়েছে।`
-          : `Released ${res.expiredOfferIds.length} expired offer reservation(s).`
+          ? `${toBengaliNumber(res.expiredOfferIds.length)}টি মেয়াদোত্তীর্ণ আসন সংরক্ষণ মুক্ত হয়েছে।`
+          : `Released ${res.expiredOfferIds.length} expired reservation(s).`
       );
       await loadWorkspace();
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to release expired offers.');
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to release expired offers.');
     } finally {
       setBusyAction(false);
     }
@@ -601,60 +767,48 @@ const AdmissionEnrollment: React.FC = () => {
     } as Partial<Student>;
   }, [editingApplication, applicantMap, activeCampaign, smartPrefill]);
 
-  const stages: Array<{ id: AdmissionUserStage; bn: string; en: string; count: number }> = [
-    { id: 'application', bn: '১. আবেদন', en: '1. Application', count: stageCounts.application },
-    { id: 'verification', bn: '২. যাচাই', en: '2. Verification', count: stageCounts.verification },
-    { id: 'selection', bn: '৩. নির্বাচন', en: '3. Selection', count: stageCounts.selection },
-    { id: 'final_admission', bn: '৪. চূড়ান্ত ভর্তি', en: '4. Final Admission', count: stageCounts.final_admission },
-  ];
+  const handleMethodAssigned = async (method: AdmissionVisibleMethod) => {
+    await loadWorkspace();
+    if (method === 'direct') {
+      setActiveTab('applications');
+    } else {
+      setActiveTab('method');
+    }
+  };
 
-  const activeRun = selectionRuns.find((r) => r.status !== 'cancelled' && r.status !== 'superseded') || selectionRuns[0] || null;
+  const activeOffersCount = offers.filter((o) => o.status === 'offered' || o.status === 'accepted').length;
 
   return (
-    <div className="space-y-5">
-      {/* Studio Header — Clean, High-Contrast, Zero Clutter */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-            {isBn ? 'ভর্তি স্টুডিও (Universal Admission Studio)' : 'Universal Admission Studio'}
+    <div className="space-y-4">
+      {/* Compact Header Bar — Clean, High Contrast, Single Row on Desktop */}
+      <header className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
+            {isBn ? 'ভর্তি স্টুডিও' : 'Admission Studio'}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            {isBn
-              ? 'একবার আবেদন সংগ্রহ, অফিস যাচাই, অনুমোদিত নির্বাচন এবং চূড়ান্ত ভর্তি — এক সমন্বিত প্রবাহে।'
-              : 'Single canonical workflow from application and verification through authorized selection to final student enrollment.'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
           {campaigns.length > 0 && (
             <select
-              aria-label={isBn ? 'ভর্তি কার্যক্রম নির্বাচন' : 'Select Admission Cycle'}
+              aria-label={isBn ? 'ভর্তি কার্যক্রম নির্বাচন' : 'Select Admission Campaign'}
               value={selectedCampaignId}
               onChange={(e) => {
                 setSelectedCampaignId(e.target.value);
+                setSelectedAppIds([]);
+                setExpandedAppId(null);
+                setActiveTab('applications');
                 loadWorkspace(e.target.value);
               }}
-              className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-xs"
+              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-slate-100 max-w-xs"
             >
               {campaigns.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.code} — {isBn ? c.titleBn : c.titleEn}
+                  {isBn ? c.titleBn : c.titleEn} ({isBn ? toBengaliNumber(c.sessionLabel) : c.sessionLabel})
                 </option>
               ))}
             </select>
           )}
+        </div>
 
-          {canManageCampaign && (
-            <button
-              type="button"
-              onClick={() => setShowCampaignModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{isBn ? 'নতুন কার্যক্রম' : 'New Cycle'}</span>
-            </button>
-          )}
-
+        <div className="flex flex-wrap items-center gap-2">
           {activeCampaign && canWriteApp && (
             <button
               type="button"
@@ -670,39 +824,39 @@ const AdmissionEnrollment: React.FC = () => {
             </button>
           )}
 
-          {canFinalize && (
+          {canManageCampaign && (
             <button
               type="button"
-              onClick={() => setShowHubModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+              onClick={() => setShowCampaignModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 text-slate-800 dark:text-slate-100 text-xs font-semibold cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-              <span>{isBn ? 'বাল্ক ইমপোর্ট' : 'Bulk Import'}</span>
+              <Plus className="w-4 h-4" />
+              <span>{isBn ? 'নতুন কার্যক্রম' : 'New Campaign'}</span>
             </button>
           )}
 
           <Link
             to="/students/list"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 hover:bg-slate-100 text-slate-700 dark:text-slate-200 text-xs font-semibold"
           >
             <Users className="w-4 h-4" />
-            <span>{isBn ? 'ভর্তিকৃত শিক্ষার্থী' : 'Students'}</span>
+            <span>{isBn ? 'শিক্ষার্থী তালিকা' : 'Students'}</span>
           </Link>
         </div>
-      </div>
+      </header>
 
-      {/* Empty State when no Admission Cycle exists yet */}
+      {/* Empty State — Simple Start */}
       {!loading && !activeCampaign ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center space-y-4">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-6 py-10 text-center space-y-4">
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            {isBn ? 'কোনো ভর্তি কার্যক্রম এখনও তৈরি হয়নি' : 'No Admission Cycle Configured Yet'}
+            {isBn ? 'ভর্তি কার্যক্রম শুরু করুন' : 'Start Your First Admission Campaign'}
           </h2>
-          <p className="text-sm text-slate-500 max-w-lg mx-auto">
+          <p className="text-sm text-slate-500 max-w-md mx-auto leading-relaxed">
             {isBn
-              ? 'আবেদন গ্রহণ, যাচাই, ভর্তি পরীক্ষা, অডিটযোগ্য লটারি বা সরকারি ফলাফল আমদানি শুরু করতে প্রথমে একটি ভর্তি কার্যক্রম ও আসন নীতিমালা তৈরি করুন।'
-              : 'Create an admission cycle with academic target, authorized selection policy, and seat pools to start accepting applications.'}
+              ? 'শ্রেণি ও আসন সংখ্যা নির্ধারণ করে এখনই আবেদন গ্রহণ শুরু করুন। আবেদন সংগ্রহের পর সরাসরি ভর্তি, লটারি, ভর্তি পরীক্ষা বা সেন্ট্রাল ফলাফল বেছে নিতে পারবেন।'
+              : 'Pick a class and seat count to start collecting applications. Choose Direct Admission, Lottery, Admission Test, or Central Result whenever you are ready.'}
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             {canManageCampaign && (
               <button
                 type="button"
@@ -710,7 +864,7 @@ const AdmissionEnrollment: React.FC = () => {
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>{isBn ? 'প্রথম ভর্তি কার্যক্রম তৈরি করুন' : 'Create First Admission Cycle'}</span>
+                <span>{isBn ? 'নতুন ভর্তি কার্যক্রম শুরু করুন' : 'Start Admission Campaign'}</span>
               </button>
             )}
             {canFinalize && (
@@ -720,123 +874,245 @@ const AdmissionEnrollment: React.FC = () => {
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold cursor-pointer"
               >
                 <UserPlus className="w-4 h-4" />
-                <span>{isBn ? 'সরাসরি অফিস ভর্তি (Legacy Direct)' : 'Direct Office Enrollment'}</span>
+                <span>{isBn ? 'দ্রুত সরাসরি ভর্তি' : 'Quick Direct Enroll'}</span>
               </button>
             )}
           </div>
         </div>
       ) : activeCampaign ? (
         <>
-          {/* Active Campaign Policy & Authoritative Seat Capacity Bar */}
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200">
-                  {activeCampaign.code}
+          {/* Compact Campaign Status & Navigation Strip (No Redundant Cards) */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 px-4 py-3 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                  {isBn ? activeCampaign.classLabelBn || activeCampaign.classLabel : activeCampaign.classLabel}
                 </span>
-                <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {isBn ? activeCampaign.classLabelBn || activeCampaign.classLabel : activeCampaign.classLabel} &middot;{' '}
+                <span className="text-slate-400">&middot;</span>
+                <span className="text-slate-600 dark:text-slate-300 font-medium">
                   {isBn ? toBengaliNumber(activeCampaign.sessionLabel) : activeCampaign.sessionLabel}
                 </span>
-                <span className="px-2 py-0.5 rounded text-xs font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                <span className="text-slate-400">&middot;</span>
+                <span
+                  className={`px-2 py-0.5 rounded font-semibold border ${
+                    activeCampaign.selectionMode === 'pending'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                  }`}
+                >
                   {isBn
-                    ? SELECTION_MODE_LABELS[activeCampaign.selectionMode]?.bn
-                    : SELECTION_MODE_LABELS[activeCampaign.selectionMode]?.en}
+                    ? METHOD_LABELS[activeCampaign.selectionMode]?.bn
+                    : METHOD_LABELS[activeCampaign.selectionMode]?.en}
                 </span>
-                {activeCampaign.isMandatoryCentralSelection && (
-                  <span className="px-2 py-0.5 rounded text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
-                    {isBn ? 'সরকারি বাধ্যতামূলক নির্বাচন' : 'Mandatory Central Policy'}
-                  </span>
+                {canManageCampaign && !isMethodLocked && (
+                  <button
+                    type="button"
+                    onClick={() => setShowMethodModal(true)}
+                    className="inline-flex items-center gap-1 text-indigo-600 hover:text-indigo-700 font-semibold cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>
+                      {activeCampaign.selectionMode === 'pending'
+                        ? isBn
+                          ? 'পদ্ধতি নির্ধারণ করুন'
+                          : 'Choose Method'
+                        : isBn
+                          ? 'পরিবর্তন'
+                          : 'Change'}
+                    </span>
+                  </button>
                 )}
               </div>
-              {activeCampaign.circularRef && (
-                <p className="text-xs text-slate-500">
-                  {activeCampaign.authorityName ? `${activeCampaign.authorityName} · ` : ''}
-                  {isBn ? `স্মারক: ${activeCampaign.circularRef}` : `Ref: ${activeCampaign.circularRef}`}
-                </p>
-              )}
+
+              {/* Authoritative Seat Figures (Tabular Numerals) */}
+              <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
+                <span>
+                  <span className="text-slate-500">{isBn ? 'মোট আসন' : 'Seats'}: </span>
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {isBn ? toBengaliNumber(capacityStats.total) : capacityStats.total}
+                  </strong>
+                </span>
+                <span>
+                  <span className="text-slate-500">{isBn ? 'ভর্তি সম্পন্ন' : 'Admitted'}: </span>
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {isBn ? toBengaliNumber(capacityStats.confirmed) : capacityStats.confirmed}
+                  </strong>
+                </span>
+                {capacityStats.reserved > 0 && (
+                  <span>
+                    <span className="text-slate-500">{isBn ? 'সংরক্ষিত' : 'Reserved'}: </span>
+                    <strong className="text-violet-700">
+                      {isBn ? toBengaliNumber(capacityStats.reserved) : capacityStats.reserved}
+                    </strong>
+                  </span>
+                )}
+                <span className="px-2.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
+                  {isBn ? `খালি: ${toBengaliNumber(capacityStats.free)}` : `Free: ${capacityStats.free}`}
+                </span>
+              </div>
             </div>
 
-            {/* Authoritative Capacity Formula Strip */}
-            <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
-              <div>
-                <span className="text-slate-500">{isBn ? 'মোট আসন' : 'Capacity'}: </span>
-                <strong className="text-slate-900 dark:text-slate-100 text-sm">
-                  {isBn ? toBengaliNumber(capacityStats.total) : capacityStats.total}
-                </strong>
+            {/* Clean Context Navigation Tabs + Next Primary Action */}
+            <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'applications'}
+                  onClick={() => setActiveTab('applications')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'applications'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {isBn
+                    ? `আবেদন তালিকা (${toBengaliNumber(applications.length)})`
+                    : `Applications (${applications.length})`}
+                </button>
+
+                {hasDedicatedMethodStudio && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'method'}
+                    onClick={() => setActiveTab('method')}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      activeTab === 'method'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {activeCampaign.selectionMode === 'local_lottery'
+                      ? isBn
+                        ? 'লটারি স্টুডিও'
+                        : 'Lottery Studio'
+                      : activeCampaign.selectionMode === 'admission_test'
+                        ? isBn
+                          ? 'ভর্তি পরীক্ষা'
+                          : 'Admission Test'
+                        : isBn
+                          ? 'সেন্ট্রাল ফলাফল'
+                          : 'Central Result'}
+                  </button>
+                )}
+
+                {activeCampaign.selectionMode !== 'pending' && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === 'results'}
+                    onClick={() => setActiveTab('results')}
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                      activeTab === 'results'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {isBn
+                      ? `ফলাফল ও ভর্তি (${toBengaliNumber(resultCohorts.admitted.length)}/${toBengaliNumber(capacityStats.total)})`
+                      : `Results & Admissions (${resultCohorts.admitted.length}/${capacityStats.total})`}
+                  </button>
+                )}
               </div>
-              <div>
-                <span className="text-slate-500">{isBn ? 'চূড়ান্ত ভর্তি' : 'Confirmed'}: </span>
-                <strong className="text-emerald-700 text-sm">
-                  {isBn ? toBengaliNumber(capacityStats.confirmed) : capacityStats.confirmed}
-                </strong>
-              </div>
-              <div>
-                <span className="text-slate-500">{isBn ? 'সংরক্ষিত অফার' : 'Reserved'}: </span>
-                <strong className="text-violet-700 text-sm">
-                  {isBn ? toBengaliNumber(capacityStats.reserved) : capacityStats.reserved}
-                </strong>
-              </div>
-              <div className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold">
-                {isBn ? `খালি: ${toBengaliNumber(capacityStats.free)}` : `Free: ${capacityStats.free}`}
+
+              {/* Single Clear Next-Step Action */}
+              <div className="flex flex-wrap items-center gap-2">
+                {activeCampaign.selectionMode === 'pending' && canManageCampaign && applications.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowMethodModal(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>{isBn ? 'ভর্তির পদ্ধতি নির্ধারণ করুন' : 'Choose Admission Method'}</span>
+                  </button>
+                )}
+                {activeCampaign.selectionMode === 'direct' &&
+                  activeTab === 'applications' &&
+                  canFinalize &&
+                  resultCohorts.selected.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setBulkConfirmIds(resultCohorts.selected.map((a) => a.id))}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        {isBn
+                          ? `প্রস্তুত আবেদন ভর্তি নিশ্চিত করুন (${toBengaliNumber(resultCohorts.selected.length)})`
+                          : `Confirm Ready Admissions (${resultCohorts.selected.length})`}
+                      </span>
+                    </button>
+                  )}
               </div>
             </div>
           </div>
 
-          {/* 4-Stage Pipeline Switcher */}
-          <nav
-            aria-label={isBn ? 'ভর্তি ধাপসমূহ' : 'Admission Stages'}
-            className="grid grid-cols-2 lg:grid-cols-4 gap-2"
-          >
-            {stages.map((st) => {
-              const isActive = activeStage === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => setActiveStage(st.id)}
-                  className={`px-4 py-3 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-                    isActive
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:bg-slate-50'
-                  }`}
-                >
-                  <span className="text-xs sm:text-sm font-bold">{isBn ? st.bn : st.en}</span>
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-xs font-bold tabular-nums ${
-                      isActive ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-700'
-                    }`}
-                  >
-                    {isBn ? toBengaliNumber(st.count) : st.count}
-                  </span>
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* STAGE 1: APPLICATION (আবেদন) */}
-          {activeStage === 'application' && (
+          {/* =====================================================================
+              TAB 1: ONE APPLICATION LIST (আবেদন তালিকা)
+             ===================================================================== */}
+          {activeTab === 'applications' && (
             <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-              <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="relative flex-1 max-w-sm">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder={isBn ? 'আবেদন নম্বর, নাম, মোবাইল বা BRN খুঁজুন...' : 'Search app no, name, mobile, or BRN...'}
-                    className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs"
-                  />
+              {/* Filter, Search & Export Toolbar */}
+              <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 flex-1">
+                  <div className="relative flex-1 min-w-[200px] max-w-xs">
+                    <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={searchTerm}
+                      onChange={(e) => setSearchTerm(e.target.value)}
+                      placeholder={isBn ? 'আবেদন নং, নাম বা মোবাইল খুঁজুন...' : 'Search app no, name, or mobile...'}
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 text-xs">
+                    {(
+                      [
+                        { id: 'all', bn: `সকল (${toBengaliNumber(appCounts.all)})`, en: `All (${appCounts.all})` },
+                        { id: 'ready', bn: `প্রস্তুত (${toBengaliNumber(appCounts.ready)})`, en: `Ready (${appCounts.ready})` },
+                        ...(appCounts.issues > 0
+                          ? [{ id: 'issues' as const, bn: `সমস্যা (${toBengaliNumber(appCounts.issues)})`, en: `Issues (${appCounts.issues})` }]
+                          : []),
+                        { id: 'admitted', bn: `ভর্তি সম্পন্ন (${toBengaliNumber(appCounts.admitted)})`, en: `Admitted (${appCounts.admitted})` },
+                      ] as Array<{ id: AppListFilter; bn: string; en: string }>
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setAppFilter(f.id)}
+                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                          appFilter === f.id
+                            ? 'bg-slate-200 dark:bg-slate-700 text-slate-900 dark:text-slate-100'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {isBn ? f.bn : f.en}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+
+                <div className="flex flex-wrap items-center gap-1.5">
                   {canWriteApp && (
                     <button
                       type="button"
                       onClick={() => setShowSmartModal(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
                       <span>{isBn ? 'স্মার্ট ফিল' : 'Smart Fill'}</span>
+                    </button>
+                  )}
+                  {canFinalize && (
+                    <button
+                      type="button"
+                      onClick={() => setShowHubModal(true)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>{isBn ? 'বাল্ক ইমপোর্ট' : 'Bulk Import'}</span>
                     </button>
                   )}
                   {canExport && applications.length > 0 && (
@@ -848,12 +1124,12 @@ const AdmissionEnrollment: React.FC = () => {
                             institution,
                             staff,
                             campaign: activeCampaign,
-                            applications: filteredApplications,
+                            applications: visibleApplications,
                             applicantMap,
                             isBn,
                           })
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                       >
                         <Printer className="w-3.5 h-3.5" />
                         <span>{isBn ? 'তালিকা PDF' : 'Register PDF'}</span>
@@ -863,14 +1139,14 @@ const AdmissionEnrollment: React.FC = () => {
                         onClick={() =>
                           exportAdmissionApplicationsExcel({
                             campaign: activeCampaign,
-                            applications: filteredApplications,
+                            applications: visibleApplications,
                             applicantMap,
                             offers,
                             conversions,
                             isBn,
                           })
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>Excel</span>
@@ -880,122 +1156,412 @@ const AdmissionEnrollment: React.FC = () => {
                 </div>
               </div>
 
+              {/* Contextual Bulk Action Bar (Shown ONLY when checkboxes selected) */}
+              {selectedAppIds.length > 0 && (
+                <div className="px-4 py-2.5 bg-indigo-50/70 dark:bg-indigo-950/40 border-b border-indigo-200 dark:border-indigo-900 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-indigo-950 dark:text-indigo-200">
+                    {isBn
+                      ? `${toBengaliNumber(selectedAppIds.length)}টি আবেদন নির্বাচিত`
+                      : `${selectedAppIds.length} application(s) selected`}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canVerify && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => handleBulkVerify(selectedAppIds)}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer"
+                      >
+                        {isBn ? 'যাচাই সম্পন্ন করুন' : 'Verify Selected'}
+                      </button>
+                    )}
+                    {canFinalize &&
+                      (activeCampaign.selectionMode === 'direct' || activeCampaign.selectionMode === 'tc_transfer') && (
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => setBulkConfirmIds(selectedAppIds)}
+                          className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{isBn ? 'ভর্তি নিশ্চিত করুন' : 'Confirm Admission'}</span>
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedAppIds([])}
+                      className="px-2 py-1 text-slate-600 hover:text-slate-900 font-medium cursor-pointer"
+                    >
+                      {isBn ? 'বাতিল' : 'Clear'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Single Unified Applications Table */}
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-semibold">
                     <tr>
-                      <th className="px-4 py-3">{isBn ? 'আবেদন নম্বর' : 'App No'}</th>
-                      <th className="px-4 py-3">{isBn ? 'আবেদনকারীর নাম' : 'Applicant Name'}</th>
-                      <th className="px-4 py-3">{isBn ? 'পিতা / মোবাইল' : 'Father / Mobile'}</th>
-                      <th className="px-4 py-3">{isBn ? 'কোটা ও পথ' : 'Quota & Route'}</th>
-                      <th className="px-4 py-3">{isBn ? 'বর্তমান অবস্থা' : 'Status'}</th>
-                      <th className="px-4 py-3 text-right">{isBn ? 'পরবর্তী কাজ' : 'Next Action'}</th>
+                      <th className="w-9 px-3 py-2.5 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={isBn ? 'সব নির্বাচন' : 'Select all'}
+                          checked={
+                            visibleApplications.length > 0 &&
+                            visibleApplications.every((a) => selectedAppIds.includes(a.id))
+                          }
+                          onChange={(e) =>
+                            setSelectedAppIds(e.target.checked ? visibleApplications.map((a) => a.id) : [])
+                          }
+                          className="rounded text-indigo-600"
+                        />
+                      </th>
+                      <th className="px-3 py-2.5">{isBn ? 'আবেদন নং' : 'App No'}</th>
+                      <th className="px-3 py-2.5">{isBn ? 'আবেদনকারীর নাম' : 'Applicant'}</th>
+                      <th className="px-3 py-2.5">{isBn ? 'পিতা ও মোবাইল' : 'Father & Mobile'}</th>
+                      <th className="px-3 py-2.5">{isBn ? 'অবস্থা / নোট' : 'Status / Notes'}</th>
+                      <th className="px-3 py-2.5 text-right">{isBn ? 'কার্যক্রম' : 'Action'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {filteredApplications.length === 0 ? (
+                    {visibleApplications.length === 0 ? (
                       <tr>
                         <td colSpan={6} className="px-4 py-10 text-center text-slate-500">
-                          {isBn
-                            ? 'এই ভর্তি কার্যক্রমে এখনও কোনো আবেদন জমা পড়েনি। উপরের "নতুন আবেদন" বাটন ব্যবহার করুন।'
-                            : 'No applications recorded in this cycle yet. Click "New Application" to begin.'}
+                          {applications.length === 0
+                            ? isBn
+                              ? 'এখনও কোনো আবেদন জমা পড়েনি। উপরের "নতুন আবেদন" বাটন দিয়ে প্রথম আবেদন যুক্ত করুন।'
+                              : 'No applications yet. Click "New Application" above to add the first applicant.'
+                            : isBn
+                              ? 'এই ফিল্টারে কোনো আবেদন পাওয়া যায়নি।'
+                              : 'No applications match this filter.'}
                         </td>
                       </tr>
                     ) : (
-                      filteredApplications.map((app) => {
+                      visibleApplications.map((app) => {
                         const ap = applicantMap.get(app.applicantId);
-                        const stInfo = STATUS_LABELS[app.status] || STATUS_LABELS.draft;
+                        const conv = conversionByAppMap.get(app.id);
+                        const ofr = offerByAppMap.get(app.id);
+                        const checks = checksByAppMap.get(app.id) || [];
+                        const issues = issuesByAppMap.get(app.id) || [];
+                        const stInfo = SIMPLE_STATUS_LABELS[app.status] || SIMPLE_STATUS_LABELS.submitted;
+                        const isExpanded = expandedAppId === app.id;
+                        const canConfirmDirect =
+                          canFinalize &&
+                          ap &&
+                          app.status !== 'admitted' &&
+                          issues.length === 0 &&
+                          (activeCampaign.selectionMode === 'direct' ||
+                            app.assignedRoute === 'direct' ||
+                            (app.assignedRoute === 'tc_transfer' && app.tcVerificationStatus === 'verified') ||
+                            ['selected', 'offered', 'accepted'].includes(app.status));
+
                         return (
-                          <tr key={app.id} className="hover:bg-slate-50/70">
-                            <td className="px-4 py-3 font-mono font-bold text-slate-900 dark:text-slate-100">
-                              {app.applicationNo}
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="font-semibold text-slate-900 dark:text-slate-100">
-                                {isBn ? ap?.nameBn || ap?.name : ap?.name || ap?.nameBn}
-                              </div>
-                              {ap?.birthRegistrationNo && (
-                                <div className="text-[11px] font-mono text-slate-500">
-                                  BRN: {ap.birthRegistrationNo}
+                          <React.Fragment key={app.id}>
+                            <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                              <td className="px-3 py-2.5 text-center">
+                                <input
+                                  type="checkbox"
+                                  aria-label={app.applicationNo}
+                                  checked={selectedAppIds.includes(app.id)}
+                                  onChange={() => toggleSelectApp(app.id)}
+                                  className="rounded text-indigo-600"
+                                />
+                              </td>
+                              <td className="px-3 py-2.5 font-mono font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                                {app.applicationNo}
+                                {app.assignedRoute === 'tc_transfer' && (
+                                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-sans font-semibold">
+                                    TC
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                  {isBn ? ap?.nameBn || ap?.name : ap?.name || ap?.nameBn}
                                 </div>
-                              )}
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="text-slate-700 dark:text-slate-300">
-                                {(isBn ? ap?.fatherNameBn : ap?.fatherName) || ap?.fatherName || '-'}
-                              </div>
-                              <div className="font-mono text-[11px] text-slate-500">
-                                {ap?.fatherMobile || ap?.guardianMobile || '-'}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3">
-                              <span className="font-semibold text-slate-700">{app.quotaCode}</span>
-                              <div className="text-[11px] text-slate-500">
-                                {isBn
-                                  ? SELECTION_MODE_LABELS[app.assignedRoute]?.bn
-                                  : SELECTION_MODE_LABELS[app.assignedRoute]?.en}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3">
-                              <span className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-semibold ${stInfo.tone}`}>
-                                {isBn ? stInfo.bn : stInfo.en}
-                              </span>
-                              {app.duplicateReviewStatus === 'flagged' && (
-                                <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700">
-                                  <AlertTriangle className="w-3 h-3" />
-                                  <span>{isBn ? 'ডুপ্লিকেট পর্যালোচনা' : 'Duplicate Review'}</span>
+                                {conv && (
+                                  <div className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                                    ID: {conv.publicStudentId} · {isBn ? `রোল ${toBengaliNumber(conv.classRoll)}` : `Roll ${conv.classRoll}`}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <div className="text-slate-700 dark:text-slate-300">
+                                  {(isBn ? ap?.fatherNameBn : ap?.fatherName) || ap?.fatherName || '-'}
                                 </div>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              <div className="inline-flex items-center justify-end gap-1.5">
-                                {ap && (
+                                <div className="font-mono text-[11px] text-slate-500">
+                                  {ap?.fatherMobile || ap?.guardianMobile || '-'}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-semibold ${stInfo.tone}`}>
+                                    {isBn ? stInfo.bn : stInfo.en}
+                                  </span>
+                                  {issues.map((iss) => (
+                                    <button
+                                      key={iss.code}
+                                      type="button"
+                                      onClick={() => setExpandedAppId(isExpanded ? null : app.id)}
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                                        iss.severity === 'error'
+                                          ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                                      }`}
+                                    >
+                                      <AlertTriangle className="w-3 h-3" />
+                                      <span>{isBn ? iss.labelBn : iss.labelEn}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {canConfirmDirect && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setFinalizingTarget({
+                                          application: app,
+                                          applicant: ap,
+                                          offer: ofr || null,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>{isBn ? 'ভর্তি নিশ্চিত করুন' : 'Confirm Admission'}</span>
+                                    </button>
+                                  )}
+
+                                  {!canConfirmDirect &&
+                                    canVerify &&
+                                    ['submitted', 'under_review'].includes(app.status) &&
+                                    issues.length === 0 && (
+                                      <button
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={() => handleQuickVerify(app.id)}
+                                        className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                                      >
+                                        {isBn ? 'যোগ্য করুন' : 'Verify Ready'}
+                                      </button>
+                                    )}
+
+                                  {conv && ap && canExport && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        exportAdmissionConfirmationPdf({
+                                          institution,
+                                          staff,
+                                          campaign: activeCampaign,
+                                          application: app,
+                                          applicant: ap,
+                                          conversion: conv,
+                                          isBn,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold cursor-pointer"
+                                    >
+                                      <Printer className="w-3.5 h-3.5" />
+                                      <span>{isBn ? 'ভর্তি সনদ' : 'Receipt'}</span>
+                                    </button>
+                                  )}
+
+                                  {!conv && ap && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        exportApplicationReceiptPdf({
+                                          institution,
+                                          staff,
+                                          campaign: activeCampaign,
+                                          application: app,
+                                          applicant: ap,
+                                          isBn,
+                                        })
+                                      }
+                                      title={isBn ? 'আবেদন রসিদ PDF' : 'Application Receipt PDF'}
+                                      className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 cursor-pointer"
+                                    >
+                                      <FileText className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      exportApplicationReceiptPdf({
-                                        institution,
-                                        staff,
-                                        campaign: activeCampaign,
-                                        application: app,
-                                        applicant: ap,
-                                        isBn,
-                                      })
-                                    }
-                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
-                                    title={isBn ? 'রসিদ PDF' : 'Receipt PDF'}
+                                    onClick={() => setExpandedAppId(isExpanded ? null : app.id)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
                                   >
-                                    <FileText className="w-3.5 h-3.5" />
+                                    <span>{issues.length > 0 ? (isBn ? 'সমাধান' : 'Resolve') : isBn ? 'বিস্তারিত' : 'Details'}</span>
+                                    {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                                   </button>
-                                )}
-                                {canWriteApp && ['draft', 'submitted', 'needs_correction'].includes(app.status) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingApplication(app);
-                                      setShowAppFormModal(true);
-                                    }}
-                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
-                                  >
-                                    {isBn ? 'সম্পাদনা' : 'Edit'}
-                                  </button>
-                                )}
-                                {canVerify && ['submitted', 'under_review', 'needs_correction'].includes(app.status) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setExpandedAppId(app.id);
-                                      setActiveStage('verification');
-                                    }}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
-                                  >
-                                    <span>{isBn ? 'আবেদন যাচাই' : 'Verify'}</span>
-                                    <ArrowRight className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
+                                </div>
+                              </td>
+                            </tr>
+
+                            {/* Inline Detail & Verification Drawer (Replaces Separate Forced Verification Screen!) */}
+                            {isExpanded && (
+                              <tr className="bg-slate-50/80 dark:bg-slate-800/40">
+                                <td colSpan={6} className="px-4 py-4 space-y-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="text-xs text-slate-600 dark:text-slate-300 space-x-3">
+                                      {ap?.birthRegistrationNo && (
+                                        <span>
+                                          <strong>BRN:</strong> <span className="font-mono">{ap.birthRegistrationNo}</span>
+                                        </span>
+                                      )}
+                                      {ap?.dateOfBirth && (
+                                        <span>
+                                          <strong>{isBn ? 'জন্ম তারিখ' : 'DOB'}:</strong> {ap.dateOfBirth}
+                                        </span>
+                                      )}
+                                      {ap?.prevTcNo && (
+                                        <span>
+                                          <strong>{isBn ? 'টিসি নং' : 'TC No'}:</strong> {ap.prevTcNo}
+                                        </span>
+                                      )}
+                                      <span>
+                                        <strong>{isBn ? 'কোটা' : 'Quota'}:</strong> {app.quotaCode}
+                                      </span>
+                                    </div>
+
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      {canWriteApp && ['draft', 'submitted', 'under_review', 'needs_correction'].includes(app.status) && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingApplication(app);
+                                            setShowAppFormModal(true);
+                                          }}
+                                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                                        >
+                                          {isBn ? 'তথ্য সম্পাদনা' : 'Edit Form'}
+                                        </button>
+                                      )}
+                                      {canVerify && ['submitted', 'under_review', 'needs_correction'].includes(app.status) && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={busyAction}
+                                            onClick={() => handleQuickVerify(app.id)}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                                          >
+                                            <CheckCircle2 className="w-3.5 h-3.5" />
+                                            <span>{isBn ? 'যাচাই ও যোগ্য অনুমোদন' : 'Mark Eligible'}</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={busyAction}
+                                            onClick={() => handleTransitionWithReason(app, 'needs_correction')}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 font-semibold cursor-pointer"
+                                          >
+                                            <RotateCcw className="w-3.5 h-3.5" />
+                                            <span>{isBn ? 'সংশোধন ফেরত' : 'Needs Correction'}</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={busyAction}
+                                            onClick={() => handleTransitionWithReason(app, 'ineligible')}
+                                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 font-semibold cursor-pointer"
+                                          >
+                                            <XCircle className="w-3.5 h-3.5" />
+                                            <span>{isBn ? 'অযোগ্য' : 'Ineligible'}</span>
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* Duplicate Resolution Inline Bar */}
+                                  {app.duplicateReviewStatus === 'flagged' && canVerify && (
+                                    <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                      <span className="text-amber-900 font-medium">
+                                        {isBn
+                                          ? 'সম্ভাব্য ডুপ্লিকেট বা বিদ্যমান শিক্ষার্থীর সাথে মিল পাওয়া গেছে। যাচাই করে নিষ্পত্তি করুন।'
+                                          : 'Potential duplicate applicant flagged. Confirm before proceeding.'}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={async () => {
+                                          setBusyAction(true);
+                                          try {
+                                            await resolveDuplicateApplicantReview(
+                                              app.id,
+                                              'resolved_new',
+                                              undefined,
+                                              'Verified distinct applicant by officer'
+                                            );
+                                            toast.success(isBn ? 'ডুপ্লিকেট পর্যালোচনা সম্পন্ন।' : 'Duplicate resolved.');
+                                            await loadWorkspace();
+                                          } catch (err: unknown) {
+                                            toast.error(err instanceof Error ? err.message : 'Resolution failed.');
+                                          } finally {
+                                            setBusyAction(false);
+                                          }
+                                        }}
+                                        className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold shrink-0 cursor-pointer"
+                                      >
+                                        {isBn ? 'ভিন্ন আবেদনকারী হিসেবে নিশ্চিত করুন' : 'Confirm Distinct Applicant'}
+                                      </button>
+                                    </div>
+                                  )}
+
+                                  {/* Inline Document & TC Verification Checklist */}
+                                  {checks.length > 0 && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                      {checks.map((chk) => (
+                                        <div
+                                          key={chk.id}
+                                          className="px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2"
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                              {isBn ? chk.labelBn : chk.labelEn}
+                                            </div>
+                                            {chk.verifiedBy && (
+                                              <div className="text-[10px] text-slate-500">
+                                                {chk.verifiedBy}
+                                              </div>
+                                            )}
+                                          </div>
+                                          {canVerify ? (
+                                            <select
+                                              aria-label={chk.labelEn}
+                                              value={chk.status}
+                                              onChange={async (e) => {
+                                                try {
+                                                  await verifyAdmissionDocument(
+                                                    chk.id,
+                                                    e.target.value as AdmissionDocumentCheck['status']
+                                                  );
+                                                  await loadWorkspace();
+                                                } catch (err: unknown) {
+                                                  toast.error(err instanceof Error ? err.message : 'Update failed.');
+                                                }
+                                              }}
+                                              className="px-2 py-1 rounded border border-slate-300 text-xs bg-white dark:bg-slate-800"
+                                            >
+                                              <option value="pending">{isBn ? 'অপেক্ষমাণ' : 'Pending'}</option>
+                                              <option value="verified">{isBn ? 'যাচাইকৃত' : 'Verified'}</option>
+                                              <option value="mismatch">{isBn ? 'অমিল' : 'Mismatch'}</option>
+                                              <option value="rejected">{isBn ? 'বাতিল / জাল' : 'Rejected'}</option>
+                                              <option value="missing">{isBn ? 'অনুপস্থিত' : 'Missing'}</option>
+                                            </select>
+                                          ) : (
+                                            <span className="text-[11px] font-semibold text-slate-600">{chk.status}</span>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
                         );
                       })
                     )}
@@ -1005,238 +1571,152 @@ const AdmissionEnrollment: React.FC = () => {
             </section>
           )}
 
-          {/* STAGE 2: VERIFICATION (যাচাই) */}
-          {activeStage === 'verification' && (
-            <section className="space-y-3">
-              {filteredApplications
-                .filter((a) => !['draft', 'admitted', 'withdrawn', 'cancelled'].includes(a.status))
-                .map((app) => {
-                  const ap = applicantMap.get(app.applicantId);
-                  const checks = checksByAppMap.get(app.id) || [];
-                  const isOpen = expandedAppId === app.id || app.status === 'submitted' || app.status === 'under_review';
-                  const stInfo = STATUS_LABELS[app.status] || STATUS_LABELS.submitted;
-
-                  return (
-                    <div
-                      key={app.id}
-                      className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3"
+          {/* =====================================================================
+              TAB 2: DEDICATED METHOD STUDIO (Lottery / Admission Test / Central)
+             ===================================================================== */}
+          {activeTab === 'method' && (
+            <section className="space-y-4">
+              {/* Gentle helper if verified eligible pool is empty but clean submitted applications exist */}
+              {submittedCleanCount > 0 &&
+                (activeCampaign.selectionMode === 'local_lottery' ||
+                  activeCampaign.selectionMode === 'admission_test') &&
+                canVerify && (
+                  <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <span className="text-amber-900 dark:text-amber-200 font-medium">
+                      {isBn
+                        ? `${toBengaliNumber(submittedCleanCount)}টি আবেদন এখনও যাচাইকৃত (যোগ্য) করা হয়নি। লটারি বা পরীক্ষায় অন্তর্ভুক্ত করতে প্রথমে যাচাই সম্পন্ন করুন।`
+                        : `${submittedCleanCount} submitted application(s) are not verified eligible yet. Verify them first to include them.`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() =>
+                        handleBulkVerify(
+                          applications
+                            .filter(
+                              (a) =>
+                                ['submitted', 'under_review'].includes(a.status) &&
+                                (issuesByAppMap.get(a.id)?.length || 0) === 0
+                            )
+                            .map((a) => a.id)
+                        )
+                      }
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold shrink-0 cursor-pointer"
                     >
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span className="font-mono font-bold text-sm text-slate-900 dark:text-slate-100">
-                            {app.applicationNo}
-                          </span>
-                          <span className="font-semibold text-sm text-slate-800 dark:text-slate-200 truncate">
-                            {isBn ? ap?.nameBn || ap?.name : ap?.name || ap?.nameBn}
-                          </span>
-                          <span className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${stInfo.tone}`}>
-                            {isBn ? stInfo.bn : stInfo.en}
-                          </span>
-                          {app.assignedRoute === 'tc_transfer' && (
-                            <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 text-[11px] font-semibold">
-                              TC: {app.tcVerificationStatus}
-                            </span>
-                          )}
-                        </div>
+                      {isBn
+                        ? `সব প্রস্তুত আবেদন যোগ্য করুন (${toBengaliNumber(submittedCleanCount)})`
+                        : `Verify All Ready (${submittedCleanCount})`}
+                    </button>
+                  </div>
+                )}
 
-                        {canVerify && (
-                          <div className="flex flex-wrap items-center gap-2">
-                            {app.status === 'submitted' && (
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => handleTransition(app, 'under_review')}
-                                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-                              >
-                                {isBn ? 'যাচাই শুরু করুন' : 'Start Review'}
-                              </button>
-                            )}
-                            {app.status === 'under_review' && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => handleTransition(app, 'eligible')}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>{isBn ? 'যোগ্য অনুমোদন' : 'Mark Eligible'}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => handleTransition(app, 'needs_correction', true)}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3.5 h-3.5" />
-                                  <span>{isBn ? 'সংশোধন ফেরত' : 'Needs Correction'}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => handleTransition(app, 'ineligible', true)}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-800 text-xs font-semibold cursor-pointer"
-                                >
-                                  <XCircle className="w-3.5 h-3.5" />
-                                  <span>{isBn ? 'অযোগ্য' : 'Ineligible'}</span>
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
+              {/* LOTTERY STUDIO */}
+              {activeCampaign.selectionMode === 'local_lottery' && (
+                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 space-y-5">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                        {isBn ? 'লটারি স্টুডিও (অফিস ও লাইভ প্রজেক্টর মোড)' : 'Lottery Studio (Office & Live Projector Mode)'}
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        {isBn
+                          ? 'যোগ্য আবেদনকারীদের মধ্য থেকে নিরাপদ লটারি একবারই সম্পন্ন ও লক হয়। লাইভ ড্র মোড কেবল সংরক্ষিত ফলাফল প্রদর্শন করে।'
+                          : 'Cryptographically unbiased draw executes and locks once. Live Draw Studio reveals the committed outcome without redrawing.'}
+                      </p>
+                    </div>
 
-                      {/* Duplicate Review Warning */}
-                      {app.duplicateReviewStatus === 'flagged' && canVerify && (
-                        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                          <div className="text-amber-900 font-medium">
-                            {isBn
-                              ? 'সম্ভাব্য ডুপ্লিকেট বা বিদ্যমান শিক্ষার্থীর সাথে মিল পাওয়া গেছে। যাচাই করে নিষ্পত্তি করুন।'
-                              : 'Potential duplicate applicant or existing student match flagged. Resolve before marking eligible.'}
-                          </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canRunLottery && !activeRun && (
+                        <button
+                          type="button"
+                          disabled={busyAction || eligibleForSelectionCount === 0}
+                          onClick={() => setConfirmLotteryModal(true)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <Shuffle className="w-4 h-4" />
+                          <span>{isBn ? 'লটারি শুরু করুন' : 'Start Lottery'}</span>
+                        </button>
+                      )}
+
+                      {activeRun && activeRun.runType === 'local_lottery' && (
+                        <>
                           <button
                             type="button"
-                            disabled={busyAction}
-                            onClick={async () => {
-                              setBusyAction(true);
-                              try {
-                                await resolveDuplicateApplicantReview(app.id, 'resolved_new', undefined, 'Verified distinct applicant');
-                                toast.success(isBn ? 'ডুপ্লিকেট পর্যালোচনা সম্পন্ন হয়েছে।' : 'Duplicate review resolved.');
-                                await loadWorkspace();
-                              } catch (err: any) {
-                                toast.error(err?.message || 'Resolution failed.');
-                              } finally {
-                                setBusyAction(false);
-                              }
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold shrink-0 cursor-pointer"
+                            onClick={() => setLiveDrawRun(activeRun)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
                           >
-                            {isBn ? 'নতুন আবেদনকারী হিসেবে নিশ্চিত করুন' : 'Confirm as Distinct Applicant'}
+                            <MonitorPlay className="w-4 h-4" />
+                            <span>{isBn ? 'লাইভ ড্র মোড (প্রজেক্টর)' : 'Live Draw Studio'}</span>
                           </button>
-                        </div>
-                      )}
-
-                      {/* Document Checklist */}
-                      {isOpen && checks.length > 0 && (
-                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                          {checks.map((chk) => (
-                            <div
-                              key={chk.id}
-                              className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-xs"
-                            >
-                              <div className="min-w-0">
-                                <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
-                                  {isBn ? chk.labelBn : chk.labelEn}
-                                </div>
-                                <div className="text-[11px] text-slate-500">
-                                  {chk.status} {chk.verifiedBy ? `· ${chk.verifiedBy}` : ''}
-                                </div>
-                              </div>
-                              {canVerify && (
-                                <select
-                                  aria-label={chk.labelEn}
-                                  value={chk.status}
-                                  onChange={async (e) => {
-                                    try {
-                                      await verifyAdmissionDocument(chk.id, e.target.value as any);
-                                      await loadWorkspace();
-                                    } catch (err: any) {
-                                      toast.error(err?.message || 'Update failed.');
-                                    }
-                                  }}
-                                  className="px-2 py-1 rounded border border-slate-300 text-xs bg-white"
-                                >
-                                  <option value="pending">{isBn ? 'অপেক্ষমাণ' : 'Pending'}</option>
-                                  <option value="verified">{isBn ? 'সঠিক (Verified)' : 'Verified'}</option>
-                                  <option value="mismatch">{isBn ? 'অমিল' : 'Mismatch'}</option>
-                                  <option value="rejected">{isBn ? 'বাতিল / জাল' : 'Rejected'}</option>
-                                  <option value="missing">{isBn ? 'অনুপস্থিত' : 'Missing'}</option>
-                                </select>
-                              )}
-                            </div>
-                          ))}
-                        </div>
+                          <button
+                            type="button"
+                            onClick={() => handleVerifyLotteryProof(activeRun)}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold cursor-pointer"
+                          >
+                            <ShieldCheck className="w-4 h-4" />
+                            <span>{isBn ? 'ড্র যাচাই' : 'Verify Audit'}</span>
+                          </button>
+                        </>
                       )}
                     </div>
-                  );
-                })}
-            </section>
-          )}
+                  </div>
 
-          {/* STAGE 3: SELECTION (নির্বাচন) — Policy-Scoped Single Route */}
-          {activeStage === 'selection' && (
-            <section className="space-y-4">
-              {/* Route A / B: Direct or TC Transfer */}
-              {(activeCampaign.selectionMode === 'direct' || activeCampaign.selectionMode === 'tc_transfer') && (
-                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 space-y-3">
-                  <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                    {activeCampaign.selectionMode === 'tc_transfer'
-                      ? isBn
-                        ? 'টিসি যাচাইকৃত যোগ্য আবেদনকারী (সরাসরি অনুমোদন ও অফার)'
-                        : 'TC-Verified Eligible Applicants'
-                      : isBn
-                        ? 'সরাসরি ভর্তি — যাচাইকৃত যোগ্য আবেদনকারী'
-                        : 'Direct Admission — Verified Eligible Applicants'}
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    {isBn
-                      ? 'নীতিমালা অনুযায়ী পরীক্ষা বা লটারি ছাড়াই যোগ্য আবেদনকারীদের আসন সংরক্ষণ (Offer) অথবা সরাসরি চূড়ান্ত ভর্তি অনুমোদন করুন।'
-                      : 'Under approved policy, eligible candidates proceed directly to seat reservation offer or final enrollment without test or lottery.'}
-                  </p>
-                  <div className="divide-y divide-slate-100">
-                    {applications.filter((a) => a.status === 'eligible').length === 0 ? (
-                      <p className="text-xs text-slate-500 py-6 text-center">
-                        {isBn ? 'অনুমোদনের জন্য কোনো যোগ্য আবেদনকারী নেই।' : 'No eligible applicants awaiting approval.'}
-                      </p>
-                    ) : (
-                      applications
-                        .filter((a) => a.status === 'eligible')
-                        .map((app) => {
-                          const ap = applicantMap.get(app.applicantId);
-                          return (
-                            <div key={app.id} className="py-3 flex items-center justify-between gap-3 text-xs">
-                              <div>
-                                <span className="font-mono font-bold text-slate-900">{app.applicationNo}</span>{' '}
-                                <span className="font-semibold text-slate-800">
-                                  {isBn ? ap?.nameBn || ap?.name : ap?.name || ap?.nameBn}
-                                </span>
-                                <span className="ml-2 text-slate-500">({app.quotaCode})</span>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                {canApproveResults && (
-                                  <button
-                                    type="button"
-                                    disabled={busyAction}
-                                    onClick={() => handleIssueOffer(app)}
-                                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
-                                  >
-                                    {isBn ? 'আসন সংরক্ষণ ও অফার দিন' : 'Reserve Seat & Offer'}
-                                  </button>
-                                )}
-                                {canFinalize && ap && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setFinalizingTarget({ application: app, applicant: ap, offer: null })}
-                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
-                                  >
-                                    {isBn ? 'চূড়ান্ত ভর্তি করুন' : 'Finalize Now'}
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })
-                    )}
+                  {/* Minimal Key Numbers */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                      <div className="text-slate-500">{isBn ? 'যোগ্য আবেদনকারী' : 'Eligible Applicants'}</div>
+                      <div className="text-xl font-bold text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
+                        {isBn
+                          ? toBengaliNumber(activeRun ? activeRun.frozenEligibleIds.length : eligibleForSelectionCount)
+                          : activeRun
+                            ? activeRun.frozenEligibleIds.length
+                            : eligibleForSelectionCount}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                      <div className="text-slate-500">{isBn ? 'মোট / খালি আসন' : 'Total / Free Seats'}</div>
+                      <div className="text-xl font-bold text-emerald-700 tabular-nums mt-0.5">
+                        {isBn
+                          ? `${toBengaliNumber(capacityStats.total)} / ${toBengaliNumber(capacityStats.free)}`
+                          : `${capacityStats.total} / ${capacityStats.free}`}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                      <div className="text-slate-500">{isBn ? 'নির্বাচিত' : 'Selected'}</div>
+                      <div className="text-xl font-bold text-indigo-700 tabular-nums mt-0.5">
+                        {isBn
+                          ? toBengaliNumber(
+                              activeRun ? activeRun.entries.filter((e) => e.outcome === 'selected').length : 0
+                            )
+                          : activeRun
+                            ? activeRun.entries.filter((e) => e.outcome === 'selected').length
+                            : 0}
+                      </div>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                      <div className="text-slate-500">{isBn ? 'অপেক্ষমাণ তালিকা' : 'Waiting List'}</div>
+                      <div className="text-xl font-bold text-amber-700 tabular-nums mt-0.5">
+                        {isBn
+                          ? toBengaliNumber(
+                              activeRun ? activeRun.entries.filter((e) => e.outcome === 'waitlisted').length : 0
+                            )
+                          : activeRun
+                            ? activeRun.entries.filter((e) => e.outcome === 'waitlisted').length
+                            : 0}
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}
 
-              {/* Route C: Admission Test */}
+              {/* ADMISSION TEST STUDIO */}
               {activeCampaign.selectionMode === 'admission_test' && (
                 <AdmissionTestWorkspace
                   campaign={activeCampaign}
                   plans={testPlans}
                   entries={testEntries}
+                  selectionRuns={selectionRuns}
+                  eligibleCount={eligibleForSelectionCount}
                   applicantMap={applicantMap}
                   applicationMap={applicationMap}
                   rooms={rooms || []}
@@ -1247,61 +1727,11 @@ const AdmissionEnrollment: React.FC = () => {
                   canApproveResults={canApproveResults}
                   isBn={isBn}
                   onRefresh={loadWorkspace}
+                  onOpenResults={() => setActiveTab('results')}
                 />
               )}
 
-              {/* Route D: Auditable Local Lottery (Office Mode + Live Draw Studio) */}
-              {activeCampaign.selectionMode === 'local_lottery' && (
-                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                        {isBn ? 'অডিটযোগ্য স্থানীয় লটারি ইঞ্জিন (Office Mode & Live Studio)' : 'Auditable Local Lottery Engine'}
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {isBn
-                          ? 'একবার ক্রিপ্টোগ্রাফিক র‍্যান্ডম ড্র সংরক্ষিত হলে তা লক থাকবে। লাইভ প্রজেক্টর স্টুডিও কেবল সংরক্ষিত ফলাফল প্রদর্শন করবে।'
-                          : 'One cryptographic rejection-sampled Fisher-Yates draw is durably committed; Live Draw Studio only reveals the committed outcome.'}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {canRunLottery && !activeRun && (
-                        <button
-                          type="button"
-                          disabled={busyAction}
-                          onClick={handleRunLottery}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-                        >
-                          <Award className="w-4 h-4" />
-                          <span>{isBn ? 'অফিস মোডে লটারি ড্র চালান' : 'Run Auditable Lottery Draw'}</span>
-                        </button>
-                      )}
-                      {activeRun && activeRun.runType === 'local_lottery' && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setLiveDrawRun(activeRun)}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-                          >
-                            <MonitorPlay className="w-4 h-4" />
-                            <span>{isBn ? 'লাইভ ড্র স্টুডিও (প্রজেক্টর)' : 'Open Live Draw Studio'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleVerifyLotteryProof(activeRun)}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-semibold cursor-pointer"
-                          >
-                            <ShieldCheck className="w-4 h-4" />
-                            <span>{isBn ? 'ড্র অডিট যাচাই' : 'Verify Cryptographic Proof'}</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Route E: Official / Central Selection Import */}
+              {/* CENTRAL RESULT IMPORT */}
               {activeCampaign.selectionMode === 'official_import' && (
                 <OfficialSelectionImportPanel
                   campaign={activeCampaign}
@@ -1311,277 +1741,454 @@ const AdmissionEnrollment: React.FC = () => {
                 />
               )}
 
-              {/* Shared Selection Runs Approval & Publication Panel (Converges Test, Lottery & Official Import) */}
-              {selectionRuns.length > 0 && (
-                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-                  <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                    {isBn ? 'নির্বাচন ফলাফল অনুমোদন ও প্রকাশনা' : 'Selection Run Review, Approval & Publication'}
-                  </h3>
+              {/* Shared Selection Run Approval, Publication & Quick Next Action */}
+              {activeRun && (
+                <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                  <div className="space-y-0.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Award className="w-4 h-4 text-indigo-600" />
+                      <span className="font-mono font-bold text-sm text-slate-900 dark:text-slate-100">
+                        {activeRun.runNo}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-semibold">
+                        {activeRun.status === 'draft'
+                          ? isBn
+                            ? 'অনুমোদনের অপেক্ষায়'
+                            : 'Pending Approval'
+                          : activeRun.status === 'approved'
+                            ? isBn
+                              ? 'অনুমোদিত'
+                              : 'Approved'
+                            : isBn
+                              ? 'প্রকাশিত'
+                              : 'Published'}
+                      </span>
+                      <span className="text-slate-600">
+                        {isBn
+                          ? `নির্বাচিত: ${toBengaliNumber(activeRun.entries.filter((e) => e.outcome === 'selected').length)} · অপেক্ষমাণ: ${toBengaliNumber(activeRun.entries.filter((e) => e.outcome === 'waitlisted').length)}`
+                          : `Selected: ${activeRun.entries.filter((e) => e.outcome === 'selected').length} · Waiting: ${activeRun.entries.filter((e) => e.outcome === 'waitlisted').length}`}
+                      </span>
+                    </div>
+                  </div>
 
-                  {selectionRuns.map((run) => {
-                    const selCount = run.entries.filter((e) => e.outcome === 'selected').length;
-                    const waitCount = run.entries.filter((e) => e.outcome === 'waitlisted').length;
-                    return (
-                      <div
-                        key={run.id}
-                        className="rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3"
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canApproveResults && activeRun.status === 'draft' && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => handleApproveRun(activeRun)}
+                        className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                       >
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono font-bold text-sm text-slate-900">{run.runNo}</span>
-                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold border border-slate-200">
-                                {run.status.toUpperCase()}
-                              </span>
-                              <span className="text-xs text-slate-600">
-                                {isBn
-                                  ? `নির্বাচিত: ${toBengaliNumber(selCount)} | অপেক্ষমাণ: ${toBengaliNumber(waitCount)}`
-                                  : `Selected: ${selCount} | Waitlisted: ${waitCount}`}
-                              </span>
-                            </div>
-                            <div className="text-[11px] font-mono text-slate-500 mt-1">
-                              Result SHA-256: {run.resultHash.slice(0, 24)}
-                              {run.algorithmVersion ? ` · ${run.algorithmVersion}` : ''}
-                            </div>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            {canApproveResults && run.status === 'draft' && (
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => handleApproveRun(run)}
-                                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-                              >
-                                {isBn ? 'ফলাফল অনুমোদন করুন' : 'Approve Result'}
-                              </button>
-                            )}
-                            {canPublish && run.status === 'approved' && (
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => handlePublishRun(run)}
-                                className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
-                              >
-                                {isBn ? 'ফলাফল প্রকাশ করুন' : 'Publish Result'}
-                              </button>
-                            )}
-                            {canExport && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  exportSelectionResultPdf({
-                                    institution,
-                                    staff,
-                                    campaign: activeCampaign,
-                                    run,
-                                    isBn,
-                                    includeAuditProof: true,
-                                  })
-                                }
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
-                              >
-                                <Printer className="w-3.5 h-3.5" />
-                                <span>{isBn ? 'ফলাফল PDF' : 'Result PDF'}</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                        {isBn ? 'ফলাফল অনুমোদন করুন' : 'Approve Result'}
+                      </button>
+                    )}
+                    {canPublish && activeRun.status === 'approved' && (
+                      <button
+                        type="button"
+                        disabled={busyAction}
+                        onClick={() => handlePublishRun(activeRun)}
+                        className="px-3.5 py-2 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-xs font-semibold cursor-pointer"
+                      >
+                        {isBn ? 'ফলাফল প্রকাশ করুন' : 'Publish Result'}
+                      </button>
+                    )}
+                    {(activeRun.status === 'approved' || activeRun.status === 'published') &&
+                      canFinalize &&
+                      resultCohorts.selected.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('results');
+                            setResultsFilter('selected');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>
+                            {isBn
+                              ? `নির্বাচিতদের ভর্তি নিশ্চিত করুন (${toBengaliNumber(resultCohorts.selected.length)})`
+                              : `Confirm Selected (${resultCohorts.selected.length})`}
+                          </span>
+                        </button>
+                      )}
+                    {canExport && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          exportSelectionResultPdf({
+                            institution,
+                            staff,
+                            campaign: activeCampaign,
+                            run: activeRun,
+                            isBn,
+                            includeAuditProof: true,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>{isBn ? 'ফলাফল PDF' : 'Result PDF'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </section>
           )}
 
-          {/* STAGE 4: FINAL ADMISSION (চূড়ান্ত ভর্তি) — Single Convergence & Enrollment Workspace */}
-          {activeStage === 'final_admission' && (
-            <section className="space-y-4">
-              {/* Seat Pool Breakdown + Expiry / Waitlist Controls */}
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    {isBn ? 'আসন পুল, সংরক্ষণ ও অপেক্ষমাণ তালিকা ব্যবস্থাপনা' : 'Seat Pools, Active Reservations & Waitlist Promotion'}
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {canApproveResults && (
+          {/* =====================================================================
+              TAB 3: ONE SHARED RESULTS & ADMISSION LIST (ফলাফল ও ভর্তি তালিকা)
+             ===================================================================== */}
+          {activeTab === 'results' && (
+            <section className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+              {/* Shared Results Tabs + Context Exports */}
+              <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {(
+                    [
+                      {
+                        id: 'selected' as const,
+                        bn: `নির্বাচিত (${toBengaliNumber(resultCohorts.selected.length)})`,
+                        en: `Selected (${resultCohorts.selected.length})`,
+                      },
+                      {
+                        id: 'waitlisted' as const,
+                        bn: `অপেক্ষমাণ (${toBengaliNumber(resultCohorts.waitlisted.length)})`,
+                        en: `Waiting (${resultCohorts.waitlisted.length})`,
+                      },
+                      {
+                        id: 'admitted' as const,
+                        bn: `ভর্তি সম্পন্ন (${toBengaliNumber(resultCohorts.admitted.length)})`,
+                        en: `Admitted (${resultCohorts.admitted.length})`,
+                      },
+                      ...(resultCohorts.issues.length > 0
+                        ? [
+                            {
+                              id: 'issues' as const,
+                              bn: `সমস্যা/সংশোধন (${toBengaliNumber(resultCohorts.issues.length)})`,
+                              en: `Issues (${resultCohorts.issues.length})`,
+                            },
+                          ]
+                        : []),
+                    ]
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setResultsFilter(tab.id)}
+                      className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
+                        resultsFilter === tab.id
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {isBn ? tab.bn : tab.en}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {resultsFilter === 'selected' && canFinalize && resultCohorts.selected.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setBulkConfirmIds(resultCohorts.selected.map((a) => a.id))}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        {isBn
+                          ? `নির্বাচিতদের ভর্তি নিশ্চিত করুন (${toBengaliNumber(resultCohorts.selected.length)})`
+                          : `Confirm Selected (${resultCohorts.selected.length})`}
+                      </span>
+                    </button>
+                  )}
+
+                  {resultsFilter === 'waitlisted' &&
+                    canApproveResults &&
+                    activeCampaign.waitlistEnabled &&
+                    capacityStats.free > 0 &&
+                    resultCohorts.waitlisted.length > 0 &&
+                    seatPools[0] && (
                       <button
                         type="button"
                         disabled={busyAction}
-                        onClick={handleExpireOverdue}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                        onClick={() => handlePromoteNextWaitlist(seatPools[0].id, canFinalize)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer"
                       >
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>{isBn ? 'মেয়াদোত্তীর্ণ অফার মুক্ত করুন' : 'Release Expired Offers'}</span>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>
+                          {canFinalize
+                            ? isBn
+                              ? 'পরবর্তী অপেক্ষমাণ ভর্তি নিশ্চিত করুন'
+                              : 'Confirm Next Waitlisted'
+                            : isBn
+                              ? 'পরবর্তী অপেক্ষমাণ অফার দিন'
+                              : 'Offer Next Waitlisted'}
+                        </span>
                       </button>
                     )}
-                    {canExport && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          exportFinalAdmissionSummaryPdf({
-                            institution,
-                            staff,
-                            campaign: activeCampaign,
-                            seatPools,
-                            conversions,
-                            applicantMap,
-                            applicationMap,
-                            isBn,
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
-                      >
-                        <Printer className="w-3.5 h-3.5" />
-                        <span>{isBn ? 'চূড়ান্ত ভর্তি রেজিস্টার PDF' : 'Final Register PDF'}</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {seatPools.map((pool) => {
-                    const free = computeFreeSeats(pool);
-                    return (
-                      <div
-                        key={pool.id}
-                        className="rounded-lg border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-3 text-xs"
-                      >
-                        <div>
-                          <div className="font-bold text-slate-900 dark:text-slate-100">
-                            {isBn ? pool.quotaLabelBn : pool.quotaLabelEn} ({pool.quotaCode})
-                          </div>
-                          <div className="text-slate-500 mt-0.5 tabular-nums">
-                            {isBn
-                              ? `আসন ${toBengaliNumber(pool.totalCapacity)} − ভর্তি ${toBengaliNumber(pool.confirmedCount)} − অফার ${toBengaliNumber(pool.reservedCount)} = খালি ${toBengaliNumber(free)}`
-                              : `${pool.totalCapacity} − ${pool.confirmedCount} − ${pool.reservedCount} = ${free} free`}
-                          </div>
-                        </div>
-                        {canApproveResults && activeCampaign.waitlistEnabled && free > 0 && (
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => handlePromoteWaitlist(pool.id)}
-                            className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0 cursor-pointer"
-                          >
-                            {isBn ? 'অপেক্ষমাণ অফার' : 'Promote Waitlist'}
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {canApproveResults && activeOffersCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={handleExpireOverdue}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'মেয়াদোত্তীর্ণ মুক্ত' : 'Release Expired'}</span>
+                    </button>
+                  )}
+
+                  {canExport && activeRun && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportSelectionResultPdf({
+                          institution,
+                          staff,
+                          campaign: activeCampaign,
+                          run: activeRun,
+                          isBn,
+                          includeAuditProof: true,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'ফলাফল PDF' : 'Result PDF'}</span>
+                    </button>
+                  )}
+
+                  {canExport && conversions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        exportFinalAdmissionSummaryPdf({
+                          institution,
+                          staff,
+                          campaign: activeCampaign,
+                          seatPools,
+                          conversions,
+                          applicantMap,
+                          applicationMap,
+                          isBn,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'ভর্তি রেজিস্টার PDF' : 'Admitted Register PDF'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
-              {/* Convergence Table: Selected -> Offered -> Accepted -> Admitted */}
-              <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+              {/* Results Table */}
+              <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 text-slate-700 font-semibold">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-semibold">
                     <tr>
-                      <th className="px-4 py-3">{isBn ? 'আবেদন নম্বর' : 'App No'}</th>
-                      <th className="px-4 py-3">{isBn ? 'প্রার্থীর নাম' : 'Candidate'}</th>
-                      <th className="px-4 py-3">{isBn ? 'অফার / মেয়াদ' : 'Offer / Expiry'}</th>
-                      <th className="px-4 py-3">{isBn ? 'অবস্থা' : 'Status'}</th>
-                      <th className="px-4 py-3">{isBn ? 'চূড়ান্ত আইডি ও রোল' : 'Final Student ID & Roll'}</th>
-                      <th className="px-4 py-3 text-right">{isBn ? 'কার্যক্রম' : 'Action'}</th>
+                      <th className="px-4 py-2.5">
+                        {resultsFilter === 'waitlisted' ? (isBn ? 'ক্রম' : 'Pos') : isBn ? 'আবেদন নং' : 'App No'}
+                      </th>
+                      <th className="px-4 py-2.5">{isBn ? 'প্রার্থীর নাম' : 'Candidate'}</th>
+                      <th className="px-4 py-2.5">{isBn ? 'পিতা ও মোবাইল' : 'Father & Mobile'}</th>
+                      <th className="px-4 py-2.5">
+                        {resultsFilter === 'admitted'
+                          ? isBn
+                            ? 'শিক্ষার্থী আইডি ও রোল'
+                            : 'Student ID & Roll'
+                          : isBn
+                            ? 'অবস্থা'
+                            : 'Status'}
+                      </th>
+                      <th className="px-4 py-2.5 text-right">{isBn ? 'কার্যক্রম' : 'Action'}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredApplications
-                      .filter((a) => ['selected', 'offered', 'accepted', 'admitted'].includes(a.status))
-                      .map((app) => {
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {(() => {
+                      const rows =
+                        resultsFilter === 'selected'
+                          ? resultCohorts.selected
+                          : resultsFilter === 'waitlisted'
+                            ? resultCohorts.waitlisted
+                            : resultsFilter === 'admitted'
+                              ? resultCohorts.admitted
+                              : resultCohorts.issues;
+
+                      if (rows.length === 0) {
+                        return (
+                          <tr>
+                            <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                              {isBn ? 'এই তালিকায় এখনও কোনো প্রার্থী নেই।' : 'No candidates in this list yet.'}
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      return rows.map((app, idx) => {
                         const ap = applicantMap.get(app.applicantId);
                         const ofr = offerByAppMap.get(app.id);
                         const conv = conversionByAppMap.get(app.id);
-                        const stInfo = STATUS_LABELS[app.status] || STATUS_LABELS.selected;
+                        const issues = issuesByAppMap.get(app.id) || [];
+                        const stInfo = SIMPLE_STATUS_LABELS[app.status] || SIMPLE_STATUS_LABELS.selected;
+                        const waitPos = resultCohorts.waitlistRankMap.get(app.id) ?? idx + 1;
 
                         return (
-                          <tr key={app.id} className="hover:bg-slate-50/70">
-                            <td className="px-4 py-3 font-mono font-bold text-slate-900">{app.applicationNo}</td>
-                            <td className="px-4 py-3 font-semibold text-slate-800">
+                          <tr key={app.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                            <td className="px-4 py-2.5 font-mono font-bold text-slate-900 dark:text-slate-100">
+                              {resultsFilter === 'waitlisted' ? (
+                                <span>
+                                  W-{isBn ? toBengaliNumber(waitPos) : waitPos}{' '}
+                                  <span className="text-slate-500 font-normal">({app.applicationNo})</span>
+                                </span>
+                              ) : (
+                                app.applicationNo
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-slate-100">
                               {isBn ? ap?.nameBn || ap?.name : ap?.name || ap?.nameBn}
                             </td>
-                            <td className="px-4 py-3 font-mono text-[11px] text-slate-600">
-                              {ofr ? `${ofr.offerNo} (${ofr.expiresAt.slice(0, 10)})` : '-'}
+                            <td className="px-4 py-2.5">
+                              <div className="text-slate-700 dark:text-slate-300">
+                                {(isBn ? ap?.fatherNameBn : ap?.fatherName) || ap?.fatherName || '-'}
+                              </div>
+                              <div className="font-mono text-[11px] text-slate-500">
+                                {ap?.fatherMobile || ap?.guardianMobile || '-'}
+                              </div>
                             </td>
-                            <td className="px-4 py-3">
-                              <span className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-semibold ${stInfo.tone}`}>
-                                {isBn ? stInfo.bn : stInfo.en}
-                              </span>
+                            <td className="px-4 py-2.5">
+                              {conv ? (
+                                <span className="font-mono font-bold text-emerald-800 dark:text-emerald-400">
+                                  ID: {conv.publicStudentId} · {isBn ? `রোল ${toBengaliNumber(conv.classRoll)}` : `Roll ${conv.classRoll}`}
+                                </span>
+                              ) : issues.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {issues.map((iss) => (
+                                    <span
+                                      key={iss.code}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-amber-50 text-amber-900 border-amber-200 text-[11px] font-semibold"
+                                    >
+                                      <AlertTriangle className="w-3 h-3" />
+                                      {isBn ? iss.labelBn : iss.labelEn}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className={`inline-flex px-2 py-0.5 rounded border text-[11px] font-semibold ${stInfo.tone}`}>
+                                  {isBn ? stInfo.bn : stInfo.en}
+                                </span>
+                              )}
                             </td>
-                            <td className="px-4 py-3 font-mono font-bold text-emerald-800">
-                              {conv ? `ID: ${conv.publicStudentId} | Roll: ${conv.classRoll}` : '-'}
-                            </td>
-                            <td className="px-4 py-3 text-right">
+                            <td className="px-4 py-2.5 text-right whitespace-nowrap">
                               <div className="inline-flex items-center justify-end gap-1.5">
-                                {app.status === 'selected' && canApproveResults && (
+                                {resultsFilter === 'selected' && canFinalize && ap && (
                                   <button
                                     type="button"
-                                    disabled={busyAction}
-                                    onClick={() => handleIssueOffer(app, activeRun?.id)}
-                                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
-                                  >
-                                    {isBn ? 'অফার ইস্যু করুন' : 'Issue Offer'}
-                                  </button>
-                                )}
-                                {app.status === 'offered' && ofr && canApproveResults && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={busyAction}
-                                      onClick={async () => {
-                                        setBusyAction(true);
-                                        try {
-                                          await acceptAdmissionOffer(ofr.id, ofr.revision);
-                                          toast.success(isBn ? 'অফার নিশ্চয়ন হয়েছে।' : 'Offer accepted.');
-                                          await loadWorkspace();
-                                        } catch (err: any) {
-                                          toast.error(err?.message || 'Accept failed.');
-                                        } finally {
-                                          setBusyAction(false);
-                                        }
-                                      }}
-                                      className="px-2.5 py-1.5 rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-900 font-semibold cursor-pointer"
-                                    >
-                                      {isBn ? 'নিশ্চয়ন' : 'Accept'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={busyAction}
-                                      onClick={async () => {
-                                        setBusyAction(true);
-                                        try {
-                                          await releaseOrCancelOffer(ofr.id, 'declined', 'Declined by guardian');
-                                          toast.success(isBn ? 'অফার বাতিল ও আসন মুক্ত হয়েছে।' : 'Offer released.');
-                                          await loadWorkspace();
-                                        } catch (err: any) {
-                                          toast.error(err?.message || 'Release failed.');
-                                        } finally {
-                                          setBusyAction(false);
-                                        }
-                                      }}
-                                      className="px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 font-semibold cursor-pointer"
-                                    >
-                                      {isBn ? 'আসন মুক্ত' : 'Release'}
-                                    </button>
-                                  </>
-                                )}
-                                {(app.status === 'offered' || app.status === 'accepted') && canFinalize && ap && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setFinalizingTarget({ application: app, applicant: ap, offer: ofr })}
+                                    onClick={() =>
+                                      setFinalizingTarget({
+                                        application: app,
+                                        applicant: ap,
+                                        offer: ofr || null,
+                                      })
+                                    }
                                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
                                   >
                                     <CheckCircle2 className="w-3.5 h-3.5" />
-                                    <span>{isBn ? 'চূড়ান্ত ভর্তি' : 'Finalize'}</span>
+                                    <span>{isBn ? 'ভর্তি নিশ্চিত করুন' : 'Confirm Admission'}</span>
+                                  </button>
+                                )}
+
+                                {resultsFilter === 'selected' &&
+                                  ofr &&
+                                  (ofr.status === 'offered' || ofr.status === 'accepted') &&
+                                  canApproveResults && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={async () => {
+                                        const reason = window.prompt(
+                                          isBn ? 'অফার বাতিলের কারণ লিখুন:' : 'Reason for releasing reservation:'
+                                        );
+                                        if (!reason?.trim()) return;
+                                        setBusyAction(true);
+                                        try {
+                                          await releaseOrCancelOffer(ofr.id, 'declined', reason.trim());
+                                          toast.success(isBn ? 'আসন সংরক্ষণ মুক্ত করা হয়েছে।' : 'Seat reservation released.');
+                                          await loadWorkspace();
+                                        } catch (err: unknown) {
+                                          toast.error(err instanceof Error ? err.message : 'Failed to release offer.');
+                                        } finally {
+                                          setBusyAction(false);
+                                        }
+                                      }}
+                                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-600 font-semibold cursor-pointer"
+                                    >
+                                      {isBn ? 'আসন মুক্ত করুন' : 'Release Seat'}
+                                    </button>
+                                  )}
+
+                                {resultsFilter === 'waitlisted' &&
+                                  idx === 0 &&
+                                  capacityStats.free > 0 &&
+                                  canApproveResults &&
+                                  activeCampaign.waitlistEnabled && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction}
+                                      onClick={() =>
+                                        handlePromoteNextWaitlist(
+                                          app.seatPoolId || seatPools[0]?.id || '',
+                                          canFinalize
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                                    >
+                                      <span>{isBn ? 'পরবর্তী ভর্তি নিশ্চিত' : 'Confirm Next'}</span>
+                                    </button>
+                                  )}
+
+                                {resultsFilter === 'admitted' && conv && ap && canExport && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      exportAdmissionConfirmationPdf({
+                                        institution,
+                                        staff,
+                                        campaign: activeCampaign,
+                                        application: app,
+                                        applicant: ap,
+                                        conversion: conv,
+                                        isBn,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold cursor-pointer"
+                                  >
+                                    <Printer className="w-3.5 h-3.5" />
+                                    <span>{isBn ? 'ভর্তি সনদ PDF' : 'Confirmation PDF'}</span>
+                                  </button>
+                                )}
+
+                                {resultsFilter === 'issues' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setExpandedAppId(app.id);
+                                      setActiveTab('applications');
+                                      setAppFilter('issues');
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer"
+                                  >
+                                    {isBn ? 'সমাধান করুন' : 'Resolve'}
                                   </button>
                                 )}
                               </div>
                             </td>
                           </tr>
                         );
-                      })}
+                      });
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -1590,78 +2197,146 @@ const AdmissionEnrollment: React.FC = () => {
         </>
       ) : null}
 
-      {/* Reused Canonical Student Form in Application Mode (Zero Duplicate Forms!) */}
-      <StudentEnrollmentModal
-        isOpen={showAppFormModal}
-        onClose={() => {
-          setShowAppFormModal(false);
-          setEditingApplication(null);
-          setSmartPrefill(null);
-        }}
-        mode="application"
-        customTitle={
-          editingApplication
-            ? isBn
-              ? `আবেদন সম্পাদনা — ${editingApplication.applicationNo}`
-              : `Edit Application — ${editingApplication.applicationNo}`
-            : isBn
-              ? 'ভর্তি আবেদন ফরম (প্রাথমিক আবেদন)'
-              : 'Admission Application Form'
-        }
-        student={editingApplicantAsStudent as Student | null}
-        onSave={handleSaveApplicationFromForm}
-      />
+      {/* =====================================================================
+          MODALS & FULLSCREEN STUDIOS
+         ===================================================================== */}
+      {showCampaignModal && (
+        <CampaignPolicyModal
+          isOpen={showCampaignModal}
+          onClose={() => setShowCampaignModal(false)}
+          onCreated={async (newId) => {
+            setSelectedCampaignId(newId);
+            setActiveTab('applications');
+            await loadWorkspace(newId);
+          }}
+          isBn={isBn}
+          institution={institution}
+          admissionYears={admissionYears || []}
+          academicSessions={academicSessions || []}
+          academicClasses={academicClasses || []}
+          academicGroups={academicGroups || []}
+          academicSections={academicSections || []}
+        />
+      )}
 
-      {/* Preserved Direct Office Enrollment Modal (for institutions without a cycle configured yet) */}
-      <StudentEnrollmentModal
-        isOpen={showDirectEnrollModal}
-        onClose={() => setShowDirectEnrollModal(false)}
-        student={null}
-        onSave={(data) => {
-          const newStudent: Student = { ...data, id: Date.now().toString() } as Student;
-          addStudent(newStudent);
-          notifyStudentAdded(newStudent.nameBn || newStudent.name);
-          setShowDirectEnrollModal(false);
-        }}
-        generateId={(cls) => generateStudentId(cls, students || [])}
-      />
+      {showMethodModal && activeCampaign && (
+        <AdmissionMethodPickerModal
+          isOpen={showMethodModal}
+          onClose={() => setShowMethodModal(false)}
+          campaign={activeCampaign}
+          onAssigned={handleMethodAssigned}
+          isBn={isBn}
+        />
+      )}
 
-      <AddStudentHubModal
-        isOpen={showHubModal}
-        onClose={() => setShowHubModal(false)}
-        onExcelImportSubmit={(newStudents) => {
-          bulkAddStudents(newStudents);
-          toast.success(
-            isBn
-              ? `${toBengaliNumber(newStudents.length)} জন শিক্ষার্থীর ডাটা সফলভাবে সেভ হয়েছে!`
-              : `${newStudents.length} students imported successfully!`
-          );
-          setShowHubModal(false);
-        }}
-      />
+      {/* Concise Confirmation Dialog before Irreversible Lottery Draw */}
+      {confirmLotteryModal && activeCampaign && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xl w-full max-w-md p-5 space-y-4 text-xs"
+          >
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              {isBn ? 'লটারি ড্র নিশ্চিত করুন' : 'Confirm Auditable Lottery Draw'}
+            </h2>
+            <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isBn
+                ? `${toBengaliNumber(eligibleForSelectionCount)} জন যোগ্য আবেদনকারীর মধ্য থেকে ${toBengaliNumber(capacityStats.free)}টি খালি আসনের জন্য লটারি ড্র একবারই সম্পন্ন ও লক করা হবে। ড্র-এর পর ফলাফল পুনরায় চালানো যাবে না।`
+                : `An unbiased cryptographic draw will run once and lock for ${eligibleForSelectionCount} eligible applicants across ${capacityStats.free} available seats. It cannot be silently redrawn.`}
+            </p>
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setConfirmLotteryModal(false)}
+                className="px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                {isBn ? 'বাতিল' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => handleExecuteLottery(false)}
+                className="px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {isBn ? 'অফিস মোডে ড্র করুন' : 'Run in Office Mode'}
+              </button>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => handleExecuteLottery(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <MonitorPlay className="w-3.5 h-3.5" />
+                <span>{isBn ? 'ড্র করে লাইভ দেখান' : 'Run & Open Live Studio'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
-      <SmartImportModal
-        isOpen={showSmartModal}
-        onClose={() => setShowSmartModal(false)}
-        onImportSuccess={(parsed) => {
-          setSmartPrefill(parsed);
-          setShowSmartModal(false);
-          setShowAppFormModal(true);
-        }}
-      />
+      {/* Reused Application Intake Form (`mode="application"` — NEVER creates premature Student!) */}
+      {showAppFormModal && activeCampaign && (
+        <StudentEnrollmentModal
+          isOpen={showAppFormModal}
+          mode="application"
+          customTitle={
+            editingApplication
+              ? isBn
+                ? `আবেদন সম্পাদনা — ${editingApplication.applicationNo}`
+                : `Edit Application — ${editingApplication.applicationNo}`
+              : isBn
+                ? `নতুন ভর্তি আবেদন — ${activeCampaign.titleBn}`
+                : `New Admission Application — ${activeCampaign.titleEn}`
+          }
+          onClose={() => {
+            setShowAppFormModal(false);
+            setEditingApplication(null);
+            setSmartPrefill(null);
+          }}
+          student={editingApplicantAsStudent as Student | null}
+          onSave={handleSaveApplicationFromForm}
+        />
+      )}
 
-      <CampaignPolicyModal
-        isOpen={showCampaignModal}
-        onClose={() => setShowCampaignModal(false)}
-        onCreated={(cid) => loadWorkspace(cid)}
-        isBn={isBn}
-        admissionYears={admissionYears || []}
-        academicSessions={academicSessions || []}
-        academicClasses={academicClasses || []}
-        academicGroups={academicGroups || []}
-        academicSections={academicSections || []}
-      />
+      {/* Compact Single Admission Confirmation Modal */}
+      {finalizingTarget && activeCampaign && (
+        <FinalizeAdmissionModal
+          isOpen={Boolean(finalizingTarget)}
+          onClose={() => setFinalizingTarget(null)}
+          onFinalized={async () => {
+            setFinalizingTarget(null);
+            await loadWorkspace();
+          }}
+          campaign={activeCampaign}
+          application={finalizingTarget.application}
+          applicant={finalizingTarget.applicant}
+          offer={finalizingTarget.offer}
+          academicClasses={academicClasses || []}
+          academicSections={academicSections || []}
+          academicGroups={academicGroups || []}
+          academicSessions={academicSessions || []}
+          isBn={isBn}
+        />
+      )}
 
+      {/* Bulk Confirmation Modal with Per-Applicant Truthful Reporting */}
+      {bulkConfirmIds && activeCampaign && (
+        <BulkConfirmAdmissionModal
+          isOpen={Boolean(bulkConfirmIds)}
+          onClose={() => setBulkConfirmIds(null)}
+          onCompleted={async () => {
+            setSelectedAppIds([]);
+            await loadWorkspace();
+          }}
+          campaign={activeCampaign}
+          applicationIds={bulkConfirmIds}
+          freeSeats={capacityStats.free}
+          isBn={isBn}
+        />
+      )}
+
+      {/* Read-Only Fullscreen Live Draw Studio */}
       {liveDrawRun && activeCampaign && (
         <LotteryLiveDrawStudio
           isOpen={Boolean(liveDrawRun)}
@@ -1673,20 +2348,67 @@ const AdmissionEnrollment: React.FC = () => {
         />
       )}
 
-      {finalizingTarget && activeCampaign && (
-        <FinalizeAdmissionModal
-          isOpen={Boolean(finalizingTarget)}
-          onClose={() => setFinalizingTarget(null)}
-          onFinalized={loadWorkspace}
-          campaign={activeCampaign}
-          application={finalizingTarget.application}
-          applicant={finalizingTarget.applicant}
-          offer={finalizingTarget.offer}
-          academicClasses={academicClasses || []}
-          academicSections={academicSections || []}
-          academicGroups={academicGroups || []}
-          academicSessions={academicSessions || []}
-          isBn={isBn}
+      {/* Smart Fill & Bulk Import Preservation */}
+      {showSmartModal && (
+        <SmartImportModal
+          isOpen={showSmartModal}
+          onClose={() => setShowSmartModal(false)}
+          onImport={(data) => {
+            setSmartPrefill(data);
+            setShowSmartModal(false);
+            setShowAppFormModal(true);
+          }}
+        />
+      )}
+
+      {showHubModal && (
+        <AddStudentHubModal
+          isOpen={showHubModal}
+          onClose={() => setShowHubModal(false)}
+          onExcelImportSubmit={async (importedList) => {
+            const existing = [...students];
+            const toAdd: Student[] = [];
+            for (const s of importedList) {
+              const sid =
+                s.studentId ||
+                generateStudentId(s.class || '6', [...existing, ...toAdd], {
+                  year: s.year,
+                  session: s.session,
+                  roll: s.roll,
+                  academicClasses,
+                });
+              toAdd.push({ ...s, studentId: sid } as Student);
+            }
+            await bulkAddStudents(toAdd);
+            setShowHubModal(false);
+            toast.success(
+              isBn
+                ? `${toBengaliNumber(toAdd.length)} জন শিক্ষার্থী সফলভাবে ইমপোর্ট হয়েছে।`
+                : `${toAdd.length} student(s) imported successfully.`
+            );
+          }}
+        />
+      )}
+
+      {/* Legacy Direct Enrollment Fallback (only when no Admission Campaign exists yet) */}
+      {showDirectEnrollModal && (
+        <StudentEnrollmentModal
+          isOpen={showDirectEnrollModal}
+          mode="enrollment"
+          onClose={() => setShowDirectEnrollModal(false)}
+          onSave={async (data) => {
+            const sid =
+              data.studentId ||
+              generateStudentId(data.class || '6', students, {
+                year: data.year,
+                session: data.session,
+                roll: data.roll,
+                academicClasses,
+              });
+            await addStudent({ ...data, studentId: sid } as Student);
+            notifyStudentAdded(data.nameBn || data.name || '');
+            setShowDirectEnrollModal(false);
+          }}
         />
       )}
     </div>

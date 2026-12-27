@@ -16,11 +16,42 @@ export type AdmissionInstitutionLevel =
   | 'technical_higher';
 
 export type AdmissionSelectionMode =
+  | 'pending'
   | 'direct'
   | 'tc_transfer'
   | 'admission_test'
   | 'local_lottery'
   | 'official_import';
+
+/** The four visible admission methods exposed to office users (TC transfer is supported under Direct Admission) */
+export type AdmissionVisibleMethod =
+  | 'direct'
+  | 'local_lottery'
+  | 'admission_test'
+  | 'official_import';
+
+export interface AdmissionApplicationIssue {
+  code: 'duplicate' | 'tc_pending' | 'tc_rejected' | 'needs_correction' | 'ineligible' | 'missing_docs' | 'method_pending';
+  severity: 'error' | 'warning';
+  labelBn: string;
+  labelEn: string;
+}
+
+export interface BulkAdmissionItemResult {
+  applicationId: string;
+  applicationNo: string;
+  applicantName: string;
+  status: 'admitted' | 'verified' | 'skipped' | 'failed';
+  studentId?: string;
+  classRoll?: string;
+  reason?: string;
+}
+
+export interface BulkAdmissionResult {
+  succeeded: BulkAdmissionItemResult[];
+  skipped: BulkAdmissionItemResult[];
+  failed: BulkAdmissionItemResult[];
+}
 
 export type AdmissionPolicyStatus = 'draft' | 'approved' | 'frozen' | 'closed';
 
