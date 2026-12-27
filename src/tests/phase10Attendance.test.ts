@@ -3,9 +3,26 @@ import 'fake-indexeddb/auto';
 import { db } from '../db/database';
 import { markAttendance, getAttendanceByDate, getStaffAttendance } from '../services/hrService';
 import { AttendanceStatus } from '../types/staffHr';
+import { useAuthStore } from '../store/useAuthStore';
 
 describe('Phase 10: Employment Leave & Dated Attendance', () => {
   beforeAll(async () => {
+    useAuthStore.setState({
+      isAuthenticated: true,
+      isOnboarded: true,
+      activeRole: 'super_admin',
+      currentUser: {
+        id: 'usr_hr_admin',
+        username: 'hr_admin',
+        name: 'HR Admin',
+        role: 'super_admin',
+        isActive: true,
+        passHash: '',
+        salt: '',
+        mustChangePassword: false,
+      },
+      sessionExpiresAt: Date.now() + 3600_000,
+    });
     await db.staffAttendance.clear();
     await db.employmentTerms.clear();
     await db.staff.clear();

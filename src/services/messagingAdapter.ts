@@ -1,5 +1,5 @@
 import { MessageQueueRecord } from '../types';
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { useAppStore } from '../store/useAppStore';
 
 export interface MessagingProvider {

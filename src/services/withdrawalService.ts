@@ -8,7 +8,7 @@
  * - Preservation of student master & historical records (withdrawal is a lifecycle state transition, never deletion).
  */
 
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { assertPermission } from '../security/guard';

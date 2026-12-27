@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { db } from '../db/database';
+import { DatabaseProvider } from '../db/DatabaseProvider';
 import { StudentAttendance } from '../types';
 
 interface StudentAttendanceStore {
@@ -18,16 +18,13 @@ export const useStudentAttendanceStore = create<StudentAttendanceStore>((set, ge
   loadAttendance: async (classId, sectionId, date) => {
     set({ loading: true, error: null });
     try {
-      const records = await db
-        .table<StudentAttendance>('studentAttendance')
-        .where('date')
-        .equals(date)
-        .filter((r) => {
-          if (r.classId !== classId) return false;
-          if (!sectionId || sectionId === 'all') return true;
-          return !r.sectionId || r.sectionId === 'all' || r.sectionId === sectionId;
-        })
-        .toArray();
+      const allRecords = await DatabaseProvider.getAll<StudentAttendance>('studentAttendance');
+      const records = (allRecords || []).filter((r) => {
+        if (r.date !== date) return false;
+        if (r.classId !== classId) return false;
+        if (!sectionId || sectionId === 'all') return true;
+        return !r.sectionId || r.sectionId === 'all' || r.sectionId === sectionId;
+      });
       set({ attendanceRecords: records, loading: false });
     } catch (error) {
       console.error('Failed to load attendance:', error);
@@ -38,9 +35,7 @@ export const useStudentAttendanceStore = create<StudentAttendanceStore>((set, ge
   saveAttendance: async (records) => {
     set({ loading: true, error: null });
     try {
-      await db.transaction('rw', db.table('studentAttendance'), async () => {
-        await db.table('studentAttendance').bulkPut(records);
-      });
+      await DatabaseProvider.bulkInsertOrReplace('studentAttendance', records);
 
       const current = get().attendanceRecords;
       const updated = [...current];

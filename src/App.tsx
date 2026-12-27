@@ -16,7 +16,6 @@ import Dashboard from './pages/Dashboard';
 import Layout from './components/Layout';
 import { RouteLoadingFallback } from './components/common/RouteLoadingFallback';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { migrateZustandToDexie } from './db/database';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { useSystemFontSync } from './hooks/useSystemFontSync';
 import { useUiPreferencesSync } from './hooks/useUiPreferencesSync';

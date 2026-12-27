@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useLiveCanonicalQuery as useLiveQuery } from '../../../hooks/useCanonicalQuery';
 import {
   ArrowLeft,
   Bookmark,
@@ -14,7 +14,7 @@ import {
   Trash2,
   UserCheck,
 } from 'lucide-react';
-import { db } from '../../../db/database';
+import { canonicalDb as db } from '../../../db/canonicalClient';
 import { AdmitCard } from '../../../pages/exam/AdmitCard';
 import { ExamRoutine } from '../../../pages/exam/ExamRoutine';
 import { SeatPlanning } from '../../../pages/exam/SeatPlanning';

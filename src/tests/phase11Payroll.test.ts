@@ -3,9 +3,26 @@ import 'fake-indexeddb/auto';
 import { db } from '../db/database';
 import { createPayrollRun, approveAndAccruePayroll, disburseSalary } from '../services/payrollService';
 import { markAttendance } from '../services/hrService';
+import { useAuthStore } from '../store/useAuthStore';
 
 describe('Phase 11: Payroll calculation and disbursement', () => {
   beforeAll(async () => {
+    useAuthStore.setState({
+      isAuthenticated: true,
+      isOnboarded: true,
+      activeRole: 'super_admin',
+      currentUser: {
+        id: 'usr_pay_admin',
+        username: 'pay_admin',
+        name: 'Payroll Admin',
+        role: 'super_admin',
+        isActive: true,
+        passHash: '',
+        salt: '',
+        mustChangePassword: false,
+      },
+      sessionExpiresAt: Date.now() + 3600_000,
+    });
     await db.payrollDisbursements.clear();
     await db.payrollSlips.clear();
     await db.payrollRuns.clear();

@@ -1,91 +1,4 @@
 import { generateId } from '../utils/generateId';
-
-async function bridgeToDoubleEntry(tx) {
-  try {
-    const periodId = 'fp_' + new Date().getFullYear();
-    if (tx.type === 'expense') {
-      const jrnId = generateId('jrn_');
-      await db.journals.add({
-        id: jrnId,
-        voucherNo: tx.voucherNo || `JV-EXP-${Date.now()}`,
-        date: tx.date,
-        periodId: periodId,
-        description: tx.title,
-        type: 'manual',
-        referenceId: tx.id,
-        status: 'posted'
-      });
-      await db.journalLines.bulkAdd([
-        { id: generateId('jrnl_'), journalId: jrnId, accountId: 'acc_general_expense', debitMinor: tx.amount * 100, creditMinor: 0 },
-        { id: generateId('jrnl_'), journalId: jrnId, accountId: 'acc_cash', debitMinor: 0, creditMinor: tx.amount * 100 }
-      ]);
-    } else if (tx.type === 'income') {
-      if (tx.studentId) {
-        // Create invoice and receipt
-        const amountMinor = tx.amount * 100;
-        const invId = generateId('inv_');
-        await db.invoices.add({
-          id: invId,
-          invoiceNo: `INV-BRG-${Date.now()}`,
-          studentId: tx.studentId,
-          date: tx.date,
-          dueDate: tx.date,
-          periodId: periodId,
-          totalAmountMinor: amountMinor,
-          status: 'posted'
-        });
-        await db.invoiceLines.add({ id: generateId('invl_'), invoiceId: invId, feeHeadId: 'fh_tuition', amountMinor });
-        
-        const recId = generateId('rec_');
-        await db.receipts.add({
-          id: recId,
-          receiptNo: `REC-BRG-${Date.now()}`,
-          studentId: tx.studentId,
-          date: tx.date,
-          amountMinor,
-          paymentMethod: tx.paymentMethod || 'cash',
-          accountId: 'acc_cash',
-          status: 'posted'
-        });
-        await db.receiptAllocations.add({ id: generateId('reca_'), receiptId: recId, invoiceId: invId, amountMinor });
-
-        // Journals
-        const invJrnId = generateId('jrn_');
-        await db.journals.add({ id: invJrnId, voucherNo: `JV-INV-${invId}`, date: tx.date, periodId, description: 'Bridge Invoice', type: 'invoice', referenceId: invId, status: 'posted' });
-        await db.journalLines.bulkAdd([
-          { id: generateId('jrnl_'), journalId: invJrnId, accountId: 'acc_ar', debitMinor: amountMinor, creditMinor: 0 },
-          { id: generateId('jrnl_'), journalId: invJrnId, accountId: 'acc_tuition', debitMinor: 0, creditMinor: amountMinor }
-        ]);
-
-        const recJrnId = generateId('jrn_');
-        await db.journals.add({ id: recJrnId, voucherNo: `JV-REC-${recId}`, date: tx.date, periodId, description: 'Bridge Receipt', type: 'receipt', referenceId: recId, status: 'posted' });
-        await db.journalLines.bulkAdd([
-          { id: generateId('jrnl_'), journalId: recJrnId, accountId: 'acc_cash', debitMinor: amountMinor, creditMinor: 0 },
-          { id: generateId('jrnl_'), journalId: recJrnId, accountId: 'acc_ar', debitMinor: 0, creditMinor: amountMinor }
-        ]);
-      } else {
-        const jrnId = generateId('jrn_');
-        await db.journals.add({
-          id: jrnId,
-          voucherNo: tx.voucherNo || `JV-INC-${Date.now()}`,
-          date: tx.date,
-          periodId: periodId,
-          description: tx.title,
-          type: 'manual',
-          referenceId: tx.id,
-          status: 'posted'
-        });
-        await db.journalLines.bulkAdd([
-          { id: generateId('jrnl_'), journalId: jrnId, accountId: 'acc_cash', debitMinor: tx.amount * 100, creditMinor: 0 },
-          { id: generateId('jrnl_'), journalId: jrnId, accountId: 'acc_tuition', debitMinor: 0, creditMinor: tx.amount * 100 }
-        ]);
-      }
-    }
-  } catch (e) {
-    console.error('Failed to bridge transaction to double-entry ledger:', e);
-  }
-}
-
 import { create } from 'zustand';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { assertPermission, isSecurityBypassEnabled } from '../security/guard';
@@ -147,66 +60,144 @@ import { defaultExamTerms, defaultSubjects, defaultGradingRules, defaultAdmitCar
 import { defaultMasterSubjects, defaultCurriculums, defaultCurriculumMappings, defaultCurriculumId, ensureNctb2025CurriculumSeed, computeCanonicalCurriculumMappingKey, deduplicateCurriculumMappings } from '../data/defaultCurriculumData';
 import { getInstitutionProfile, INSTITUTION_PROFILE_SCHEMA_VERSION, buildClassesForInstitutionProfile } from '../constants/institutionProfiles';
 import { asyncNonBlockingStorage, storageQueueManager, StorageStatus, createSafeJsonStorage } from './asyncStorage';
-import { 
- syncStudentToDexie, 
- syncStudentsToDexie, 
- deleteStudentFromDexie, 
- deleteStudentsFromDexie,
- syncExamResultsToDexie,
- deleteExamResultsFromDexie,
- syncStaffToDexie,
- syncStaffMemberToDexie,
- deleteStaffMemberFromDexie,
- deleteStaffFromDexie,
- syncClassesToDexie,
- syncClassToDexie,
- deleteClassFromDexie,
- syncGroupsToDexie,
- syncGroupToDexie,
- deleteGroupFromDexie,
- syncSectionsToDexie,
- syncSectionToDexie,
- deleteSectionFromDexie,
- syncSessionsToDexie,
- syncSessionToDexie,
- deleteSessionFromDexie,
- syncAdmissionYearsToDexie,
- syncAdmissionYearToDexie,
- deleteAdmissionYearFromDexie,
- syncTestimonialToDexie,
- syncTestimonialsToDexie,
- deleteTestimonialFromDexie,
- syncCurriculumsToDexie,
- syncCurriculumMappingsToDexie,
- deleteCurriculumMappingFromDexie,
- clearCurriculumMappingTombstones,
- readLocalCurriculumTombstonesSync,
- readLocalExamResultTombstonesSync,
- syncMasterSubjectsToDexie,
- syncExamRoutinesToDexie,
- syncClassTeacherAssignmentsToDexie,
- syncSubjectTeacherAssignmentsToDexie,
- syncPayrollSheetsToDexie,
- syncFinancialTransactionsToDexie,
- syncFinancialTransactionToDexie,
- deleteFinancialTransactionFromDexie,
- syncFollowupCampaignToDexie,
- syncFollowupCampaignsToDexie,
- deleteFollowupCampaignFromDexie,
- syncFollowupTeamToDexie,
- syncFollowupTeamsToDexie,
- deleteFollowupTeamFromDexie,
- syncFollowupAssignmentToDexie,
- syncFollowupAssignmentsToDexie,
- deleteFollowupAssignmentFromDexie,
- syncFollowupVisitToDexie,
- syncFollowupVisitsToDexie,
- deleteFollowupVisitFromDexie,
- db,
- clearAllDexieTables,
- syncEducationPolicyMasterToDexie,
- syncInstitutionActivationsToDexie
-} from '../db/database';
+import {
+  persistExamResults,
+  deleteExamResults,
+  deleteCurriculumMapping,
+  clearCurriculumMappingTombstones,
+  persistEducationPolicyMaster,
+  persistInstitutionActivations,
+  readLocalCurriculumTombstonesSync,
+  readLocalExamResultTombstonesSync,
+  clearAuthoritativeLocalCacheOnReset,
+} from '../db/canonicalPersistence';
+
+async function bridgeToDoubleEntry(tx: any) {
+  try {
+    const periodId = 'fp_' + new Date().getFullYear();
+    if (tx.type === 'expense') {
+      const jrnId = generateId('jrn_');
+      await DatabaseProvider.transaction([
+        {
+          type: 'put',
+          domain: 'journals',
+          payload: {
+            id: jrnId,
+            voucherNo: tx.voucherNo || `JV-EXP-${Date.now()}`,
+            date: tx.date,
+            periodId,
+            description: tx.title,
+            type: 'manual',
+            referenceId: tx.id,
+            status: 'posted',
+          },
+        },
+        {
+          type: 'bulkPut',
+          domain: 'journalLines',
+          payload: [
+            { id: generateId('jrnl_'), journalId: jrnId, accountId: 'acc_general_expense', debitMinor: tx.amount * 100, creditMinor: 0 },
+            { id: generateId('jrnl_'), journalId: jrnId, accountId: 'acc_cash', debitMinor: 0, creditMinor: tx.amount * 100 },
+          ],
+        },
+      ]);
+    } else if (tx.type === 'income') {
+      if (tx.studentId) {
+        const amountMinor = tx.amount * 100;
+        const invId = generateId('inv_');
+        const recId = generateId('rec_');
+        const invJrnId = generateId('jrn_');
+        const recJrnId = generateId('jrn_');
+        await DatabaseProvider.transaction([
+          {
+            type: 'put',
+            domain: 'invoices',
+            payload: {
+              id: invId,
+              invoiceNo: `INV-BRG-${Date.now()}`,
+              studentId: tx.studentId,
+              date: tx.date,
+              dueDate: tx.date,
+              periodId,
+              totalAmountMinor: amountMinor,
+              status: 'posted',
+            },
+          },
+          {
+            type: 'put',
+            domain: 'invoiceLines',
+            payload: { id: generateId('invl_'), invoiceId: invId, feeHeadId: 'fh_tuition', amountMinor },
+          },
+          {
+            type: 'put',
+            domain: 'receipts',
+            payload: {
+              id: recId,
+              receiptNo: `REC-BRG-${Date.now()}`,
+              studentId: tx.studentId,
+              date: tx.date,
+              amountMinor,
+              paymentMethod: tx.paymentMethod || 'cash',
+              accountId: 'acc_cash',
+              status: 'posted',
+            },
+          },
+          {
+            type: 'put',
+            domain: 'receiptAllocations',
+            payload: { id: generateId('reca_'), receiptId: recId, invoiceId: invId, amountMinor },
+          },
+          {
+            type: 'bulkPut',
+            domain: 'journals',
+            payload: [
+              { id: invJrnId, voucherNo: `JV-INV-${invId}`, date: tx.date, periodId, description: 'Bridge Invoice', type: 'invoice', referenceId: invId, status: 'posted' },
+              { id: recJrnId, voucherNo: `JV-REC-${recId}`, date: tx.date, periodId, description: 'Bridge Receipt', type: 'receipt', referenceId: recId, status: 'posted' },
+            ],
+          },
+          {
+            type: 'bulkPut',
+            domain: 'journalLines',
+            payload: [
+              { id: generateId('jrnl_'), journalId: invJrnId, accountId: 'acc_ar', debitMinor: amountMinor, creditMinor: 0 },
+              { id: generateId('jrnl_'), journalId: invJrnId, accountId: 'acc_tuition', debitMinor: 0, creditMinor: amountMinor },
+              { id: generateId('jrnl_'), journalId: recJrnId, accountId: 'acc_cash', debitMinor: amountMinor, creditMinor: 0 },
+              { id: generateId('jrnl_'), journalId: recJrnId, accountId: 'acc_ar', debitMinor: 0, creditMinor: amountMinor },
+            ],
+          },
+        ]);
+      } else {
+        const jrnId = generateId('jrn_');
+        await DatabaseProvider.transaction([
+          {
+            type: 'put',
+            domain: 'journals',
+            payload: {
+              id: jrnId,
+              voucherNo: tx.voucherNo || `JV-INC-${Date.now()}`,
+              date: tx.date,
+              periodId,
+              description: tx.title,
+              type: 'manual',
+              referenceId: tx.id,
+              status: 'posted',
+            },
+          },
+          {
+            type: 'bulkPut',
+            domain: 'journalLines',
+            payload: [
+              { id: generateId('jrnl_'), journalId: jrnId, accountId: 'acc_cash', debitMinor: tx.amount * 100, creditMinor: 0 },
+              { id: generateId('jrnl_'), journalId: jrnId, accountId: 'acc_tuition', debitMinor: 0, creditMinor: tx.amount * 100 },
+            ],
+          },
+        ]);
+      }
+    }
+  } catch (e) {
+    console.error('Failed to bridge transaction to double-entry ledger:', e);
+  }
+}
 import { safePersist } from '../db/persistenceLog';
 import { APP_VERSION } from '../version';
 import { ALL_INSTITUTION_PROFILES } from '../constants/institutionProfiles';
@@ -1349,66 +1340,66 @@ export const useAppStore = create<AppState>()(
 
   followupCampaigns: [],
   addFollowupCampaign: (campaign) => {
-    safePersist('followup', 'addFollowupCampaign', syncFollowupCampaignToDexie(campaign));
+    safePersist('followup', 'addFollowupCampaign', DatabaseProvider.insertOrReplace('followupCampaigns', campaign));
     set((state) => ({ followupCampaigns: [...(state.followupCampaigns || []), campaign] }));
   },
   updateFollowupCampaign: (id, campaign) => {
     set((state) => {
       const updated = (state.followupCampaigns || []).map((c) => (c.id === id ? { ...c, ...campaign } : c));
       const target = updated.find((c) => c.id === id);
-      if (target) safePersist('followup', 'updateFollowupCampaign', syncFollowupCampaignToDexie(target));
+      if (target) safePersist('followup', 'updateFollowupCampaign', DatabaseProvider.insertOrReplace('followupCampaigns', target));
       return { followupCampaigns: updated };
     });
   },
   deleteFollowupCampaign: (id) => {
-    safePersist('followup', 'deleteFollowupCampaign', deleteFollowupCampaignFromDexie(id));
+    safePersist('followup', 'deleteFollowupCampaign', DatabaseProvider.delete('followupCampaigns', id));
     set((state) => ({ followupCampaigns: (state.followupCampaigns || []).filter((c) => c.id !== id) }));
   },
 
   followupTeams: [],
   addFollowupTeam: (team) => {
-    safePersist('followup', 'addFollowupTeam', syncFollowupTeamToDexie(team));
+    safePersist('followup', 'addFollowupTeam', DatabaseProvider.insertOrReplace('followupTeams', team));
     set((state) => ({ followupTeams: [...(state.followupTeams || []), team] }));
   },
   updateFollowupTeam: (id, team) => {
     set((state) => {
       const updated = (state.followupTeams || []).map((t) => (t.id === id ? { ...t, ...team } : t));
       const target = updated.find((t) => t.id === id);
-      if (target) safePersist('followup', 'updateFollowupTeam', syncFollowupTeamToDexie(target));
+      if (target) safePersist('followup', 'updateFollowupTeam', DatabaseProvider.insertOrReplace('followupTeams', target));
       return { followupTeams: updated };
     });
   },
   deleteFollowupTeam: (id) => {
-    safePersist('followup', 'deleteFollowupTeam', deleteFollowupTeamFromDexie(id));
+    safePersist('followup', 'deleteFollowupTeam', DatabaseProvider.delete('followupTeams', id));
     set((state) => ({ followupTeams: (state.followupTeams || []).filter((t) => t.id !== id) }));
   },
 
   followupAssignments: [],
   addFollowupAssignment: (assignment) => {
-    safePersist('followup', 'addFollowupAssignment', syncFollowupAssignmentToDexie(assignment));
+    safePersist('followup', 'addFollowupAssignment', DatabaseProvider.insertOrReplace('followupAssignments', assignment));
     set((state) => ({ followupAssignments: [...(state.followupAssignments || []), assignment] }));
   },
   updateFollowupAssignment: (id, assignment) => {
     set((state) => {
       const updated = (state.followupAssignments || []).map((a) => (a.id === id ? { ...a, ...assignment } : a));
       const target = updated.find((a) => a.id === id);
-      if (target) safePersist('followup', 'updateFollowupAssignment', syncFollowupAssignmentToDexie(target));
+      if (target) safePersist('followup', 'updateFollowupAssignment', DatabaseProvider.insertOrReplace('followupAssignments', target));
       return { followupAssignments: updated };
     });
   },
   deleteFollowupAssignment: (id) => {
-    safePersist('followup', 'deleteFollowupAssignment', deleteFollowupAssignmentFromDexie(id));
+    safePersist('followup', 'deleteFollowupAssignment', DatabaseProvider.delete('followupAssignments', id));
     set((state) => ({ followupAssignments: (state.followupAssignments || []).filter((a) => a.id !== id) }));
   },
   bulkAddFollowupAssignments: (assignments) => {
-    safePersist('followup', 'bulkAddFollowupAssignments', syncFollowupAssignmentsToDexie(assignments));
+    safePersist('followup', 'bulkAddFollowupAssignments', DatabaseProvider.bulkInsertOrReplace('followupAssignments', assignments));
     set((state) => ({ followupAssignments: [...(state.followupAssignments || []), ...assignments] }));
   },
 
   
   followupVisits: [],
   addFollowupVisit: (visit) => {
-    safePersist('followup', 'addFollowupVisit', syncFollowupVisitToDexie(visit));
+    safePersist('followup', 'addFollowupVisit', DatabaseProvider.insertOrReplace('followupVisits', visit));
     set((state) => ({ followupVisits: [...(state.followupVisits || []), visit] }));
   },
   completeFollowupVisitAtomic: (visit, assignmentId) => {
@@ -1434,11 +1425,11 @@ export const useAppStore = create<AppState>()(
       };
       
       // We asynchronously write to Dexie for the queue
-      syncFollowupVisitToDexie(visit).catch(() => {});
+      DatabaseProvider.insertOrReplace('followupVisits', visit).catch(() => {});
       
       const targetAssignment = updatedAssignments.find(a => a.id === assignmentId);
       if (targetAssignment) {
-        syncFollowupAssignmentToDexie(targetAssignment).catch(() => {});
+        DatabaseProvider.insertOrReplace('followupAssignments', targetAssignment).catch(() => {});
       }
 
       return {
@@ -1452,12 +1443,12 @@ export const useAppStore = create<AppState>()(
     set((state) => {
       const updated = (state.followupVisits || []).map((v) => (v.id === id ? { ...v, ...visit } : v));
       const target = updated.find((v) => v.id === id);
-      if (target) safePersist('followup', 'updateFollowupVisit', syncFollowupVisitToDexie(target));
+      if (target) safePersist('followup', 'updateFollowupVisit', DatabaseProvider.insertOrReplace('followupVisits', target));
       return { followupVisits: updated };
     });
   },
   deleteFollowupVisit: (id) => {
-    safePersist('followup', 'deleteFollowupVisit', deleteFollowupVisitFromDexie(id));
+    safePersist('followup', 'deleteFollowupVisit', DatabaseProvider.delete('followupVisits', id));
     set((state) => ({ followupVisits: (state.followupVisits || []).filter((v) => v.id !== id) }));
   },
 
@@ -1506,8 +1497,7 @@ export const useAppStore = create<AppState>()(
       if (!hasExistingStudents) {
         const profileClasses = buildClassesForInstitutionProfile(profile, activeWings);
         patch.academicClasses = profileClasses;
-        syncClassesToDexie(profileClasses).catch(() => {});
-        DatabaseProvider.saveSettings('academicClasses', profileClasses).catch(() => {});
+        DatabaseProvider.replaceAll('academicClasses', profileClasses).catch(() => {});
       }
     }
 
@@ -1544,16 +1534,16 @@ export const useAppStore = create<AppState>()(
       patch.curriculumMappings = curriculumActivated.curriculumMappings;
       patch.subjects = curriculumActivated.subjects;
 
-      syncCurriculumsToDexie(curriculumActivated.curriculums).catch(() => {});
-      syncMasterSubjectsToDexie(curriculumActivated.masterSubjects).catch(() => {});
-      syncCurriculumMappingsToDexie(curriculumActivated.curriculumMappings).catch(() => {});
-      syncEducationPolicyMasterToDexie({
+      DatabaseProvider.replaceAll('curriculums', curriculumActivated.curriculums).catch(() => {});
+      DatabaseProvider.replaceAll('masterSubjects', curriculumActivated.masterSubjects).catch(() => {});
+      DatabaseProvider.replaceAll('curriculumMappings', curriculumActivated.curriculumMappings).catch(() => {});
+      persistEducationPolicyMaster({
         policies: POLICY_REGULATIONS,
         profiles: [...ALL_INSTITUTION_PROFILES],
         designations: GLOBAL_DESIGNATION_MASTER,
         mappings: GLOBAL_DESIGNATION_SUBJECT_MAPPINGS,
       }).catch(() => {});
-      syncInstitutionActivationsToDexie({
+      persistInstitutionActivations({
         institutionId,
         designationActivations: activated.designationActivations,
         subjectActivations: activated.subjectActivations,
@@ -2054,8 +2044,7 @@ export const useAppStore = create<AppState>()(
 
  DatabaseProvider.saveSettings(String(stateKey), updatedList).catch(() => {});
  if (studentsChanged) {
- safePersist('students', 'sync', syncStudentsToDexie(updatedStudents));
- DatabaseProvider.bulkInsertOrReplace('students', updatedStudents).catch(() => {});
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', updatedStudents));
  }
 
  return {
@@ -2456,8 +2445,8 @@ export const useAppStore = create<AppState>()(
  });
 
  // Async sync to Dexie
- safePersist('students', 'sync', syncStudentsToDexie(repairedStudents));
- safePersist('examResults', 'sync', syncExamResultsToDexie(validExamResults));
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', repairedStudents));
+ safePersist('examResults', 'sync', persistExamResults(validExamResults));
 
  return {
  masterGenders: newGenders,
@@ -2570,8 +2559,7 @@ export const useAppStore = create<AppState>()(
  houseNames: houseSync.list,
  locations: state.learnedLocations,
  });
- safePersist('students', 'sync', syncStudentToDexie(linked));
- DatabaseProvider.insertOrReplace('students', linked).catch(e => console.warn('Desktop student sync error:', e));
+ safePersist('students', 'sync', DatabaseProvider.insertOrReplace('students', linked));
 
  const isBnLang = state.language !== 'en';
  const reciprocal = applyReciprocalSiblings(
@@ -2581,8 +2569,7 @@ export const useAppStore = create<AppState>()(
  isBnLang
  );
  reciprocal.touchedSiblings.forEach((sib) => {
- safePersist('students', 'sync', syncStudentToDexie(sib));
- DatabaseProvider.insertOrReplace('students', sib).catch(e => console.warn('Desktop reciprocal sibling sync error:', e));
+ safePersist('students', 'sync', DatabaseProvider.insertOrReplace('students', sib));
  });
 
  return {
@@ -2692,8 +2679,7 @@ export const useAppStore = create<AppState>()(
  locations: state.learnedLocations,
  });
  updatedTarget = linked;
- safePersist('students', 'sync', syncStudentToDexie(linked));
- DatabaseProvider.insertOrReplace('students', linked).catch(e => console.warn('Desktop student sync error:', e));
+ safePersist('students', 'sync', DatabaseProvider.insertOrReplace('students', linked));
  return linked;
  }
  return s;
@@ -2705,8 +2691,7 @@ export const useAppStore = create<AppState>()(
  const reciprocal = applyReciprocalSiblings(updatedStudents, updatedTarget, previousTarget, isBnLang);
  finalStudents = reciprocal.students;
  reciprocal.touchedSiblings.forEach((sib) => {
- safePersist('students', 'sync', syncStudentToDexie(sib));
- DatabaseProvider.insertOrReplace('students', sib).catch(e => console.warn('Desktop reciprocal sibling sync error:', e));
+ safePersist('students', 'sync', DatabaseProvider.insertOrReplace('students', sib));
  });
  }
 
@@ -2719,8 +2704,7 @@ export const useAppStore = create<AppState>()(
  },
  deleteStudent: (id) => {
  assertPermission('students:delete', 'Delete Student');
- safePersist('students', 'delete', deleteStudentFromDexie(id));
- DatabaseProvider.delete('students', id).catch(e => console.warn('Desktop student delete error:', e));
+ safePersist('students', 'delete', DatabaseProvider.delete('students', id));
  set((state) => {
  const nextScholarships = (state.scholarships || []).filter((r) => r.studentId !== id);
  const nextExamResults = (state.examResults || []).filter((r) => r.studentId !== id);
@@ -2731,8 +2715,7 @@ export const useAppStore = create<AppState>()(
  const isBnLang = state.language !== 'en';
  const cleaned = removeReciprocalSiblingsOnDelete(state.students || [], id, isBnLang);
  cleaned.touchedSiblings.forEach((sib) => {
- safePersist('students', 'sync', syncStudentToDexie(sib));
- DatabaseProvider.insertOrReplace('students', sib).catch(e => console.warn('Desktop reciprocal sibling cleanup error:', e));
+ safePersist('students', 'sync', DatabaseProvider.insertOrReplace('students', sib));
  });
 
  return {
@@ -2767,8 +2750,7 @@ export const useAppStore = create<AppState>()(
  houseNames: state.masterHouseNames,
  locations: state.learnedLocations,
  }));
- safePersist('students', 'sync', syncStudentsToDexie(linked));
- DatabaseProvider.bulkInsertOrReplace('students', linked).catch(e => console.warn('Desktop bulk student sync error:', e));
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', linked));
  return { students: [...linked, ...(state.students || [])] };
  });
  },
@@ -2803,8 +2785,7 @@ export const useAppStore = create<AppState>()(
  }
  return s;
  });
- safePersist('students', 'sync', syncStudentsToDexie(newStudents));
- DatabaseProvider.bulkInsertOrReplace('students', newStudents).catch(e => console.warn('Desktop bulk student update error:', e));
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', newStudents));
  return { students: newStudents };
  });
  },
@@ -3144,8 +3125,7 @@ export const useAppStore = create<AppState>()(
 
  bulkDeleteStudents: (ids: string[]) => {
  assertPermission('students:delete', 'Bulk Delete Students');
- safePersist('students', 'delete', deleteStudentsFromDexie(ids));
- DatabaseProvider.bulkDelete('students', ids).catch(e => console.warn('Desktop bulk student delete error:', e));
+ safePersist('students', 'delete', DatabaseProvider.bulkDelete('students', ids));
  set((state) => {
  const idSet = new Set(ids);
  const nextScholarships = (state.scholarships || []).filter((r) => !idSet.has(r.studentId));
@@ -3166,8 +3146,7 @@ export const useAppStore = create<AppState>()(
  staff: initialSampleStaff,
  addStaffMember: (member) => {
  assertPermission('hr:manage_staff', 'Add Staff Member');
- safePersist('staff', 'sync', syncStaffMemberToDexie(member));
- DatabaseProvider.insertOrReplace('staff', member).catch(e => console.warn('Desktop staff sync error:', e));
+ safePersist('staff', 'sync', DatabaseProvider.insertOrReplace('staff', member));
  set((state) => ({ staff: [member, ...(state.staff || [])] }));
  },
  updateStaffMember: (id, data) => {
@@ -3176,32 +3155,28 @@ export const useAppStore = create<AppState>()(
  const updated = (state.staff || []).map((m) => (m.id === id ? { ...m, ...data } : m));
  const target = updated.find(m => m.id === id);
  if (target) {
-   safePersist('staff', 'sync', syncStaffMemberToDexie(target));
-   DatabaseProvider.insertOrReplace('staff', target).catch(e => console.warn('Desktop staff sync error:', e));
+   safePersist('staff', 'sync', DatabaseProvider.insertOrReplace('staff', target));
  }
  return { staff: updated };
  });
  },
  deleteStaffMember: (id) => {
  assertPermission('hr:manage_staff', 'Delete Staff Member');
- safePersist('staff', 'delete', deleteStaffMemberFromDexie(id));
- DatabaseProvider.delete('staff', id).catch(e => console.warn('Desktop staff delete error:', e));
+ safePersist('staff', 'delete', DatabaseProvider.delete('staff', id));
  set((state) => ({
  staff: (state.staff || []).filter((m) => m.id !== id),
  }));
  },
  bulkAddStaff: (newMembers) => {
  assertPermission('hr:manage_staff', 'Bulk Add Staff');
- safePersist('staff', 'sync', syncStaffToDexie(newMembers));
- DatabaseProvider.bulkInsertOrReplace('staff', newMembers).catch(e => console.warn('Desktop bulk staff sync error:', e));
+ safePersist('staff', 'sync', DatabaseProvider.bulkInsertOrReplace('staff', newMembers));
  set((state) => ({
  staff: [...newMembers, ...(state.staff || [])],
  }));
  },
  bulkUpdateStaff: (updatedMembers) => {
  assertPermission('hr:manage_staff', 'Bulk Update Staff');
- safePersist('staff', 'sync', syncStaffToDexie(updatedMembers));
- DatabaseProvider.bulkInsertOrReplace('staff', updatedMembers).catch(e => console.warn('Desktop bulk staff update error:', e));
+ safePersist('staff', 'sync', DatabaseProvider.bulkInsertOrReplace('staff', updatedMembers));
  set((state) => {
  const updatedMap = new Map((updatedMembers || []).map(m => [m.id, m]));
  return {
@@ -3358,7 +3333,7 @@ export const useAppStore = create<AppState>()(
       } else {
         newList = [...existingList, updated];
       }
-      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      DatabaseProvider.saveSettings('managingCommitteesList', newList).catch(() => {});
       return {
         managingCommittee: updated,
         managingCommitteesList: newList,
@@ -3398,7 +3373,7 @@ export const useAppStore = create<AppState>()(
       } else {
         newList = [...existingList, updated];
       }
-      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      DatabaseProvider.saveSettings('managingCommitteesList', newList).catch(() => {});
       return {
         managingCommittee: updated,
         managingCommitteesList: newList,
@@ -3436,7 +3411,7 @@ export const useAppStore = create<AppState>()(
       } else {
         newList = [...existingList, updated];
       }
-      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      DatabaseProvider.saveSettings('managingCommitteesList', newList).catch(() => {});
       return {
         managingCommittee: updated,
         managingCommitteesList: newList,
@@ -3460,7 +3435,7 @@ export const useAppStore = create<AppState>()(
       } else {
         newList = [...existingList, updated];
       }
-      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      DatabaseProvider.saveSettings('managingCommitteesList', newList).catch(() => {});
       return {
         managingCommittee: updated,
         managingCommitteesList: newList,
@@ -3492,7 +3467,7 @@ export const useAppStore = create<AppState>()(
       } else {
         newList = [...existingList, committeeRecord];
       }
-      DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', newList).catch(() => {});
+      DatabaseProvider.saveSettings('managingCommitteesList', newList).catch(() => {});
       return {
         managingCommittee: committeeRecord,
         managingCommitteesList: newList,
@@ -3523,7 +3498,7 @@ export const useAppStore = create<AppState>()(
     set((state) => {
       const existing = state.subCommittees || [];
       const updated = [...existing, subComm];
-      DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
+      DatabaseProvider.saveSettings('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
     });
   },
@@ -3532,7 +3507,7 @@ export const useAppStore = create<AppState>()(
     return set((state) => {
       const existing = state.subCommittees || [];
       const updated = existing.map((c) => (c.id === id ? { ...c, ...data, updatedAt: new Date().toISOString() } : c));
-      DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
+      DatabaseProvider.saveSettings('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
     });
   },
@@ -3541,7 +3516,7 @@ export const useAppStore = create<AppState>()(
     set((state) => {
       const existing = state.subCommittees || [];
       const updated = existing.filter((c) => c.id !== id);
-      DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
+      DatabaseProvider.saveSettings('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
     });
   },
@@ -3554,7 +3529,7 @@ export const useAppStore = create<AppState>()(
         const members = [...(c.members || []), member];
         return { ...c, members, updatedAt: new Date().toISOString() };
       });
-      DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
+      DatabaseProvider.saveSettings('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
     });
   },
@@ -3567,7 +3542,7 @@ export const useAppStore = create<AppState>()(
         const members = (c.members || []).map((m) => (m.id === memberId ? { ...m, ...data } : m));
         return { ...c, members, updatedAt: new Date().toISOString() };
       });
-      DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
+      DatabaseProvider.saveSettings('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
     });
   },
@@ -3580,7 +3555,7 @@ export const useAppStore = create<AppState>()(
         const members = (c.members || []).filter((m) => m.id !== memberId);
         return { ...c, members, updatedAt: new Date().toISOString() };
       });
-      DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
+      DatabaseProvider.saveSettings('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
     });
   },
@@ -3621,7 +3596,7 @@ export const useAppStore = create<AppState>()(
 
       if (newItems.length === 0) return {};
       const updated = [...existing, ...newItems];
-      DatabaseProvider.bulkInsertOrReplace('subCommittees', updated).catch(() => {});
+      DatabaseProvider.saveSettings('subCommittees', updated).catch(() => {});
       return { subCommittees: updated };
     }),
   cloneCommitteesToNewSession: (targetSession, sourceSession) =>
@@ -3646,7 +3621,7 @@ export const useAppStore = create<AppState>()(
       }));
 
       const updatedSub = [...existingSub, ...clonedSub];
-      DatabaseProvider.bulkInsertOrReplace('subCommittees', updatedSub).catch(() => {});
+      DatabaseProvider.saveSettings('subCommittees', updatedSub).catch(() => {});
 
       let updatedMcList = state.managingCommitteesList || [];
       const sourceMc = updatedMcList.find((m) => m.year === sourceSession || (m as any).session === sourceSession) || state.managingCommittee;
@@ -3670,7 +3645,7 @@ export const useAppStore = create<AppState>()(
         };
         updatedMcList = [...updatedMcList, clonedMc];
         newCurrentMc = clonedMc;
-        DatabaseProvider.bulkInsertOrReplace('managingCommitteesList', updatedMcList).catch(() => {});
+        DatabaseProvider.saveSettings('managingCommitteesList', updatedMcList).catch(() => {});
       }
 
       return {
@@ -3752,7 +3727,7 @@ export const useAppStore = create<AppState>()(
  addClassTeacherAssignment: (assignment) =>
  set((state) => {
  const next = [assignment, ...(state.classTeacherAssignments || [])];
- safePersist('classTeacherAssignments', 'sync', syncClassTeacherAssignmentsToDexie(next));
+ safePersist('classTeacherAssignments', 'sync', DatabaseProvider.replaceAll('classTeacherAssignments', next));
  return { classTeacherAssignments: next };
  }),
  updateClassTeacherAssignment: (id, data) =>
@@ -3760,19 +3735,19 @@ export const useAppStore = create<AppState>()(
  const next = (state.classTeacherAssignments || []).map(a =>
  a.id === id ? { ...a, ...data } : a
  );
- safePersist('classTeacherAssignments', 'sync', syncClassTeacherAssignmentsToDexie(next));
+ safePersist('classTeacherAssignments', 'sync', DatabaseProvider.replaceAll('classTeacherAssignments', next));
  return { classTeacherAssignments: next };
  }),
  deleteClassTeacherAssignment: (id) =>
  set((state) => {
  const next = (state.classTeacherAssignments || []).filter(a => a.id !== id);
- safePersist('general', 'delete', db.classTeacherAssignments.delete(id));
+ safePersist('general', 'delete', DatabaseProvider.delete('classTeacherAssignments', id));
  return { classTeacherAssignments: next };
  }),
  bulkAddClassTeacherAssignments: (assignments) =>
  set((state) => {
  const next = [...assignments, ...(state.classTeacherAssignments || [])];
- safePersist('classTeacherAssignments', 'sync', syncClassTeacherAssignmentsToDexie(next));
+ safePersist('classTeacherAssignments', 'sync', DatabaseProvider.replaceAll('classTeacherAssignments', next));
  return { classTeacherAssignments: next };
  }),
 
@@ -3780,7 +3755,7 @@ export const useAppStore = create<AppState>()(
  addSubjectTeacherAssignment: (assignment) =>
  set((state) => {
  const next = [assignment, ...(state.subjectTeacherAssignments || [])];
- safePersist('subjectTeacherAssignments', 'sync', syncSubjectTeacherAssignmentsToDexie(next));
+ safePersist('subjectTeacherAssignments', 'sync', DatabaseProvider.replaceAll('subjectTeacherAssignments', next));
  return { subjectTeacherAssignments: next };
  }),
  updateSubjectTeacherAssignment: (id, data) =>
@@ -3788,19 +3763,19 @@ export const useAppStore = create<AppState>()(
  const next = (state.subjectTeacherAssignments || []).map(a =>
  a.id === id ? { ...a, ...data } : a
  );
- safePersist('subjectTeacherAssignments', 'sync', syncSubjectTeacherAssignmentsToDexie(next));
+ safePersist('subjectTeacherAssignments', 'sync', DatabaseProvider.replaceAll('subjectTeacherAssignments', next));
  return { subjectTeacherAssignments: next };
  }),
  deleteSubjectTeacherAssignment: (id) =>
  set((state) => {
  const next = (state.subjectTeacherAssignments || []).filter(a => a.id !== id);
- safePersist('general', 'delete', db.subjectTeacherAssignments.delete(id));
+ safePersist('general', 'delete', DatabaseProvider.delete('subjectTeacherAssignments', id));
  return { subjectTeacherAssignments: next };
  }),
  bulkAddSubjectTeacherAssignments: (assignments) =>
  set((state) => {
  const next = [...assignments, ...(state.subjectTeacherAssignments || [])];
- safePersist('subjectTeacherAssignments', 'sync', syncSubjectTeacherAssignmentsToDexie(next));
+ safePersist('subjectTeacherAssignments', 'sync', DatabaseProvider.replaceAll('subjectTeacherAssignments', next));
  return { subjectTeacherAssignments: next };
  }),
 
@@ -3808,7 +3783,7 @@ export const useAppStore = create<AppState>()(
  addPayrollSheet: (sheet) =>
  set((state) => {
  const next = [sheet, ...(state.payrollMonthlySheets || [])];
- safePersist('payroll', 'sync', syncPayrollSheetsToDexie(next));
+ safePersist('payroll', 'sync', DatabaseProvider.replaceAll('payrollMonthlySheets', next));
  return { payrollMonthlySheets: next };
  }),
  updatePayrollSheet: (id, data) =>
@@ -3816,13 +3791,13 @@ export const useAppStore = create<AppState>()(
  const next = (state.payrollMonthlySheets || []).map(p =>
  p.id === id ? { ...p, ...data } : p
  );
- safePersist('payroll', 'sync', syncPayrollSheetsToDexie(next));
+ safePersist('payroll', 'sync', DatabaseProvider.replaceAll('payrollMonthlySheets', next));
  return { payrollMonthlySheets: next };
  }),
  deletePayrollSheet: (id) =>
  set((state) => {
  const next = (state.payrollMonthlySheets || []).filter(p => p.id !== id);
- safePersist('general', 'delete', db.payrollMonthlySheets.delete(id));
+ safePersist('general', 'delete', DatabaseProvider.delete('payrollMonthlySheets', id));
  return { payrollMonthlySheets: next };
  }),
 
@@ -3831,7 +3806,7 @@ export const useAppStore = create<AppState>()(
  assertPermission('finance:create', 'Create Financial Transaction');
  set((state) => {
  const next = [tx, ...(state.financialTransactions || [])];
- safePersist('finance', 'sync', syncFinancialTransactionToDexie(tx));
+ safePersist('finance', 'sync', DatabaseProvider.insertOrReplace('financialTransactions', tx));
  return { financialTransactions: next };
  });
  },
@@ -3841,21 +3816,21 @@ export const useAppStore = create<AppState>()(
  t.id === id ? { ...t, ...data } : t
  );
  const updated = next.find(t => t.id === id);
- if (updated) safePersist('finance', 'sync', syncFinancialTransactionToDexie(updated));
+ if (updated) safePersist('finance', 'sync', DatabaseProvider.insertOrReplace('financialTransactions', updated));
  return { financialTransactions: next };
  }),
  deleteFinancialTransaction: (id) => {
  assertPermission('finance:delete', 'Delete Financial Transaction');
  set((state) => {
  const next = (state.financialTransactions || []).filter(t => t.id !== id);
- safePersist('finance', 'delete', deleteFinancialTransactionFromDexie(id));
+ safePersist('finance', 'delete', DatabaseProvider.delete('financialTransactions', id));
  return { financialTransactions: next };
  });
  },
  bulkAddFinancialTransactions: (txs) =>
  set((state) => {
  const next = [...txs, ...(state.financialTransactions || [])];
- safePersist('finance', 'sync', syncFinancialTransactionsToDexie(txs));
+ safePersist('finance', 'sync', DatabaseProvider.bulkInsertOrReplace('financialTransactions', txs));
  return { financialTransactions: next };
  }),
 
@@ -3866,8 +3841,7 @@ export const useAppStore = create<AppState>()(
    const next = sess.isDefault
      ? [...base.map((s) => ({ ...s, isDefault: false })), sess]
      : [...base, sess];
-   safePersist('academicSessions', 'sync', syncSessionsToDexie(next));
-   DatabaseProvider.saveSettings('academicSessions', next).catch(e => console.warn('Desktop session sync error:', e));
+   safePersist('academicSessions', 'sync', DatabaseProvider.replaceAll('academicSessions', next));
    return { academicSessions: next };
  });
  },
@@ -3910,10 +3884,9 @@ export const useAppStore = create<AppState>()(
  return res;
  });
 
- safePersist('academicSessions', 'sync', syncSessionsToDexie(newSessions));
- safePersist('students', 'sync', syncStudentsToDexie(updatedStudents));
- safePersist('examResults', 'sync', syncExamResultsToDexie(updatedResults));
- DatabaseProvider.saveSettings('academicSessions', newSessions).catch(e => console.warn('Desktop session sync error:', e));
+ safePersist('academicSessions', 'sync', DatabaseProvider.replaceAll('academicSessions', newSessions));
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', updatedStudents));
+ safePersist('examResults', 'sync', persistExamResults(updatedResults));
 
  return {
  academicSessions: newSessions,
@@ -3922,18 +3895,16 @@ export const useAppStore = create<AppState>()(
  };
  }),
  deleteAcademicSession: (id) => {
- safePersist('academicSessions', 'delete', deleteSessionFromDexie(id));
+ safePersist('academicSessions', 'delete', DatabaseProvider.delete('academicSessions', id));
  set((state) => {
    const next = (state.academicSessions || defaultSessions).filter((s) => s.id !== id);
-   DatabaseProvider.saveSettings('academicSessions', next).catch(e => console.warn('Desktop session sync error:', e));
    return { academicSessions: next };
  });
  },
  setDefaultSession: (id) =>
  set((state) => {
  const next = (state.academicSessions || defaultSessions).map((s) => ({ ...s, isDefault: s.id === id }));
- safePersist('academicSessions', 'sync', syncSessionsToDexie(next));
- DatabaseProvider.saveSettings('academicSessions', next).catch(e => console.warn('Desktop session sync error:', e));
+ safePersist('academicSessions', 'sync', DatabaseProvider.replaceAll('academicSessions', next));
  return { academicSessions: next };
  }),
 
@@ -3944,8 +3915,7 @@ export const useAppStore = create<AppState>()(
    const next = yr.isDefault
      ? [...base.map((y) => ({ ...y, isDefault: false })), yr]
      : [...base, yr];
-   safePersist('admissionYears', 'sync', syncAdmissionYearsToDexie(next));
-   DatabaseProvider.saveSettings('admissionYears', next).catch(e => console.warn('Desktop year sync error:', e));
+   safePersist('admissionYears', 'sync', DatabaseProvider.replaceAll('admissionYears', next));
    return { admissionYears: next };
  });
  },
@@ -3972,9 +3942,8 @@ export const useAppStore = create<AppState>()(
  return s;
  });
 
- safePersist('admissionYears', 'sync', syncAdmissionYearsToDexie(newYears));
- safePersist('students', 'sync', syncStudentsToDexie(updatedStudents));
- DatabaseProvider.saveSettings('admissionYears', newYears).catch(e => console.warn('Desktop year sync error:', e));
+ safePersist('admissionYears', 'sync', DatabaseProvider.replaceAll('admissionYears', newYears));
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', updatedStudents));
 
  return {
  admissionYears: newYears,
@@ -3982,18 +3951,16 @@ export const useAppStore = create<AppState>()(
  };
  }),
  deleteAdmissionYear: (id) => {
- safePersist('admissionYears', 'delete', deleteAdmissionYearFromDexie(id));
+ safePersist('admissionYears', 'delete', DatabaseProvider.delete('admissionYears', id));
  set((state) => {
    const next = (state.admissionYears || defaultAdmissionYears).filter((y) => y.id !== id);
-   DatabaseProvider.saveSettings('admissionYears', next).catch(e => console.warn('Desktop year sync error:', e));
    return { admissionYears: next };
  });
  },
  setDefaultAdmissionYear: (id) =>
  set((state) => {
  const next = (state.admissionYears || defaultAdmissionYears).map((y) => ({ ...y, isDefault: y.id === id }));
- safePersist('admissionYears', 'sync', syncAdmissionYearsToDexie(next));
- DatabaseProvider.saveSettings('admissionYears', next).catch(e => console.warn('Desktop year sync error:', e));
+ safePersist('admissionYears', 'sync', DatabaseProvider.replaceAll('admissionYears', next));
  return { admissionYears: next };
  }),
 
@@ -4004,8 +3971,7 @@ export const useAppStore = create<AppState>()(
    const next = cls.isDefault
      ? [...base.map((c) => ({ ...c, isDefault: false })), cls]
      : [...base, cls];
-   safePersist('academicClasses', 'sync', syncClassesToDexie(next));
-   DatabaseProvider.saveSettings('academicClasses', next).catch(e => console.warn('Desktop classes sync error:', e));
+   safePersist('academicClasses', 'sync', DatabaseProvider.replaceAll('academicClasses', next));
    return { academicClasses: next };
  });
  },
@@ -4076,11 +4042,9 @@ export const useAppStore = create<AppState>()(
  return res;
  });
 
- safePersist('academicClasses', 'sync', syncClassesToDexie(newClasses));
- safePersist('students', 'sync', syncStudentsToDexie(updatedStudents));
- safePersist('examResults', 'sync', syncExamResultsToDexie(updatedResults));
- DatabaseProvider.saveSettings('academicClasses', newClasses).catch(e => console.warn('Desktop classes sync error:', e));
- DatabaseProvider.bulkInsertOrReplace('students', updatedStudents).catch(e => console.warn('Desktop students class sync error:', e));
+ safePersist('academicClasses', 'sync', DatabaseProvider.replaceAll('academicClasses', newClasses));
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', updatedStudents));
+ safePersist('examResults', 'sync', persistExamResults(updatedResults));
 
  return {
  academicClasses: newClasses,
@@ -4091,18 +4055,16 @@ export const useAppStore = create<AppState>()(
  };
  }),
  deleteAcademicClass: (id) => {
- safePersist('academicClasses', 'delete', deleteClassFromDexie(id));
+ safePersist('academicClasses', 'delete', DatabaseProvider.delete('academicClasses', id));
  set((state) => {
    const next = (state.academicClasses || defaultClasses).filter((c) => c.id !== id);
-   DatabaseProvider.saveSettings('academicClasses', next).catch(e => console.warn('Desktop classes sync error:', e));
    return { academicClasses: next };
  });
  },
  setDefaultClass: (id) =>
  set((state) => {
  const next = (state.academicClasses || defaultClasses).map((c) => ({ ...c, isDefault: c.id === id }));
- safePersist('academicClasses', 'sync', syncClassesToDexie(next));
- DatabaseProvider.saveSettings('academicClasses', next).catch(e => console.warn('Desktop classes sync error:', e));
+ safePersist('academicClasses', 'sync', DatabaseProvider.replaceAll('academicClasses', next));
  return { academicClasses: next };
  }),
 
@@ -4113,8 +4075,7 @@ export const useAppStore = create<AppState>()(
    const next = grp.isDefault
      ? [...base.map((g) => ({ ...g, isDefault: false })), grp]
      : [...base, grp];
-   safePersist('academicGroups', 'sync', syncGroupsToDexie(next));
-   DatabaseProvider.saveSettings('academicGroups', next).catch(e => console.warn('Desktop group sync error:', e));
+   safePersist('academicGroups', 'sync', DatabaseProvider.replaceAll('academicGroups', next));
    return { academicGroups: next };
  });
  },
@@ -4170,12 +4131,10 @@ export const useAppStore = create<AppState>()(
  return res;
  });
 
- safePersist('academicGroups', 'sync', syncGroupsToDexie(newGroups));
- safePersist('students', 'sync', syncStudentsToDexie(updatedStudents));
- safePersist('examResults', 'sync', syncExamResultsToDexie(updatedResults));
- DatabaseProvider.saveSettings('academicGroups', newGroups).catch(e => console.warn('Desktop group sync error:', e));
+ safePersist('academicGroups', 'sync', DatabaseProvider.replaceAll('academicGroups', newGroups));
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', updatedStudents));
+ safePersist('examResults', 'sync', persistExamResults(updatedResults));
  if (updatedStudents.length > 0) {
-   DatabaseProvider.bulkInsertOrReplace('students', updatedStudents).catch(e => console.warn('Desktop students group cascade sync error:', e));
  }
 
  return {
@@ -4186,18 +4145,16 @@ export const useAppStore = create<AppState>()(
  };
  }),
  deleteAcademicGroup: (id) => {
- safePersist('academicGroups', 'delete', deleteGroupFromDexie(id));
+ safePersist('academicGroups', 'delete', DatabaseProvider.delete('academicGroups', id));
  set((state) => {
    const next = (state.academicGroups || defaultGroups).filter((g) => g.id !== id);
-   DatabaseProvider.saveSettings('academicGroups', next).catch(e => console.warn('Desktop group sync error:', e));
    return { academicGroups: next };
  });
  },
  setDefaultGroup: (id) =>
  set((state) => {
  const next = (state.academicGroups || defaultGroups).map((g) => ({ ...g, isDefault: g.id === id }));
- safePersist('academicGroups', 'sync', syncGroupsToDexie(next));
- DatabaseProvider.saveSettings('academicGroups', next).catch(e => console.warn('Desktop group sync error:', e));
+ safePersist('academicGroups', 'sync', DatabaseProvider.replaceAll('academicGroups', next));
  return { academicGroups: next };
  }),
 
@@ -4208,8 +4165,7 @@ export const useAppStore = create<AppState>()(
    const next = sec.isDefault
      ? [...base.map((s) => ({ ...s, isDefault: false })), sec]
      : [...base, sec];
-   safePersist('academicSections', 'sync', syncSectionsToDexie(next));
-   DatabaseProvider.saveSettings('academicSections', next).catch(e => console.warn('Desktop section sync error:', e));
+   safePersist('academicSections', 'sync', DatabaseProvider.replaceAll('academicSections', next));
    return { academicSections: next };
  });
  },
@@ -4239,11 +4195,9 @@ export const useAppStore = create<AppState>()(
  return s;
  });
 
- safePersist('academicSections', 'sync', syncSectionsToDexie(newSections));
- safePersist('students', 'sync', syncStudentsToDexie(updatedStudents));
- DatabaseProvider.saveSettings('academicSections', newSections).catch(e => console.warn('Desktop section sync error:', e));
+ safePersist('academicSections', 'sync', DatabaseProvider.replaceAll('academicSections', newSections));
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', updatedStudents));
  if (updatedStudents.length > 0) {
-   DatabaseProvider.bulkInsertOrReplace('students', updatedStudents).catch(e => console.warn('Desktop students section cascade sync error:', e));
  }
 
  return {
@@ -4252,18 +4206,16 @@ export const useAppStore = create<AppState>()(
  };
  }),
  deleteAcademicSection: (id) => {
- safePersist('academicSections', 'delete', deleteSectionFromDexie(id));
+ safePersist('academicSections', 'delete', DatabaseProvider.delete('academicSections', id));
  set((state) => {
    const next = (state.academicSections || defaultSections).filter((s) => s.id !== id);
-   DatabaseProvider.saveSettings('academicSections', next).catch(e => console.warn('Desktop section sync error:', e));
    return { academicSections: next };
  });
  },
  setDefaultSection: (id) =>
  set((state) => {
  const next = (state.academicSections || defaultSections).map((s) => ({ ...s, isDefault: s.id === id }));
- safePersist('academicSections', 'sync', syncSectionsToDexie(next));
- DatabaseProvider.saveSettings('academicSections', next).catch(e => console.warn('Desktop section sync error:', e));
+ safePersist('academicSections', 'sync', DatabaseProvider.replaceAll('academicSections', next));
  return { academicSections: next };
  }),
 
@@ -4557,7 +4509,7 @@ export const useAppStore = create<AppState>()(
  const next = exists 
  ? list.map(s => (s.id === subject.id || s.code === subject.code) ? { ...s, ...subject } : s)
  : [...list, subject];
- safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(next));
+ safePersist('masterSubjects', 'sync', DatabaseProvider.replaceAll('masterSubjects', next));
  return { masterSubjects: next };
  }),
  updateMasterSubject: (id, data) =>
@@ -4567,7 +4519,7 @@ export const useAppStore = create<AppState>()(
  const next = (state.masterSubjects || COMPLETE_MASTER_SUBJECT_DIRECTORY).map((s) =>
  s.id === id ? { ...s, ...data } : s
  );
- safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(next));
+ safePersist('masterSubjects', 'sync', DatabaseProvider.replaceAll('masterSubjects', next));
 
  // Also update matching curriculumMappings so short names and names immediately take effect in exam views
  const updatedMappings = (state.curriculumMappings || []).map((m) => {
@@ -4587,7 +4539,7 @@ export const useAppStore = create<AppState>()(
  const relevantMappings = updatedMappings.filter((m) => m.curriculumId === activeCurr);
  const syncedSubjects = mapCurriculumMappingsToSubjects(relevantMappings, state.academicClasses, state.academicGroups);
 
- safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(updatedMappings));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', updatedMappings));
 
  return { 
  masterSubjects: next,
@@ -4598,7 +4550,7 @@ export const useAppStore = create<AppState>()(
  deleteMasterSubject: (id) =>
  set((state) => {
  const next = (state.masterSubjects || COMPLETE_MASTER_SUBJECT_DIRECTORY).filter((s) => s.id !== id);
- safePersist('general', 'delete', db.masterSubjects.delete(id));
+ safePersist('general', 'delete', DatabaseProvider.delete('masterSubjects', id));
  return { masterSubjects: next };
  }),
  resetMasterSubjects: () =>
@@ -4609,7 +4561,7 @@ export const useAppStore = create<AppState>()(
  ...COMPLETE_MASTER_SUBJECT_DIRECTORY,
  ...customSubjects.filter((s) => !masterIds.has(s.id)),
  ];
- safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(merged));
+ safePersist('masterSubjects', 'sync', DatabaseProvider.replaceAll('masterSubjects', merged));
  return { masterSubjects: merged };
  }),
 
@@ -4618,7 +4570,7 @@ export const useAppStore = create<AppState>()(
  addCurriculum: (curriculum) =>
  set((state) => {
  const next = [...(state.curriculums || defaultCurriculums), curriculum];
- safePersist('curriculums', 'sync', syncCurriculumsToDexie(next));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculums', next));
  return { curriculums: next };
  }),
  updateCurriculum: (id, data) =>
@@ -4626,13 +4578,13 @@ export const useAppStore = create<AppState>()(
  const next = (state.curriculums || defaultCurriculums).map((c) =>
  c.id === id ? { ...c, ...data, updatedAt: new Date().toISOString() } : c
  );
- safePersist('curriculums', 'sync', syncCurriculumsToDexie(next));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculums', next));
  return { curriculums: next };
  }),
  deleteCurriculum: (id) =>
  set((state) => {
  const next = (state.curriculums || defaultCurriculums).filter((c) => c.id !== id);
- safePersist('general', 'delete', db.curriculums.delete(id));
+ safePersist('general', 'delete', DatabaseProvider.delete('curriculums', id));
  return { curriculums: next };
  }),
  setDefaultCurriculum: (id) =>
@@ -4641,7 +4593,7 @@ export const useAppStore = create<AppState>()(
  ...c,
  isDefault: c.id === id
  }));
- safePersist('curriculums', 'sync', syncCurriculumsToDexie(next));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculums', next));
  const relevantMappings = (state.curriculumMappings || []).filter((m) => m.curriculumId === id);
  const syncedSubjects = mapCurriculumMappingsToSubjects(relevantMappings, state.academicClasses, state.academicGroups);
  return { curriculums: next, subjects: syncedSubjects };
@@ -4666,7 +4618,7 @@ export const useAppStore = create<AppState>()(
  const mergedTarget = rawNext.find(m => m.id === effectiveId) || normalizedIncoming;
  const reconciled = reconcilePairedPapersInMappings(rawNext, mergedTarget, oldPartnerCode);
  const { deduplicated: next } = deduplicateCurriculumMappings(reconciled);
- safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', next));
  
  // Keep subjects in sync with curriculum
  const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
@@ -4686,7 +4638,7 @@ export const useAppStore = create<AppState>()(
    ? reconcilePairedPapersInMappings(rawNext, mergedTarget, oldPartnerCode)
    : rawNext;
  const { deduplicated: next } = deduplicateCurriculumMappings(reconciled);
- safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', next));
  
  const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
  const relevantMappings = next.filter(m => m.curriculumId === activeCurr);
@@ -4728,8 +4680,8 @@ export const useAppStore = create<AppState>()(
    }
  }
  // Persist durable deletion tombstone (id + canonical key) so deleted subject NEVER resurrects on restart
- safePersist('curriculums', 'delete', deleteCurriculumMappingFromDexie(id, deletedCanonicalKey));
- safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
+ safePersist('curriculums', 'delete', deleteCurriculumMapping(id, deletedCanonicalKey));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', next));
  
  const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
  const relevantMappings = next.filter(m => m.curriculumId === activeCurr);
@@ -4758,7 +4710,7 @@ export const useAppStore = create<AppState>()(
    };
  });
 
- safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', next));
 
  const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
  const relevantMappings = next.filter(m => m.curriculumId === activeCurr);
@@ -4789,7 +4741,7 @@ export const useAppStore = create<AppState>()(
      const activatedKey = computeCanonicalCurriculumMappingKey(outcome.activatedMapping);
      safePersist('curriculums', 'clearTombstone', clearCurriculumMappingTombstones([outcome.activatedMapping.id, activatedKey]));
    }
-   safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
+   safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', next));
 
    const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
    const relevantMappings = next.filter(m => m.curriculumId === activeCurr);
@@ -4807,7 +4759,7 @@ export const useAppStore = create<AppState>()(
  const current = state.curriculumMappings || defaultCurriculumMappings;
  const combined = [...current, ...mappings];
  const { deduplicated: next } = deduplicateCurriculumMappings(combined);
- safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', next));
  
  const activeCurr = (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
  const relevantMappings = next.filter(m => m.curriculumId === activeCurr);
@@ -4832,7 +4784,7 @@ export const useAppStore = create<AppState>()(
     
     const existingNonTarget = current.filter(m => !(m.classId === targetClassId && (!curriculumId || m.curriculumId === curriculumId)));
     const { deduplicated: next } = deduplicateCurriculumMappings([...existingNonTarget, ...newItems]);
-    safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(next));
+    safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', next));
  
  const activeCurr = curriculumId || (state.curriculums || defaultCurriculums).find(c => c.isDefault)?.id || defaultCurriculumId;
  const relevantMappings = next.filter(m => m.curriculumId === activeCurr);
@@ -4842,9 +4794,9 @@ export const useAppStore = create<AppState>()(
  }),
  resetCurriculumToDefault: () =>
  set((state) => {
- safePersist('curriculums', 'sync', syncCurriculumsToDexie(defaultCurriculums));
- safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(defaultMasterSubjects));
- safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(defaultCurriculumMappings));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculums', defaultCurriculums));
+ safePersist('masterSubjects', 'sync', DatabaseProvider.replaceAll('masterSubjects', defaultMasterSubjects));
+ safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', defaultCurriculumMappings));
  
  const relevantMappings = defaultCurriculumMappings.filter(m => m.curriculumId === defaultCurriculumId);
  const syncedSubjects = mapCurriculumMappingsToSubjects(relevantMappings, state.academicClasses, state.academicGroups);
@@ -4894,7 +4846,7 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const linked = linkExamRoutineIds(item, { classes: state.academicClasses, subjects: state.subjects });
  const next = [...(state.examRoutines || []), linked];
- safePersist('examRoutines', 'sync', syncExamRoutinesToDexie(next));
+ safePersist('examRoutines', 'sync', DatabaseProvider.replaceAll('examRoutines', next));
  return { examRoutines: next };
  }),
  updateExamRoutine: (id, data) =>
@@ -4905,20 +4857,20 @@ export const useAppStore = create<AppState>()(
  }
  return r;
  });
- safePersist('examRoutines', 'sync', syncExamRoutinesToDexie(next));
+ safePersist('examRoutines', 'sync', DatabaseProvider.replaceAll('examRoutines', next));
  return { examRoutines: next };
  }),
  deleteExamRoutine: (id) =>
  set((state) => {
  const next = (state.examRoutines || []).filter((r) => r.id !== id);
- safePersist('general', 'delete', db.examRoutines.delete(id));
+ safePersist('general', 'delete', DatabaseProvider.delete('examRoutines', id));
  return { examRoutines: next };
  }),
  bulkAddExamRoutines: (items) =>
  set((state) => {
  const linked = items.map(r => linkExamRoutineIds(r, { classes: state.academicClasses, subjects: state.subjects }));
  const next = [...(state.examRoutines || []), ...linked];
- safePersist('examRoutines', 'sync', syncExamRoutinesToDexie(next));
+ safePersist('examRoutines', 'sync', DatabaseProvider.replaceAll('examRoutines', next));
  return { examRoutines: next };
  }),
 
@@ -4947,7 +4899,7 @@ export const useAppStore = create<AppState>()(
  addExamResult: (result) => {
  set((state) => {
  const linked = linkExamResultIds(result, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions });
- safePersist('examResults', 'sync', syncExamResultsToDexie([linked]));
+ safePersist('examResults', 'sync', persistExamResults([linked]));
  return { examResults: [linked, ...(state.examResults || [])] };
  });
  },
@@ -4956,7 +4908,7 @@ export const useAppStore = create<AppState>()(
  const updatedResults = (state.examResults || []).map((r) => {
  if (r.id === id) {
  const updated = linkExamResultIds({ ...r, ...data }, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions });
- safePersist('examResults', 'sync', syncExamResultsToDexie([updated]));
+ safePersist('examResults', 'sync', persistExamResults([updated]));
  return updated;
  }
  return r;
@@ -4982,7 +4934,7 @@ export const useAppStore = create<AppState>()(
      }
    }
  }
- safePersist('examResults', 'delete', deleteExamResultsFromDexie([id]));
+ safePersist('examResults', 'delete', deleteExamResults([id]));
  set((s) => ({
  examResults: (s.examResults || []).filter((r) => r.id !== id),
  }));
@@ -4991,7 +4943,7 @@ export const useAppStore = create<AppState>()(
  assertPermission('examination:marks_entry', 'Bulk Add Exam Results');
  set((state) => {
  const linked = results.map(r => linkExamResultIds(r, { classes: state.academicClasses, groups: state.academicGroups, sessions: state.academicSessions }));
- safePersist('examResults', 'sync', syncExamResultsToDexie(linked));
+ safePersist('examResults', 'sync', persistExamResults(linked));
  const incomingIds = new Set(linked.map(r => r.id).filter(Boolean));
  const remaining = (state.examResults || []).filter(r => !r.id || !incomingIds.has(r.id));
  return { examResults: [...linked, ...remaining] };
@@ -5012,7 +4964,7 @@ export const useAppStore = create<AppState>()(
  return r;
  });
  if (dirtyUpdated.length > 0) {
- safePersist('examResults', 'sync', syncExamResultsToDexie(dirtyUpdated));
+ safePersist('examResults', 'sync', persistExamResults(dirtyUpdated));
  }
  return { examResults: updatedResults };
  });
@@ -5124,10 +5076,10 @@ export const useAppStore = create<AppState>()(
 
  try {
    if (allDeletedIds.length > 0) {
-     await deleteExamResultsFromDexie(allDeletedIds, { throwOnError: true });
+     await deleteExamResults(allDeletedIds, { throwOnError: true });
    }
    if (linked.length > 0) {
-     await syncExamResultsToDexie(linked, { throwOnError: true });
+     await persistExamResults(linked, { throwOnError: true });
    }
    set({ examResults: nextList });
    return { success: true, persistedCount: linked.length, deletedCount: allDeletedIds.length };
@@ -5160,7 +5112,7 @@ export const useAppStore = create<AppState>()(
      }
    }
  }
- safePersist('examResults', 'delete', deleteExamResultsFromDexie(ids));
+ safePersist('examResults', 'delete', deleteExamResults(ids));
  set((s) => {
  const idSet = new Set(ids);
  return {
@@ -5169,7 +5121,7 @@ export const useAppStore = create<AppState>()(
  });
  },
  clearAllExamResults: () => {
- safePersist('general', 'clear', db.examResults.clear());
+ safePersist('general', 'clear', DatabaseProvider.replaceAll('examResults', []));
  set(() => ({
  examResults: [],
  }));
@@ -5282,7 +5234,7 @@ export const useAppStore = create<AppState>()(
    deletedEntries: toDelete.map((r) => ({ ...r }))
  };
 
- safePersist('examResults', 'delete', deleteExamResultsFromDexie(deletedIds));
+ safePersist('examResults', 'delete', deleteExamResults(deletedIds));
  set((s) => ({
    examResults: (s.examResults || []).filter((r) => !deletedIdSet.has(r.id)),
    examMarksDeletionSnapshots: [snapshot, ...(s.examMarksDeletionSnapshots || [])].slice(0, 20)
@@ -5337,7 +5289,7 @@ export const useAppStore = create<AppState>()(
  const nextResults = [...toRestore, ...(state.examResults || [])];
  const nowIso = new Date().toISOString();
 
- safePersist('examResults', 'sync', syncExamResultsToDexie(nextResults));
+ safePersist('examResults', 'sync', persistExamResults(nextResults));
  set((s) => ({
    examResults: nextResults,
    examMarksDeletionSnapshots: (s.examMarksDeletionSnapshots || []).map((snap) =>
@@ -5439,10 +5391,10 @@ export const useAppStore = create<AppState>()(
    };
 
    if (outcome.deletedResultIds.length > 0) {
-     safePersist('examResults', 'delete', deleteExamResultsFromDexie(outcome.deletedResultIds));
+     safePersist('examResults', 'delete', deleteExamResults(outcome.deletedResultIds));
    }
    if (outcome.dirtyResults.length > 0) {
-     safePersist('examResults', 'sync', syncExamResultsToDexie(outcome.dirtyResults));
+     safePersist('examResults', 'sync', persistExamResults(outcome.dirtyResults));
    }
    set((s) => ({
      examResults: outcome.updatedResults,
@@ -5585,7 +5537,7 @@ export const useAppStore = create<AppState>()(
  };
 
  if (dirtyList.length > 0) {
-   safePersist('examResults', 'sync', syncExamResultsToDexie(dirtyList));
+   safePersist('examResults', 'sync', persistExamResults(dirtyList));
  }
  set((s) => ({
    examResults: workingResults,
@@ -5629,7 +5581,7 @@ export const useAppStore = create<AppState>()(
  addIssuedTestimonial: (test) => {
  assertPermission('testimonial:issue', 'Issue Testimonial');
  set((state) => {
- safePersist('testimonials', 'sync', syncTestimonialToDexie(test));
+ safePersist('testimonials', 'sync', DatabaseProvider.insertOrReplace('issuedTestimonials', test));
  return { issuedTestimonials: [test, ...(state.issuedTestimonials || [])] };
  });
  },
@@ -5655,7 +5607,7 @@ export const useAppStore = create<AppState>()(
  const updatedList = (state.issuedTestimonials || []).map((t) => {
  if (t.id === id) {
  const updated = { ...t, ...updates };
- safePersist('testimonials', 'sync', syncTestimonialToDexie(updated));
+ safePersist('testimonials', 'sync', DatabaseProvider.insertOrReplace('issuedTestimonials', updated));
  return updated;
  }
  return t;
@@ -5666,7 +5618,7 @@ export const useAppStore = create<AppState>()(
  deleteIssuedTestimonial: (id) => {
  assertPermission('testimonial:delete', 'Delete Testimonial');
  set((state) => {
- safePersist('testimonials', 'delete', deleteTestimonialFromDexie(id));
+ safePersist('testimonials', 'delete', DatabaseProvider.delete('issuedTestimonials', id));
  return {
  issuedTestimonials: (state.issuedTestimonials || []).filter((t) => t.id !== id)
  };
@@ -6195,28 +6147,28 @@ export const useAppStore = create<AppState>()(
  : (get().scholarships || []);
 
  if (cleanStudents.length > 0) {
- safePersist('students', 'sync', syncStudentsToDexie(cleanStudents));
+ safePersist('students', 'sync', DatabaseProvider.bulkInsertOrReplace('students', cleanStudents));
  }
  if (cleanExamResults.length > 0) {
- safePersist('examResults', 'sync', syncExamResultsToDexie(cleanExamResults));
+ safePersist('examResults', 'sync', persistExamResults(cleanExamResults));
  }
  if (cleanStaff.length > 0) {
- safePersist('staff', 'sync', syncStaffToDexie(cleanStaff));
+ safePersist('staff', 'sync', DatabaseProvider.bulkInsertOrReplace('staff', cleanStaff));
  }
  if (cleanClasses.length > 0) {
- safePersist('academicClasses', 'sync', syncClassesToDexie(cleanClasses));
+ safePersist('academicClasses', 'sync', DatabaseProvider.replaceAll('academicClasses', cleanClasses));
  }
  if (cleanSessions.length > 0) {
- safePersist('academicSessions', 'sync', syncSessionsToDexie(cleanSessions));
+ safePersist('academicSessions', 'sync', DatabaseProvider.replaceAll('academicSessions', cleanSessions));
  }
  if (cleanAdmissionYears.length > 0) {
- safePersist('admissionYears', 'sync', syncAdmissionYearsToDexie(cleanAdmissionYears));
+ safePersist('admissionYears', 'sync', DatabaseProvider.replaceAll('admissionYears', cleanAdmissionYears));
  }
  if (cleanGroups.length > 0) {
- safePersist('academicGroups', 'sync', syncGroupsToDexie(cleanGroups));
+ safePersist('academicGroups', 'sync', DatabaseProvider.replaceAll('academicGroups', cleanGroups));
  }
  if (cleanSections.length > 0) {
- safePersist('academicSections', 'sync', syncSectionsToDexie(cleanSections));
+ safePersist('academicSections', 'sync', DatabaseProvider.replaceAll('academicSections', cleanSections));
  }
 
  const cleanCurriculums = Array.isArray(parsed.curriculums) && parsed.curriculums.length > 0
@@ -6275,14 +6227,14 @@ export const useAppStore = create<AppState>()(
  ? parsed.subCommittees.filter((c: any) => c && typeof c === 'object' && c.id)
  : (get().subCommittees || []);
 
- if (cleanCurriculums.length > 0) safePersist('curriculums', 'sync', syncCurriculumsToDexie(cleanCurriculums));
- if (cleanCurriculumMappings.length > 0) safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(cleanCurriculumMappings));
- if (cleanMasterSubjects.length > 0) safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(cleanMasterSubjects));
- if (cleanExamRoutines.length > 0) safePersist('examRoutines', 'sync', syncExamRoutinesToDexie(cleanExamRoutines));
- if (cleanIssuedTestimonials.length > 0) safePersist('testimonials', 'sync', syncTestimonialsToDexie(cleanIssuedTestimonials));
- if (cleanClassTeacherAssignments.length > 0) safePersist('classTeacherAssignments', 'sync', syncClassTeacherAssignmentsToDexie(cleanClassTeacherAssignments));
- if (cleanSubjectTeacherAssignments.length > 0) safePersist('subjectTeacherAssignments', 'sync', syncSubjectTeacherAssignmentsToDexie(cleanSubjectTeacherAssignments));
- if (cleanPayrollMonthlySheets.length > 0) safePersist('payroll', 'sync', syncPayrollSheetsToDexie(cleanPayrollMonthlySheets));
+ if (cleanCurriculums.length > 0) safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculums', cleanCurriculums));
+ if (cleanCurriculumMappings.length > 0) safePersist('curriculums', 'sync', DatabaseProvider.replaceAll('curriculumMappings', cleanCurriculumMappings));
+ if (cleanMasterSubjects.length > 0) safePersist('masterSubjects', 'sync', DatabaseProvider.replaceAll('masterSubjects', cleanMasterSubjects));
+ if (cleanExamRoutines.length > 0) safePersist('examRoutines', 'sync', DatabaseProvider.replaceAll('examRoutines', cleanExamRoutines));
+ if (cleanIssuedTestimonials.length > 0) safePersist('testimonials', 'sync', DatabaseProvider.replaceAll('issuedTestimonials', cleanIssuedTestimonials));
+ if (cleanClassTeacherAssignments.length > 0) safePersist('classTeacherAssignments', 'sync', DatabaseProvider.replaceAll('classTeacherAssignments', cleanClassTeacherAssignments));
+ if (cleanSubjectTeacherAssignments.length > 0) safePersist('subjectTeacherAssignments', 'sync', DatabaseProvider.replaceAll('subjectTeacherAssignments', cleanSubjectTeacherAssignments));
+ if (cleanPayrollMonthlySheets.length > 0) safePersist('payroll', 'sync', DatabaseProvider.replaceAll('payrollMonthlySheets', cleanPayrollMonthlySheets));
 
  const cleanFinancialTransactions = Array.isArray(parsed.financialTransactions)
  ? parsed.financialTransactions.filter((t: any) => t && typeof t === 'object' && t.id)
@@ -6305,19 +6257,19 @@ export const useAppStore = create<AppState>()(
  : [];
 
  if (cleanFinancialTransactions.length > 0) {
-   db.financialTransactions.bulkPut(cleanFinancialTransactions).catch(() => {});
+   safePersist('finance', 'import', DatabaseProvider.bulkInsertOrReplace('financialTransactions', cleanFinancialTransactions));
  }
  if (cleanFollowupCampaigns.length > 0) {
-   db.followupCampaigns.bulkPut(cleanFollowupCampaigns).catch(() => {});
+   safePersist('followup', 'import', DatabaseProvider.bulkInsertOrReplace('followupCampaigns', cleanFollowupCampaigns));
  }
  if (cleanFollowupTeams.length > 0) {
-   db.followupTeams.bulkPut(cleanFollowupTeams).catch(() => {});
+   safePersist('followup', 'import', DatabaseProvider.bulkInsertOrReplace('followupTeams', cleanFollowupTeams));
  }
  if (cleanFollowupAssignments.length > 0) {
-   db.followupAssignments.bulkPut(cleanFollowupAssignments).catch(() => {});
+   safePersist('followup', 'import', DatabaseProvider.bulkInsertOrReplace('followupAssignments', cleanFollowupAssignments));
  }
  if (cleanFollowupVisits.length > 0) {
-   db.followupVisits.bulkPut(cleanFollowupVisits).catch(() => {});
+   safePersist('followup', 'import', DatabaseProvider.bulkInsertOrReplace('followupVisits', cleanFollowupVisits));
  }
 
   const importedOtherScholarships = Array.isArray(parsed.otherScholarships)
@@ -6488,7 +6440,7 @@ export const useAppStore = create<AppState>()(
 
  resetToDefaults: () => {
    assertPermission('database:reset', 'Reset Database');
-   clearAllDexieTables();
+   void clearAuthoritativeLocalCacheOnReset();
  set({
  institution: defaultInstitution,
  students: [],
@@ -6739,7 +6691,6 @@ export const useAppStore = create<AppState>()(
  });
  if (changed) {
  state.students = healedStudents;
- safePersist('students', 'sync', syncStudentsToDexie(healedStudents));
  }
  }
 
@@ -6751,10 +6702,6 @@ export const useAppStore = create<AppState>()(
  const currCheck = ensureNctb2025CurriculumSeed(state.curriculumMappings, state.masterSubjects, localCurrTombstones);
  state.masterSubjects = currCheck.masterSubjects;
  state.curriculumMappings = currCheck.curriculumMappings;
- if (currCheck.didUpgrade) {
- safePersist('masterSubjects', 'sync', syncMasterSubjectsToDexie(currCheck.masterSubjects));
- safePersist('curriculums', 'sync', syncCurriculumMappingsToDexie(currCheck.curriculumMappings));
- }
 
  if (!state.gradingRules || state.gradingRules.length === 0) {
  state.gradingRules = defaultGradingRules;

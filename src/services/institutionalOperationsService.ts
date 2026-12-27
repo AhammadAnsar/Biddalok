@@ -7,7 +7,7 @@
  * 5. Hostel & Dormitory Management (`hostelBuildings`, `hostelRooms`, `hostelAllocations` + `financeService`)
  */
 
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { assertPermission } from '../security/guard';

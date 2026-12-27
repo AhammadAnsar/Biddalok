@@ -20,6 +20,62 @@ export default [
       'prefer-const': 'warn',
     }
   },
+  // PERMANENT DATABASE ARCHITECTURE BOUNDARY ENFORCEMENT (Master Rules A & B)
+  // Rejects direct Dexie, dexie-react-hooks, idb-keyval, raw db/database imports, and direct
+  // desktopApi.db.invoke calls everywhere outside explicitly approved persistence infrastructure.
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: [
+      'src/db/**',
+      'src/store/commandBridge.ts',
+      'src/store/asyncStorage.ts',
+      'src/store/useAuthStore.ts',
+      'src/services/backupService.ts',
+      'src/services/documentService.ts',
+      'src/services/localFolderBackupService.ts',
+      'src/tests/**',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'dexie',
+              message:
+                'Direct Dexie imports are forbidden outside src/db/. Route all reads/writes through DatabaseProvider or canonicalDb.',
+            },
+            {
+              name: 'dexie-react-hooks',
+              message:
+                'Direct dexie-react-hooks (useLiveQuery) bypasses Desktop SQLite. Use useCanonicalQuery / useLiveCanonicalQuery from src/hooks/useCanonicalQuery.',
+            },
+            {
+              name: 'idb-keyval',
+              message:
+                'Direct idb-keyval access is forbidden in feature/UI/service code. Use DatabaseProvider.',
+            },
+          ],
+          patterns: [
+            {
+              group: ['**/db/database', './db/database', '../db/database', '../../db/database', '../../../db/database', '../../../../db/database'],
+              message:
+                'Direct imports from src/db/database are forbidden outside approved persistence infrastructure. Use DatabaseProvider, canonicalDb, or canonicalPersistence.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "MemberExpression[property.name='invoke'][object.property.name='db'][object.object.property.name='desktopApi']",
+          message:
+            'Direct desktopApi.db.invoke calls are forbidden outside src/store/commandBridge.ts. Use DatabaseProvider.',
+        },
+      ],
+    },
+  },
   {
     files: ['electron/**/*.cjs', 'scripts/**/*.cjs'],
     languageOptions: {

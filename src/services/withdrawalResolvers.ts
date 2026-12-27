@@ -9,7 +9,7 @@
  * - Headmaster / Signatory is resolved relationally from HR `staff[]` + `institution` settings.
  */
 
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { getStudentBalance } from './financeService';
 import {
   AcademicClass,

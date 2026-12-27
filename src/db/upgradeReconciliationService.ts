@@ -16,14 +16,12 @@ import {
   auditClassCaSelectionState,
   isCaSubjectMapping
 } from '../services/curriculumActivationService';
+import { db } from './database';
 import {
-  db,
+  deleteExamResults,
   getCurriculumMappingTombstones,
   getExamResultTombstones,
-  syncCurriculumMappingsToDexie,
-  syncMasterSubjectsToDexie,
-  deleteExamResultsFromDexie
-} from './database';
+} from './canonicalPersistence';
 import { DatabaseProvider } from './DatabaseProvider';
 
 /**
@@ -276,13 +274,6 @@ export async function runCanonicalUpgradeReconciliation(params: {
   let backupPath: string | undefined;
   const bkp = await DatabaseProvider.createPreUpgradeBackup(DATA_RECONCILIATION_REVISION);
   if (desktop && !bkp?.backedUp) {
-    try {
-      await db.schemaMigrations.put({
-        version: DATA_RECONCILIATION_REVISION,
-        migratedAt: new Date().toISOString(),
-        status: 'failed',
-      });
-    } catch {}
     throw new Error(
       `[UpgradeReconciliation] Aborted: Pre-upgrade SQLite safety backup failed (${bkp?.error || 'unknown error'}).`
     );
@@ -313,21 +304,20 @@ export async function runCanonicalUpgradeReconciliation(params: {
     examResultTombstones,
   });
 
-  // 4. Persist reconciled canonical state with strict error propagation (never swallow write failures)
+  // 4. Persist reconciled canonical state through single-authority DatabaseProvider
+  const hasDurableStore = desktop || typeof indexedDB !== 'undefined';
   try {
-    await Promise.all([
-      syncMasterSubjectsToDexie(result.masterSubjects, { throwOnError: true }),
-      syncCurriculumMappingsToDexie(result.curriculumMappings, { throwOnError: true }),
-      result.purgedExamResultIds.length > 0
-        ? deleteExamResultsFromDexie(result.purgedExamResultIds, { throwOnError: true })
-        : Promise.resolve(),
-    ]);
+    if (hasDurableStore) {
+      await DatabaseProvider.replaceAll('masterSubjects', result.masterSubjects);
+      await DatabaseProvider.replaceAll('curriculumMappings', result.curriculumMappings);
+      if (result.purgedExamResultIds.length > 0) {
+        await deleteExamResults(result.purgedExamResultIds, { throwOnError: true });
+      }
 
-    // 4b. Durable exact-ID read-back verification BEFORE marking migration completed (C-06)
-    if (typeof indexedDB !== 'undefined') {
+      // 4b. Durable exact-ID read-back verification BEFORE marking migration completed (C-06)
       const [persistedMappings, persistedMasterSubjects] = await Promise.all([
-        db.curriculumMappings.toArray(),
-        db.masterSubjects.toArray(),
+        DatabaseProvider.getAll<CurriculumSubjectMapping>('curriculumMappings'),
+        DatabaseProvider.getAll<MasterSubject>('masterSubjects'),
       ]);
 
       const persistedMappingIds = new Set(persistedMappings.map((m) => m.id));
@@ -340,7 +330,7 @@ export async function runCanonicalUpgradeReconciliation(params: {
       }
       if (persistedMappings.length !== result.curriculumMappings.length) {
         throw new Error(
-          `Durable read-back verification mismatch: expected ${result.curriculumMappings.length} curriculumMappings in IndexedDB, found ${persistedMappings.length}.`
+          `Durable read-back verification mismatch: expected ${result.curriculumMappings.length} curriculumMappings, found ${persistedMappings.length}.`
         );
       }
 
@@ -354,8 +344,9 @@ export async function runCanonicalUpgradeReconciliation(params: {
       }
 
       if (result.purgedExamResultIds.length > 0) {
-        const remainingPurged = await db.examResults.bulkGet(result.purgedExamResultIds);
-        const resurrected = remainingPurged.filter(Boolean);
+        const persistedResults = await DatabaseProvider.getAll<ExamResult>('examResults');
+        const purgedSet = new Set(result.purgedExamResultIds);
+        const resurrected = persistedResults.filter((r) => r?.id && purgedSet.has(r.id));
         if (resurrected.length > 0) {
           throw new Error(
             `Durable read-back verification failed: ${resurrected.length} tombstoned examResult(s) still present.`
@@ -364,13 +355,15 @@ export async function runCanonicalUpgradeReconciliation(params: {
       }
     }
   } catch (persistErr) {
-    try {
-      await db.schemaMigrations.put({
-        version: DATA_RECONCILIATION_REVISION,
-        migratedAt: new Date().toISOString(),
-        status: 'failed',
-      });
-    } catch {}
+    if (!desktop && typeof indexedDB !== 'undefined') {
+      try {
+        await db.schemaMigrations.put({
+          version: DATA_RECONCILIATION_REVISION,
+          migratedAt: new Date().toISOString(),
+          status: 'failed',
+        });
+      } catch {}
+    }
     throw persistErr;
   }
 
@@ -396,26 +389,30 @@ export async function runCanonicalUpgradeReconciliation(params: {
     await DatabaseProvider.saveSettings(LEDGER_SETTINGS_KEY, ledgerEntry);
   } catch (err) {
     console.warn('[UpgradeReconciliation] Could not save migration ledger to settings:', err);
-    try {
-      await db.schemaMigrations.put({
-        version: DATA_RECONCILIATION_REVISION,
-        migratedAt: new Date().toISOString(),
-        status: 'failed',
-      });
-    } catch {}
-    if (desktop || typeof indexedDB !== 'undefined') {
+    if (!desktop && typeof indexedDB !== 'undefined') {
+      try {
+        await db.schemaMigrations.put({
+          version: DATA_RECONCILIATION_REVISION,
+          migratedAt: new Date().toISOString(),
+          status: 'failed',
+        });
+      } catch {}
+    }
+    if (hasDurableStore) {
       throw err;
     }
   }
 
-  try {
-    await db.schemaMigrations.put({
-      version: DATA_RECONCILIATION_REVISION,
-      migratedAt: ledgerEntry.appliedAt,
-      status: 'completed',
-    });
-  } catch {
-    // non-fatal when IndexedDB unavailable (e.g., Node test runner)
+  if (!desktop && typeof indexedDB !== 'undefined') {
+    try {
+      await db.schemaMigrations.put({
+        version: DATA_RECONCILIATION_REVISION,
+        migratedAt: ledgerEntry.appliedAt,
+        status: 'completed',
+      });
+    } catch {
+      // non-fatal when IndexedDB unavailable
+    }
   }
 
   return { skipped: false, ledger: ledgerEntry, result };

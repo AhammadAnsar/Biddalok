@@ -1,4 +1,4 @@
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { useAppStore } from '../store/useAppStore';
 import { assertPermission } from '../security/guard';
 import {

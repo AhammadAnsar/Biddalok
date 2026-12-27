@@ -1,27 +1,45 @@
 import { isDesktopApp } from './sqliteBridge';
-import { db as dexieDb, queryStudentsIndexed } from '../db/database';
+import {
+  db as dexieDb,
+  normalizeExamResultForDexie,
+  normalizeStudentForDexie,
+  queryStudentsIndexed,
+} from '../db/database';
 import { assertPermission, AuthorizationError, isSecurityBypassEnabled } from '../security/guard';
 import { hasRolePermission, Permission } from '../security/permissions';
 import { useAuthStore } from './useAuthStore';
+import { resolveCanonicalDomainSpec } from './domainRegistry';
 
 const hasIndexedDbRuntime = (): boolean => typeof indexedDB !== 'undefined';
 
 const PUBLIC_BRANDING_SETTING_KEYS = new Set([
   'institution',
+  'whiteLabel',
   'language',
   'theme',
   'onboardingState',
   'fontSettings',
+  'systemFontSettings',
+  'uiPreferences',
 ]);
 
 const NON_ADMIN_READABLE_SETTING_KEYS = new Set([
-  'institution',
-  'language',
-  'theme',
-  'onboardingState',
-  'fontSettings',
+  ...PUBLIC_BRANDING_SETTING_KEYS,
+  'authorityLogos',
   'academicSettings',
+  'academicClasses',
+  'academicGroups',
+  'academicSections',
+  'academicSessions',
+  'admissionYears',
+  'curriculums',
+  'activeCurriculumId',
+  'masterSubjects',
+  'curriculumMappings',
+  'examTerms',
+  'gradingRules',
   'examRankingPolicy',
+  'examResultTombstones',
   'idCardSettings',
   'studentIdCardSettings',
   'websiteConfig',
@@ -53,32 +71,74 @@ function redactStaffRecord(row: Record<string, any>): Record<string, any> {
   return copy;
 }
 
+function resolveDexieTableName(domain: string): string {
+  const spec = resolveCanonicalDomainSpec(domain);
+  return spec ? spec.dexieTable : domain;
+}
+
+function getDexieTableOrThrow(domain: string) {
+  const tableName = resolveDexieTableName(domain);
+  const table = (dexieDb as any)[tableName];
+  if (!table || typeof table.toArray !== 'function') {
+    throw new Error(`Unsupported or unregistered domain in Browser/PWA adapter: ${domain}`);
+  }
+  return { table, tableName };
+}
+
+function normalizeRecordForDomain(domain: string, item: any): any {
+  const spec = resolveCanonicalDomainSpec(domain);
+  const canonical = spec ? spec.domain : domain;
+  if (canonical === 'students') return normalizeStudentForDexie(item);
+  if (canonical === 'examResults') return normalizeExamResultForDexie(item);
+  return item;
+}
+
 function getBrowserMutationPermission(action: string, domain: string): Permission | null {
-  if (domain === 'students') {
+  const spec = resolveCanonicalDomainSpec(domain);
+  const canonical = spec ? spec.domain : domain;
+
+  if (canonical === 'students') {
     if (action === 'delete' || action === 'bulkDelete') return 'students:delete';
     if (action === 'insert') return 'students:create';
-    if (action === 'insertOrReplace' || action === 'bulkInsertOrReplace') return 'students:edit';
+    if (action === 'insertOrReplace' || action === 'bulkInsertOrReplace' || action === 'replaceAll') {
+      return 'students:edit';
+    }
   }
-  if (domain === 'staff') {
+  if (canonical === 'staff') {
     if (
       action === 'insertOrReplace' ||
       action === 'bulkInsertOrReplace' ||
+      action === 'replaceAll' ||
       action === 'delete' ||
       action === 'bulkDelete'
     ) {
       return 'hr:manage_staff';
     }
   }
-  if (domain === 'examResults') {
+  if (canonical === 'examResults') {
     if (
       action === 'insertOrReplace' ||
       action === 'bulkInsertOrReplace' ||
+      action === 'replaceAll' ||
       action === 'delete' ||
       action === 'bulkDelete'
     ) {
       return 'examination:marks_entry';
     }
   }
+
+  if (spec) {
+    if (action === 'delete' || action === 'bulkDelete') return spec.deletePermission;
+    if (
+      action === 'insert' ||
+      action === 'insertOrReplace' ||
+      action === 'bulkInsertOrReplace' ||
+      action === 'replaceAll'
+    ) {
+      return spec.writePermission;
+    }
+  }
+
   return null;
 }
 
@@ -105,7 +165,7 @@ async function assertStudentWritePermission(action: string, payload: any): Promi
     assertPermission(exists ? 'students:edit' : 'students:create', `Browser DB ${action} on students`);
     return;
   }
-  if (action === 'bulkInsertOrReplace') {
+  if (action === 'bulkInsertOrReplace' || action === 'replaceAll') {
     const items = Array.isArray(payload) ? payload : (payload?.items || []);
     let hasNew = false;
     let hasExisting = false;
@@ -140,14 +200,13 @@ async function assertExamResultMutationAllowed(action: string, payload: any): Pr
     return;
   }
 
-  // Collect all affected examIds from payload or persisted Dexie rows (for delete/bulkDelete)
   const affectedExamIds = new Set<string>();
   let hasUnresolvedExamId = false;
 
   if (action === 'insertOrReplace') {
     if (payload?.examId) affectedExamIds.add(String(payload.examId));
     else hasUnresolvedExamId = true;
-  } else if (action === 'bulkInsertOrReplace') {
+  } else if (action === 'bulkInsertOrReplace' || action === 'replaceAll') {
     const items = Array.isArray(payload) ? payload : (payload?.items || []);
     for (const item of items) {
       if (item?.examId) affectedExamIds.add(String(item.examId));
@@ -187,7 +246,6 @@ async function assertExamResultMutationAllowed(action: string, payload: any): Pr
     return;
   }
 
-  // Resolve authoritative examTerms from Zustand store and/or Dexie
   const termMap = new Map<string, { status?: string }>();
   try {
     const { useAppStore } = await import('./useAppStore');
@@ -226,6 +284,24 @@ async function assertExamResultMutationAllowed(action: string, payload: any): Pr
   }
 }
 
+async function assertBrowserMutationAllowed(action: string, domain: string, payload: any): Promise<void> {
+  const spec = resolveCanonicalDomainSpec(domain);
+  const canonical = spec ? spec.domain : domain;
+
+  if (canonical === 'students') {
+    await assertStudentWritePermission(action, payload);
+    return;
+  }
+  if (canonical === 'examResults') {
+    await assertExamResultMutationAllowed(action, payload);
+    return;
+  }
+  const requiredPerm = getBrowserMutationPermission(action, domain);
+  if (requiredPerm) {
+    assertPermission(requiredPerm, `Browser DB ${action} on ${domain}`);
+  }
+}
+
 function assertBrowserReadAllowed(domain: string): { isAuthenticated: boolean; role: string | null } {
   if (isSecurityBypassEnabled()) {
     return { isAuthenticated: true, role: 'super_admin' };
@@ -249,22 +325,29 @@ function assertBrowserReadAllowed(domain: string): { isAuthenticated: boolean; r
     );
   }
 
+  const spec = resolveCanonicalDomainSpec(domain);
+  if (spec?.readPermission) {
+    assertPermission(spec.readPermission, `Browser DB read on ${domain}`);
+  }
+
   return { isAuthenticated: true, role: authState.activeRole };
 }
 
 // Pure-Node (no indexedDB AND no localStorage) fallback ONLY for unit tests running without browser APIs.
-// Whenever indexedDB or localStorage exists, durable writes are strictly required and quota/write errors ALWAYS throw.
 const pureNodeMemorySettings = new Map<string, string>();
 
 function isMissingIndexedDbApiError(err: unknown): boolean {
   const msg = String((err as any)?.message || '') + ' ' + String((err as any)?.inner?.message || '');
-  return (err as any)?.name === 'MissingAPIError' || msg.includes('MissingAPIError') || msg.includes('IndexedDB API missing');
+  return (
+    (err as any)?.name === 'MissingAPIError' ||
+    msg.includes('MissingAPIError') ||
+    msg.includes('IndexedDB API missing')
+  );
 }
 
 async function readAllBrowserSystemSettings(): Promise<Array<{ key: string; value: string }>> {
   if (hasIndexedDbRuntime()) {
     try {
-      // Canonical single authority: read directly from Dexie systemSettings without silent localStorage backfill
       const dexieRows = await dexieDb.systemSettings.toArray();
       return dexieRows
         .filter((row) => row && typeof row.key === 'string')
@@ -274,7 +357,6 @@ async function readAllBrowserSystemSettings(): Promise<Array<{ key: string; valu
     }
   }
 
-  // Fallback only when IndexedDB API is absent in Node unit test runner
   if (typeof localStorage !== 'undefined' && typeof localStorage.length === 'number') {
     const all: Array<{ key: string; value: string }> = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -306,7 +388,6 @@ async function writeBrowserSystemSetting(key: string, value: unknown): Promise<{
     try {
       const updatedAt = new Date().toISOString();
       await dexieDb.systemSettings.put({ key: cleanKey, value: valStr, updatedAt });
-      // Durable read-back verification before claiming success
       const verified = await dexieDb.systemSettings.get(cleanKey);
       if (!verified || verified.value !== valStr) {
         throw new Error(`Durable settings read-back verification failed for key: ${cleanKey}`);
@@ -317,23 +398,32 @@ async function writeBrowserSystemSetting(key: string, value: unknown): Promise<{
     }
   }
 
-  // When localStorage exists (e.g. Node test with mocked localStorage), fail loudly if setItem throws (e.g. QuotaExceededError)
   if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
     localStorage.setItem(`biddalok_setting_${cleanKey}`, valStr);
     return { success: true };
   }
 
-  // Pure Node test runner without indexedDB or localStorage
   pureNodeMemorySettings.set(cleanKey, valStr);
   return { success: true };
 }
 
 export const executeCommand = async <T = any>(action: string, domain: string, payload: any = {}): Promise<T> => {
-  if (isDesktopApp() && (window as any).desktopApi?.db?.invoke) {
-    const token = localStorage.getItem('sessionToken') || '';
-    const result = await (window as any).desktopApi.db.invoke(action, domain, payload, token);
-    if (!result.success) throw new Error(result.error);
-    return result.data !== undefined ? result.data : result;
+  // MASTER RULE A: Strict Runtime Isolation.
+  // When running on Desktop (Electron), SQLite IPC is the ONLY authoritative engine.
+  // If desktopApi.db.invoke is missing/unavailable, FAIL SAFELY — NEVER silently switch to IndexedDB/Dexie!
+  if (isDesktopApp()) {
+    const invoke = (window as any).desktopApi?.db?.invoke;
+    if (typeof invoke !== 'function') {
+      throw new Error(
+        `Desktop SQLite IPC service is unavailable for ${action} on ${domain}. Refusing silent fallback to IndexedDB.`
+      );
+    }
+    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('sessionToken') || '' : '';
+    const result = await invoke(action, domain, payload, token);
+    if (!result || !result.success) {
+      throw new Error(result?.error || `SQLite command ${action} on ${domain} failed.`);
+    }
+    return (result.data !== undefined ? result.data : result) as T;
   }
 
   // Browser/PWA Authoritative Adapter (Dexie)
@@ -341,20 +431,32 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
     action === 'insert' ||
     action === 'insertOrReplace' ||
     action === 'bulkInsertOrReplace' ||
+    action === 'replaceAll' ||
     action === 'delete' ||
     action === 'bulkDelete';
 
   if (isMutation) {
-    if (domain === 'students') {
-      await assertStudentWritePermission(action, payload);
-    } else if (domain === 'examResults') {
-      await assertExamResultMutationAllowed(action, payload);
-    } else {
-      const requiredPerm = getBrowserMutationPermission(action, domain);
-      if (requiredPerm) {
-        assertPermission(requiredPerm, `Browser DB ${action} on ${domain}`);
-      }
+    await assertBrowserMutationAllowed(action, domain, payload);
+  }
+
+  if (action === 'getOutboxPending') {
+    if (!hasIndexedDbRuntime()) return [] as unknown as T;
+    const rows = await dexieDb.syncQueue.where('status').equals('pending').toArray().catch(() => []);
+    return rows as unknown as T;
+  }
+
+  if (action === 'markOutboxSynced') {
+    const opIds: string[] = Array.isArray(payload?.operationIds) ? payload.operationIds : [];
+    if (hasIndexedDbRuntime() && opIds.length > 0) {
+      await dexieDb.syncQueue.bulkDelete(opIds).catch(() => {});
     }
+    return { success: true } as unknown as T;
+  }
+
+  if (action === 'getPendingSyncCount') {
+    if (!hasIndexedDbRuntime()) return { count: 0 } as unknown as T;
+    const count = await dexieDb.syncQueue.where('status').equals('pending').count().catch(() => 0);
+    return { count } as unknown as T;
   }
 
   if (action === 'queryStudents') {
@@ -385,18 +487,37 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
       return allSettings as unknown as T;
     }
 
-    const rows = await (dexieDb as any)[domain].toArray();
-    if (domain === 'staff' && readCtx.role && !hasRolePermission(readCtx.role as any, 'view:hr')) {
+    const { table, tableName } = getDexieTableOrThrow(domain);
+    const rows = await table.toArray();
+    if (tableName === 'staff' && readCtx.role && !hasRolePermission(readCtx.role as any, 'view:hr')) {
       return rows.map((r: any) => redactStaffRecord(r)) as unknown as T;
     }
     return rows as T;
+  }
+
+  if (action === 'getById') {
+    const readCtx = assertBrowserReadAllowed(domain);
+    const id = typeof payload === 'string' ? payload : (payload?.id || '');
+    if (!id) return null as unknown as T;
+    if (domain === 'system_settings') {
+      const allSettings = await readAllBrowserSystemSettings();
+      const found = allSettings.find((r) => r.key === id) || null;
+      return found as unknown as T;
+    }
+    const { table, tableName } = getDexieTableOrThrow(domain);
+    const row = (await table.get(id)) || null;
+    if (row && tableName === 'staff' && readCtx.role && !hasRolePermission(readCtx.role as any, 'view:hr')) {
+      return redactStaffRecord(row) as unknown as T;
+    }
+    return row as T;
   }
 
   if (action === 'insert' || action === 'insertOrReplace') {
     if (domain === 'system_settings') {
       return (await writeBrowserSystemSetting(payload?.key, payload?.value)) as unknown as T;
     }
-    await (dexieDb as any)[domain].put(payload);
+    const { table } = getDexieTableOrThrow(domain);
+    await table.put(normalizeRecordForDomain(domain, payload));
     return { success: true } as unknown as T;
   }
 
@@ -410,9 +531,22 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
       }
       return { success: true, count: items.length } as unknown as T;
     }
+    const { table } = getDexieTableOrThrow(domain);
     if (items.length > 0) {
-      await (dexieDb as any)[domain].bulkPut(items);
+      await table.bulkPut(items.map((item: any) => normalizeRecordForDomain(domain, item)));
     }
+    return { success: true, count: items.length } as unknown as T;
+  }
+
+  if (action === 'replaceAll') {
+    const items = Array.isArray(payload) ? payload : (payload.items || []);
+    const { table } = getDexieTableOrThrow(domain);
+    await dexieDb.transaction('rw', table, async () => {
+      await table.clear();
+      if (items.length > 0) {
+        await table.bulkPut(items.map((item: any) => normalizeRecordForDomain(domain, item)));
+      }
+    });
     return { success: true, count: items.length } as unknown as T;
   }
 
@@ -437,7 +571,8 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
         pureNodeMemorySettings.delete(id);
         return { success: true } as unknown as T;
       }
-      await (dexieDb as any)[domain].delete(id);
+      const { table } = getDexieTableOrThrow(domain);
+      await table.delete(id);
     }
     return { success: true } as unknown as T;
   }
@@ -445,9 +580,81 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
   if (action === 'bulkDelete') {
     const ids = Array.isArray(payload) ? payload : (payload.ids || []);
     if (ids.length > 0) {
-      await (dexieDb as any)[domain].bulkDelete(ids);
+      const { table } = getDexieTableOrThrow(domain);
+      await table.bulkDelete(ids);
     }
     return { success: true, count: ids.length } as unknown as T;
+  }
+
+  if (action === 'transaction') {
+    const operations: Array<{
+      type: 'put' | 'bulkPut' | 'replaceAll' | 'delete' | 'bulkDelete';
+      domain: string;
+      payload?: any;
+      id?: string;
+      ids?: string[];
+    }> = Array.isArray(payload?.operations) ? payload.operations : [];
+    if (operations.length === 0) {
+      return { success: true, count: 0 } as unknown as T;
+    }
+
+    // Pre-validate RBAC for every operation BEFORE opening transaction
+    for (const op of operations) {
+      const mappedAction =
+        op.type === 'put'
+          ? 'insertOrReplace'
+          : op.type === 'bulkPut'
+            ? 'bulkInsertOrReplace'
+            : op.type;
+      await assertBrowserMutationAllowed(
+        mappedAction,
+        op.domain,
+        op.type === 'delete' ? { id: op.id } : op.type === 'bulkDelete' ? { ids: op.ids } : op.payload
+      );
+    }
+
+    const tables = Array.from(
+      new Set(
+        operations.map((op) =>
+          op.domain === 'system_settings' ? dexieDb.systemSettings : getDexieTableOrThrow(op.domain).table
+        )
+      )
+    );
+
+    await dexieDb.transaction('rw', tables, async () => {
+      for (const op of operations) {
+        if (op.domain === 'system_settings') {
+          if (op.type === 'put' && op.payload?.key) {
+            const valStr = typeof op.payload.value === 'string' ? op.payload.value : JSON.stringify(op.payload.value);
+            await dexieDb.systemSettings.put({
+              key: op.payload.key,
+              value: valStr,
+              updatedAt: new Date().toISOString(),
+            });
+          } else if (op.type === 'delete' && op.id) {
+            await dexieDb.systemSettings.delete(op.id);
+          }
+          continue;
+        }
+        const { table } = getDexieTableOrThrow(op.domain);
+        if (op.type === 'put') {
+          await table.put(normalizeRecordForDomain(op.domain, op.payload));
+        } else if (op.type === 'bulkPut' && Array.isArray(op.payload) && op.payload.length > 0) {
+          await table.bulkPut(op.payload.map((item: any) => normalizeRecordForDomain(op.domain, item)));
+        } else if (op.type === 'replaceAll' && Array.isArray(op.payload)) {
+          await table.clear();
+          if (op.payload.length > 0) {
+            await table.bulkPut(op.payload.map((item: any) => normalizeRecordForDomain(op.domain, item)));
+          }
+        } else if (op.type === 'delete' && op.id) {
+          await table.delete(op.id);
+        } else if (op.type === 'bulkDelete' && Array.isArray(op.ids) && op.ids.length > 0) {
+          await table.bulkDelete(op.ids);
+        }
+      }
+    });
+
+    return { success: true, count: operations.length } as unknown as T;
   }
 
   throw new Error('Unsupported command in browser adapter: ' + action);

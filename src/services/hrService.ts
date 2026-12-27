@@ -1,4 +1,4 @@
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { generateId } from '../utils/generateId';
 import { StaffAttendanceRecord, AttendanceStatus, EmploymentTerm, LeaveRequest, LeaveEntitlement, Holiday } from '../types/staffHr';
 

@@ -1,4 +1,4 @@
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { DocumentService, fileToUint8Array } from './documentService';
 import { assertPermission } from '../security/guard';
@@ -410,25 +410,6 @@ export const HspStipendService = {
       );
       return recordToPersist;
     });
-
-    // Mirror to desktop SQLite if present (non-blocking)
-    DatabaseProvider.insertOrReplace('hsp_stipend_applications', {
-      id: saved.id,
-      institutionId: saved.institutionId,
-      studentId: saved.studentId,
-      programCode: saved.programCode,
-      admissionSession: saved.admissionSession,
-      currentSessionId: saved.currentSessionId || null,
-      templateVersion: saved.templateVersion,
-      workflowStatus: saved.workflowStatus,
-      committeeDecision: saved.committeeReview.decision,
-      hspMisSyncStatus: saved.hspMisSyncStatus,
-      revision: saved.revision,
-      deviceId: saved.deviceId,
-      createdAt: saved.createdAt,
-      updatedAt: saved.updatedAt,
-      rawJson: JSON.stringify(saved),
-    }).catch(() => {});
 
     recordAuditEvent({
       eventType: 'HSP_STIPEND_MUTATION',
@@ -1180,10 +1161,7 @@ export const HspStipendService = {
       return result;
     }
 
-    // 2. Delete from desktop SQLite mirror if active
-    DatabaseProvider.bulkDelete('hsp_stipend_applications', result.deletedIds).catch(() => {});
-
-    // 3. Purge any matching legacy hspStipends entries so migration never resurrects deleted records
+    // 2. Purge any matching legacy hspStipends entries so migration never resurrects deleted records
     const storeState = useAppStore.getState();
     const legacyList = storeState.hspStipends || [];
     const deletedLegacyIds = new Set(
@@ -1284,10 +1262,7 @@ export const HspStipendService = {
       if (updatedStudentsList.length > 0) {
         result.resetStudentIds = updatedStudentsList.map((s) => s.id);
         useAppStore.setState({ students: nextStudents });
-        await db.students.bulkPut(updatedStudentsList).catch(() => {});
-        for (const st of updatedStudentsList) {
-          DatabaseProvider.insertOrReplace('students', st).catch(() => {});
-        }
+        await DatabaseProvider.bulkInsertOrReplace('students', updatedStudentsList).catch(() => {});
       }
     }
 
@@ -1424,27 +1399,6 @@ export const HspStipendService = {
         }
       });
 
-      // Mirror non-blockingly to desktop SQLite if present
-      for (const saved of created) {
-        DatabaseProvider.insertOrReplace('hsp_stipend_applications', {
-          id: saved.id,
-          institutionId: saved.institutionId,
-          studentId: saved.studentId,
-          programCode: saved.programCode,
-          admissionSession: saved.admissionSession,
-          currentSessionId: saved.currentSessionId || null,
-          templateVersion: saved.templateVersion,
-          workflowStatus: saved.workflowStatus,
-          committeeDecision: saved.committeeReview.decision,
-          hspMisSyncStatus: saved.hspMisSyncStatus,
-          revision: saved.revision,
-          deviceId: saved.deviceId,
-          createdAt: saved.createdAt,
-          updatedAt: saved.updatedAt,
-          rawJson: JSON.stringify(saved),
-        }).catch(() => {});
-      }
-
       recordAuditEvent({
         eventType: 'HSP_STIPEND_MUTATION',
         userId: actor.userId,
@@ -1488,8 +1442,7 @@ export const HspStipendService = {
 
     if (changedStudents.length > 0) {
       useAppStore.setState({ students: nextStudents });
-      await db.students.bulkPut(changedStudents).catch(() => {});
-      DatabaseProvider.bulkInsertOrReplace('students', changedStudents).catch(() => {});
+      await DatabaseProvider.bulkInsertOrReplace('students', changedStudents).catch(() => {});
     }
 
     return { created, skippedExistingCount, updatedStudentIds };

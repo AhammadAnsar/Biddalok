@@ -3,9 +3,26 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { db } from '../db/database';
 import { createInvoice, postReceipt, reverseReceipt, getStudentBalance } from '../services/financeService';
 import { generateId } from '../utils/generateId';
+import { useAuthStore } from '../store/useAuthStore';
 
 describe('Phase 09: Finance & Accounting Engine', () => {
   beforeAll(async () => {
+    useAuthStore.setState({
+      isAuthenticated: true,
+      isOnboarded: true,
+      activeRole: 'super_admin',
+      currentUser: {
+        id: 'usr_fin_admin',
+        username: 'fin_admin',
+        name: 'Finance Admin',
+        role: 'super_admin',
+        isActive: true,
+        passHash: '',
+        salt: '',
+        mustChangePassword: false,
+      },
+      sessionExpiresAt: Date.now() + 3600_000,
+    });
     // Clear the DB to ensure a clean state
     await db.accounts.clear();
     await db.fiscalPeriods.clear();

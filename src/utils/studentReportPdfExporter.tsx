@@ -14,7 +14,7 @@ import { createRoot } from 'react-dom/client';
 import { jsPDF } from 'jspdf';
 import { toJpeg } from 'html-to-image';
 import { Institution, Language, MasterLookupItem, StaffMember, Student } from '../types';
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { useAppStore } from '../store/useAppStore';
 import { savePdfWithFilePicker } from './pdfGenerator';
 import { toBengaliNumber } from './bengaliUtils';

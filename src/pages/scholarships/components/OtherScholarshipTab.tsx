@@ -14,7 +14,6 @@ import { useAppStore } from '../../../store/useAppStore';
 import { OtherScholarshipRecord, Student } from '../../../types';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { DatabaseProvider } from '../../../db/DatabaseProvider';
-import { get as idbGet } from 'idb-keyval';
 import { toast } from 'react-hot-toast';
 
 export const OtherScholarshipTab: React.FC = () => {
@@ -38,16 +37,6 @@ export const OtherScholarshipTab: React.FC = () => {
         const collected: OtherScholarshipRecord[] = [];
         const fromDb = await DatabaseProvider.getSettings('otherScholarships').catch(() => null);
         if (Array.isArray(fromDb)) collected.push(...fromDb);
-
-        try {
-          const rawIdb = await idbGet('biddalok-database-v1');
-          const parsed = typeof rawIdb === 'string' ? JSON.parse(rawIdb) : rawIdb;
-          if (Array.isArray(parsed?.state?.otherScholarships)) {
-            collected.push(...parsed.state.otherScholarships);
-          }
-        } catch {
-          // ignore
-        }
 
         if (!active || collected.length === 0) return;
 

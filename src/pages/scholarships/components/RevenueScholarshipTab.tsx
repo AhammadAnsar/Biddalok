@@ -14,7 +14,6 @@ import {
 } from '../types/scholarshipSettings';
 import { ScholarshipLogoSettingsModal } from './ScholarshipLogoSettingsModal';
 import { DatabaseProvider } from '../../../db/DatabaseProvider';
-import { get as idbGet } from 'idb-keyval';
 import { toast } from 'react-hot-toast';
 
 function mergeScholarshipListsById(
@@ -62,15 +61,6 @@ export const RevenueScholarshipTab: React.FC = () => {
         const collected: ScholarshipRecord[] = [];
         const fromDb = await DatabaseProvider.getSettings('scholarships').catch(() => null);
         if (Array.isArray(fromDb)) collected.push(...fromDb);
-
-        try {
-          const rawIdb = await idbGet('biddalok-database-v1');
-          const parsed = typeof rawIdb === 'string' ? JSON.parse(rawIdb) : rawIdb;
-          const idbSchol = parsed?.state?.scholarships;
-          if (Array.isArray(idbSchol)) collected.push(...idbSchol);
-        } catch {
-          // ignore if IndexedDB is unavailable
-        }
 
         if (!active || collected.length === 0) return;
 

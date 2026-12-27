@@ -1,22 +1,30 @@
-# ADR 001: Canonical Storage and Durable Commands
+# ADR 001: Canonical Storage, Single-Authority Runtime Isolation & Durable Commands
 
 ## Status
-Accepted
+Accepted & Hardened (SQLite v11 / Dexie v21)
 
 ## Context
-Biddalok initially relied on a massive JSON blob (`biddalok_offline_database.json`) persisted via Zustand, `idb-keyval`, and generic IPC file writes. This approach led to:
-1. **Data Loss (D01, D02)**: Concurrent writes overwrote entire databases due to non-atomic replace semantics.
-2. **Memory Exhaustion**: The entire database was held in renderer RAM.
-3. **Lack of Relational Integrity**: No foreign keys or transaction boundaries across entities.
-4. **Race Conditions**: Network operations were treated as success immediately (optimistic update without rollback).
+Biddalok initially relied on a massive JSON blob (`biddalok_offline_database.json`) persisted via Zustand, `idb-keyval`, and generic IPC file writes, and subsequently accumulated dual-write paths (simultaneous Dexie + SQLite writes, academic master JSON copies in `system_settings`, and direct Dexie imports in UI/services bypassing RBAC). This caused:
+1. **Data Loss & Divergence (D01, D02)**: Independent dual writes and Desktop->Dexie mirrors could diverge or overwrite authoritative data on partial failures.
+2. **RBAC Bypass in Browser/PWA**: Direct Dexie access in services/UI bypassed `commandBridge` permission checks.
+3. **Desktop/PWA Parity Gaps**: UI components using `dexie-react-hooks` (`useLiveQuery`) read Dexie instead of SQLite on Desktop.
+4. **Silent Fallback Risk**: Desktop `commandBridge` could fall through to Dexie if `desktopApi.db.invoke` was unavailable.
 
 ## Decision
-1. **Canonical Engine**: We adopt **SQLite** (`better-sqlite3`) in the Electron main process for the Desktop target. IndexedDB (Dexie) serves as the local offline store for the browser client target. A future hosted service will utilize PostgreSQL.
-2. **Schema & Integrity**: We will maintain standard relational tables in SQLite. Connection-level foreign-key checks (`PRAGMA foreign_keys = ON;`) will be enabled and strictly enforced on every connection.
-3. **Transaction Boundary**: The IPC layer will accept discrete typed commands (CRUD operations) wrapped in database transactions, moving away from whole-domain JSON replacement.
-4. **UI as a Cache**: Zustand will serve strictly as a query-derived cache for optimistic UI rendering, rather than the source of truth. Mutations must await durable database commits before confirming success.
+1. **One Authoritative Engine Per Runtime**:
+   - **Windows/Electron Desktop**: SQLite (`better-sqlite3`, WAL mode, `synchronous = FULL`, `PRAGMA foreign_keys = ON` on every connection, schema v11) in the Electron main process (`electron/database.cjs`). Desktop MUST fail safely if `desktopApi.db.invoke` is unavailable—never silently switching to IndexedDB and never mirroring writes to Dexie.
+   - **Browser/PWA**: IndexedDB via Dexie (`BiddalokDB` v21) accessed exclusively through `src/store/commandBridge.ts`.
+   - **PostgreSQL**: Optional, explicitly configured synchronization infrastructure only (disabled by default).
+2. **Single Canonical Data Access Boundary**:
+   - All UI components, pages, stores, and domain services route through `DatabaseProvider` (`src/db/DatabaseProvider.ts`), `canonicalDb` (`src/db/canonicalClient.ts`), `canonicalPersistence` (`src/db/canonicalPersistence.ts`), and `useCanonicalQuery` / `useLiveCanonicalQuery` (`src/hooks/useCanonicalQuery.ts`).
+   - `CANONICAL_ENTITY_DOMAINS` in `src/store/domainRegistry.ts` is the single source of truth mapping every canonical domain to its exact SQLite table, Dexie table, RBAC permissions, and `.bdlk` backup coverage.
+3. **Transaction & Integrity Boundary**:
+   - Both runtimes support `getAll`, `getById`, `insertOrReplace`, `bulkInsertOrReplace`, `replaceAll`, `delete`, `bulkDelete`, and atomic multi-table `transaction` with rollback on error.
+   - Academic master datasets (`academicClasses`, `academicGroups`, `academicSections`, `academicSessions`, `admissionYears`, `curriculums`, `curriculumMappings`, `masterSubjects`) are owned strictly by their canonical relational tables (migrated non-destructively from legacy `system_settings` JSON in SQLite v11).
+4. **UI as a Cache**: Zustand serves strictly as UI state and query-derived cache; durable mutations execute once through `DatabaseProvider`.
+5. **Permanent Automated Enforcement**: Enforced in CI via ESLint (`eslint.config.js` `no-restricted-imports` / `no-restricted-syntax`) and `src/tests/databaseArchitectureEnforcement.test.ts`.
 
 ## Consequences
-- Requires a one-time migration adapter to parse legacy JSON blobs and seed the SQLite tables.
-- Introduces IPC payload overhead for granular queries, but vastly reduces memory footprint by avoiding full-tree serialization.
-- Requires explicit startup hydration stages (open, migrate, reconcile, hydrate, ready).
+- Zero independent dual writes across students, staff, academic masters, exam results, HSP stipend, onboarding, and layout reconciliation.
+- All modules (Finance, HR, Payroll, Attendance, Guardians, CCAM, HSP, TC/Withdrawal, Promotion, Transfer, Discipline, Alumni, Hostel, Communication, Reports) operate identically on Desktop SQLite and Browser/PWA Dexie with unified RBAC enforcement.
+- Explicit startup lifecycle (`open -> migrate -> reconcile -> hydrate -> ready | error`) with zero Desktop->Dexie mirror writes.

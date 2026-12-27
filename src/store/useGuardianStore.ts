@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { db } from '../db/database';
+import { DatabaseProvider } from '../db/DatabaseProvider';
 import { Student } from '../types';
 import { generateId } from '../utils/generateId';
 import { isActiveStudent } from '../utils/studentStatus';
@@ -46,9 +46,11 @@ export const useGuardianStore = create<GuardianStore>((set, get) => ({
   loadGuardians: async () => {
     set({ loading: true, error: null });
     try {
-      const g = await db.table<Guardian>('guardians').toArray();
-      const sg = await db.table<StudentGuardian>('student_guardians').toArray();
-      set({ guardians: g, studentGuardians: sg, loading: false });
+      const [g, sg] = await Promise.all([
+        DatabaseProvider.getAll<Guardian>('guardians'),
+        DatabaseProvider.getAll<StudentGuardian>('student_guardians'),
+      ]);
+      set({ guardians: g || [], studentGuardians: sg || [], loading: false });
     } catch {
       set({ error: 'Failed to load guardians.', loading: false });
     }
@@ -57,26 +59,25 @@ export const useGuardianStore = create<GuardianStore>((set, get) => ({
   saveGuardian: async (guardian, studentLinks) => {
     set({ loading: true, error: null });
     try {
-      await db.transaction(
-        'rw',
-        db.table('guardians'),
-        db.table('student_guardians'),
-        async () => {
-          await db.table('guardians').put(guardian);
-          const existingLinks = await db
-            .table<StudentGuardian>('student_guardians')
-            .where('guardianId')
-            .equals(guardian.id)
-            .toArray();
-          const existingIds = existingLinks.map((l) => l.id);
-          if (existingIds.length > 0) {
-            await db.table('student_guardians').bulkDelete(existingIds);
-          }
-          if (studentLinks.length > 0) {
-            await db.table('student_guardians').bulkPut(studentLinks);
-          }
-        }
-      );
+      const allLinks = await DatabaseProvider.getAll<StudentGuardian>('student_guardians');
+      const existingIds = (allLinks || [])
+        .filter((l) => l.guardianId === guardian.id)
+        .map((l) => l.id);
+
+      const ops: Array<
+        | { type: 'put'; domain: string; payload: any }
+        | { type: 'bulkPut'; domain: string; payload: any[] }
+        | { type: 'bulkDelete'; domain: string; ids: string[] }
+      > = [{ type: 'put', domain: 'guardians', payload: guardian }];
+
+      if (existingIds.length > 0) {
+        ops.push({ type: 'bulkDelete', domain: 'student_guardians', ids: existingIds });
+      }
+      if (studentLinks.length > 0) {
+        ops.push({ type: 'bulkPut', domain: 'student_guardians', payload: studentLinks });
+      }
+
+      await DatabaseProvider.transaction(ops);
       await get().loadGuardians();
     } catch (error) {
       console.error(error);
@@ -87,24 +88,21 @@ export const useGuardianStore = create<GuardianStore>((set, get) => ({
   deleteGuardian: async (guardianId) => {
     set({ loading: true, error: null });
     try {
-      await db.transaction(
-        'rw',
-        db.table('guardians'),
-        db.table('student_guardians'),
-        async () => {
-          await db.table('guardians').delete(guardianId);
-          const existingLinks = await db
-            .table<StudentGuardian>('student_guardians')
-            .where('guardianId')
-            .equals(guardianId)
-            .toArray();
-          if (existingLinks.length > 0) {
-            await db
-              .table('student_guardians')
-              .bulkDelete(existingLinks.map((l) => l.id));
-          }
-        }
-      );
+      const allLinks = await DatabaseProvider.getAll<StudentGuardian>('student_guardians');
+      const existingIds = (allLinks || [])
+        .filter((l) => l.guardianId === guardianId)
+        .map((l) => l.id);
+
+      const ops: Array<
+        | { type: 'delete'; domain: string; id: string }
+        | { type: 'bulkDelete'; domain: string; ids: string[] }
+      > = [{ type: 'delete', domain: 'guardians', id: guardianId }];
+
+      if (existingIds.length > 0) {
+        ops.push({ type: 'bulkDelete', domain: 'student_guardians', ids: existingIds });
+      }
+
+      await DatabaseProvider.transaction(ops);
       await get().loadGuardians();
     } catch (error) {
       console.error(error);
@@ -117,18 +115,18 @@ export const useGuardianStore = create<GuardianStore>((set, get) => ({
     let added = 0;
     let linked = 0;
     try {
-      const existingGuardians = await db.table<Guardian>('guardians').toArray();
-      const existingLinks = await db
-        .table<StudentGuardian>('student_guardians')
-        .toArray();
+      const [existingGuardians, existingLinks] = await Promise.all([
+        DatabaseProvider.getAll<Guardian>('guardians'),
+        DatabaseProvider.getAll<StudentGuardian>('student_guardians'),
+      ]);
 
       const byPhone = new Map<string, Guardian>();
-      existingGuardians.forEach((g) => {
+      (existingGuardians || []).forEach((g) => {
         if (g.primaryContact) byPhone.set(g.primaryContact.trim(), g);
       });
 
       const linkKeys = new Set(
-        existingLinks.map((l) => `${l.studentId}_${l.guardianId}`)
+        (existingLinks || []).map((l) => `${l.studentId}_${l.guardianId}`)
       );
 
       const newGuardians: Guardian[] = [];
@@ -192,15 +190,16 @@ export const useGuardianStore = create<GuardianStore>((set, get) => ({
         }
       }
 
-      await db.transaction(
-        'rw',
-        db.table('guardians'),
-        db.table('student_guardians'),
-        async () => {
-          if (newGuardians.length > 0) await db.table('guardians').bulkPut(newGuardians);
-          if (newLinks.length > 0) await db.table('student_guardians').bulkPut(newLinks);
-        }
-      );
+      const ops: Array<{ type: 'bulkPut'; domain: string; payload: any[] }> = [];
+      if (newGuardians.length > 0) {
+        ops.push({ type: 'bulkPut', domain: 'guardians', payload: newGuardians });
+      }
+      if (newLinks.length > 0) {
+        ops.push({ type: 'bulkPut', domain: 'student_guardians', payload: newLinks });
+      }
+      if (ops.length > 0) {
+        await DatabaseProvider.transaction(ops);
+      }
 
       await get().loadGuardians();
       return { added, linked };

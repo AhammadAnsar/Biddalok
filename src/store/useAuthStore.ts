@@ -1225,14 +1225,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   logout: async () => {
     try {
-      if (typeof window !== 'undefined' && (window as any).desktopApi?.db?.invoke) {
-        const outboxCount = await (window as any).desktopApi.db.invoke('getPendingSyncCount');
-        if (outboxCount && outboxCount.data && outboxCount.data.count > 0) {
+      if (isDesktopApp()) {
+        const outboxCount = await DatabaseProvider.getPendingSyncCount();
+        if (outboxCount && outboxCount.count > 0) {
           throw new Error('Unsynced data exists. Please reconnect to sync before logging out to prevent data loss or exposure to other accounts.');
         }
       }
     } catch (err: any) {
-      if (err.message.includes('Unsynced data exists')) {
+      if (err?.message?.includes('Unsynced data exists')) {
         throw err;
       }
     }

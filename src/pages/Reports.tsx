@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useLiveCanonicalQuery as useLiveQuery } from '../hooks/useCanonicalQuery';
 import {
   Award,
   BarChart3,
@@ -13,7 +13,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { useAppStore } from '../store/useAppStore';
 import { ModulePageHeader } from '../components/common/ModulePageHeader';
 import { KpiStrip } from '../components/ui/KpiStrip';

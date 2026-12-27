@@ -1,14 +1,5 @@
 import { useAppStore } from '../store/useAppStore';
 import { DatabaseProvider } from '../db/DatabaseProvider';
-import {
-  db,
-  syncClassesToDexie,
-  syncGroupsToDexie,
-  syncSectionsToDexie,
-  syncSessionsToDexie,
-  syncAdmissionYearsToDexie,
-  syncStudentsToDexie,
-} from '../db/database';
 import { APP_VERSION } from '../version';
 import { formatRollRRR } from '../utils/generateId';
 import { Student } from '../types';
@@ -180,32 +171,27 @@ export async function executeSeamlessUpdateAndLayoutMerge(options?: {
   if (yrNorm.changed) {
     fixedDefaultCategories++;
     statePatch.admissionYears = yrNorm.next;
-    await syncAdmissionYearsToDexie(yrNorm.next).catch(() => {});
-    await DatabaseProvider.saveSettings('admissionYears', yrNorm.next).catch(() => {});
+    await DatabaseProvider.replaceAll('admissionYears', yrNorm.next).catch(() => {});
   }
   if (sessNorm.changed) {
     fixedDefaultCategories++;
     statePatch.academicSessions = sessNorm.next;
-    await syncSessionsToDexie(sessNorm.next).catch(() => {});
-    await DatabaseProvider.saveSettings('academicSessions', sessNorm.next).catch(() => {});
+    await DatabaseProvider.replaceAll('academicSessions', sessNorm.next).catch(() => {});
   }
   if (clsNorm.changed) {
     fixedDefaultCategories++;
     statePatch.academicClasses = clsNorm.next;
-    await syncClassesToDexie(clsNorm.next).catch(() => {});
-    await DatabaseProvider.saveSettings('academicClasses', clsNorm.next).catch(() => {});
+    await DatabaseProvider.replaceAll('academicClasses', clsNorm.next).catch(() => {});
   }
   if (grpNorm.changed) {
     fixedDefaultCategories++;
     statePatch.academicGroups = grpNorm.next;
-    await syncGroupsToDexie(grpNorm.next).catch(() => {});
-    await DatabaseProvider.saveSettings('academicGroups', grpNorm.next).catch(() => {});
+    await DatabaseProvider.replaceAll('academicGroups', grpNorm.next).catch(() => {});
   }
   if (secNorm.changed) {
     fixedDefaultCategories++;
     statePatch.academicSections = secNorm.next;
-    await syncSectionsToDexie(secNorm.next).catch(() => {});
-    await DatabaseProvider.saveSettings('academicSections', secNorm.next).catch(() => {});
+    await DatabaseProvider.replaceAll('academicSections', secNorm.next).catch(() => {});
   }
 
   // 2. Backfill bilingual location fields & 3-digit padded rolls on existing students non-destructively
@@ -266,7 +252,6 @@ export async function executeSeamlessUpdateAndLayoutMerge(options?: {
 
   if (updatedStudents > 0) {
     statePatch.students = nextStudents;
-    await syncStudentsToDexie(changedStudents).catch(() => {});
     await DatabaseProvider.bulkInsertOrReplace('students', changedStudents).catch(() => {});
   }
 
@@ -279,13 +264,7 @@ export async function executeSeamlessUpdateAndLayoutMerge(options?: {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(APPLIED_LAYOUT_REVISION_KEY, UI_LAYOUT_SCHEMA_REVISION);
     }
-    if (typeof indexedDB !== 'undefined') {
-      await db.systemSettings.put({
-        key: APPLIED_LAYOUT_REVISION_KEY,
-        value: UI_LAYOUT_SCHEMA_REVISION,
-        updatedAt: new Date().toISOString(),
-      }).catch(() => {});
-    }
+    await DatabaseProvider.saveSettings(APPLIED_LAYOUT_REVISION_KEY, UI_LAYOUT_SCHEMA_REVISION).catch(() => {});
   } catch {
     // ignore
   }

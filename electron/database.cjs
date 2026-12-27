@@ -221,7 +221,7 @@ function generateSessionToken() {
 
 const MAX_BACKUP_MEDIA_FILE_BYTES = 15 * 1024 * 1024; // 15MB per file safety ceiling
 
-// Canonical mapping between payload domain keys and SQLite table names
+// Canonical mapping between payload domain keys and SQLite table names (100% parity with CANONICAL_ENTITY_DOMAINS)
 const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'students', tableName: 'students' },
   { payloadKey: 'staff', tableName: 'staff' },
@@ -231,8 +231,58 @@ const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'guardians', tableName: 'guardians' },
   { payloadKey: 'student_guardians', tableName: 'student_guardians' },
   { payloadKey: 'studentAttendance', tableName: 'studentAttendance' },
-  { payloadKey: 'hspStipendApplications', tableName: 'hsp_stipend_applications', legacyKey: 'hsp_stipend_applications' },
-  { payloadKey: 'hspStipendEvidences', tableName: 'hsp_stipend_evidences', legacyKey: 'hsp_stipend_evidences' },
+  { payloadKey: 'studentDocumentVerifications', tableName: 'studentDocumentVerifications' },
+  { payloadKey: 'studentIdCardRecords', tableName: 'studentIdCardRecords' },
+
+  // Academic & Curriculum Master Tables (Canonical single-owner tables)
+  { payloadKey: 'academicClasses', tableName: 'academicClasses', legacyKey: 'classes' },
+  { payloadKey: 'academicGroups', tableName: 'academicGroups', legacyKey: 'groups' },
+  { payloadKey: 'academicSections', tableName: 'academicSections', legacyKey: 'sections' },
+  { payloadKey: 'academicSessions', tableName: 'academicSessions', legacyKey: 'sessions' },
+  { payloadKey: 'admissionYears', tableName: 'admissionYears' },
+  { payloadKey: 'curriculums', tableName: 'curriculums' },
+  { payloadKey: 'curriculumMappings', tableName: 'curriculumMappings' },
+  { payloadKey: 'masterSubjects', tableName: 'masterSubjects' },
+  { payloadKey: 'classTeacherAssignments', tableName: 'classTeacherAssignments' },
+  { payloadKey: 'subjectTeacherAssignments', tableName: 'subjectTeacherAssignments' },
+  { payloadKey: 'examRoutines', tableName: 'examRoutines' },
+  { payloadKey: 'examOperationRecords', tableName: 'examOperationRecords' },
+  { payloadKey: 'issuedTestimonials', tableName: 'issuedTestimonials' },
+
+  // Finance & Accounting
+  { payloadKey: 'financialTransactions', tableName: 'financialTransactions' },
+  { payloadKey: 'accounts', tableName: 'accounts' },
+  { payloadKey: 'fiscalPeriods', tableName: 'fiscalPeriods' },
+  { payloadKey: 'feeHeads', tableName: 'feeHeads' },
+  { payloadKey: 'invoices', tableName: 'invoices' },
+  { payloadKey: 'invoiceLines', tableName: 'invoiceLines' },
+  { payloadKey: 'receipts', tableName: 'receipts' },
+  { payloadKey: 'receiptAllocations', tableName: 'receiptAllocations' },
+  { payloadKey: 'journals', tableName: 'journals' },
+  { payloadKey: 'journalLines', tableName: 'journalLines' },
+  { payloadKey: 'concessions', tableName: 'concessions' },
+  { payloadKey: 'refunds', tableName: 'refunds' },
+
+  // HR & Payroll
+  { payloadKey: 'employmentTerms', tableName: 'employmentTerms' },
+  { payloadKey: 'staffAttendance', tableName: 'staffAttendance' },
+  { payloadKey: 'holidays', tableName: 'holidays' },
+  { payloadKey: 'leaveEntitlements', tableName: 'leaveEntitlements' },
+  { payloadKey: 'leaveRequests', tableName: 'leaveRequests' },
+  { payloadKey: 'payPolicies', tableName: 'payPolicies' },
+  { payloadKey: 'payrollRuns', tableName: 'payrollRuns' },
+  { payloadKey: 'payrollSlips', tableName: 'payrollSlips' },
+  { payloadKey: 'payrollDisbursements', tableName: 'payrollDisbursements' },
+  { payloadKey: 'payrollMonthlySheets', tableName: 'payrollMonthlySheets' },
+
+  // Follow-up & Communication
+  { payloadKey: 'followupCampaigns', tableName: 'followupCampaigns' },
+  { payloadKey: 'followupTeams', tableName: 'followupTeams' },
+  { payloadKey: 'followupAssignments', tableName: 'followupAssignments' },
+  { payloadKey: 'followupVisits', tableName: 'followupVisits' },
+  { payloadKey: 'communicationDrafts', tableName: 'communicationDrafts' },
+
+  // CCAM
   { payloadKey: 'ccaItemsMaster', tableName: 'ccaItemsMaster' },
   { payloadKey: 'ccaClubs', tableName: 'ccaClubs' },
   { payloadKey: 'ccaClubMembers', tableName: 'ccaClubMembers' },
@@ -243,8 +293,19 @@ const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'ccaEventParticipants', tableName: 'ccaEventParticipants' },
   { payloadKey: 'ccaJudgeScores', tableName: 'ccaJudgeScores' },
   { payloadKey: 'ccaDailyAssemblyLogs', tableName: 'ccaDailyAssemblyLogs' },
-  { payloadKey: 'quarantineRecords', tableName: 'quarantineRecords' },
-  { payloadKey: 'students_v2', tableName: 'students_v2' },
+  { payloadKey: 'ccaJerseyAssignments', tableName: 'ccaJerseyAssignments' },
+
+  // HSP Stipend
+  { payloadKey: 'hspStipendApplications', tableName: 'hsp_stipend_applications', legacyKey: 'hsp_stipend_applications' },
+  { payloadKey: 'hspStipendEvidences', tableName: 'hsp_stipend_evidences', legacyKey: 'hsp_stipend_evidences' },
+
+  // Withdrawal & TC
+  { payloadKey: 'tcApplications', tableName: 'tcApplications' },
+  { payloadKey: 'transferCertificates', tableName: 'transferCertificates' },
+  { payloadKey: 'transferDeliveries', tableName: 'transferDeliveries' },
+  { payloadKey: 'documentSequences', tableName: 'documentSequences' },
+
+  // Institutional Operations
   { payloadKey: 'promotionBatches', tableName: 'promotionBatches' },
   { payloadKey: 'internalTransfers', tableName: 'internalTransfers' },
   { payloadKey: 'disciplineRecords', tableName: 'disciplineRecords' },
@@ -252,10 +313,36 @@ const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'hostelBuildings', tableName: 'hostelBuildings' },
   { payloadKey: 'hostelRooms', tableName: 'hostelRooms' },
   { payloadKey: 'hostelAllocations', tableName: 'hostelAllocations' },
-  { payloadKey: 'examOperationRecords', tableName: 'examOperationRecords' },
-  { payloadKey: 'studentDocumentVerifications', tableName: 'studentDocumentVerifications' },
-  { payloadKey: 'studentIdCardRecords', tableName: 'studentIdCardRecords' },
+
+  // Education Policy & Master Activations
+  { payloadKey: 'policyRegulations', tableName: 'policy_regulations', legacyKey: 'policy_regulations' },
+  { payloadKey: 'institutionProfileMaster', tableName: 'institution_profile_master', legacyKey: 'institution_profile_master' },
+  { payloadKey: 'designationMaster', tableName: 'designation_master', legacyKey: 'designation_master' },
+  { payloadKey: 'designationSubjectMappings', tableName: 'designation_subject_mappings', legacyKey: 'designation_subject_mappings' },
+  { payloadKey: 'institutionDesignationActivations', tableName: 'institution_designation_activations', legacyKey: 'institution_designation_activations' },
+  { payloadKey: 'institutionSubjectActivations', tableName: 'institution_subject_activations', legacyKey: 'institution_subject_activations' },
+
+  // Integrity & Operational Queues + Retired Staging
+  { payloadKey: 'quarantineRecords', tableName: 'quarantineRecords' },
+  { payloadKey: 'students_v2', tableName: 'students_v2' },
 ];
+
+const SQLITE_DOMAIN_TO_TABLE = new Map();
+for (const entry of SQLITE_DOMAIN_TABLE_MAP) {
+  SQLITE_DOMAIN_TO_TABLE.set(entry.payloadKey, entry.tableName);
+  SQLITE_DOMAIN_TO_TABLE.set(entry.tableName, entry.tableName);
+  if (entry.legacyKey) {
+    SQLITE_DOMAIN_TO_TABLE.set(entry.legacyKey, entry.tableName);
+  }
+}
+SQLITE_DOMAIN_TO_TABLE.set('syncQueue', 'syncQueue');
+SQLITE_DOMAIN_TO_TABLE.set('messageQueue', 'messageQueue');
+SQLITE_DOMAIN_TO_TABLE.set('system_settings', 'system_settings');
+
+function resolveSqliteTableForDomain(domain) {
+  if (!domain || typeof domain !== 'string') return null;
+  return SQLITE_DOMAIN_TO_TABLE.get(domain) || null;
+}
 
 const ALL_PAYLOAD_DOMAINS = [
   'studentIdCardSettings', 'staffIdCardSettings', 'rooms', 'documents', 'students_v2',
@@ -283,6 +370,8 @@ const ALL_PAYLOAD_DOMAINS = [
   'ccaJerseyAssignments', 'tcApplications', 'transferCertificates', 'transferDeliveries',
   'documentSequences', 'promotionBatches', 'internalTransfers', 'disciplineRecords',
   'alumniRecords', 'hostelBuildings', 'hostelRooms', 'hostelAllocations', 'examOperationRecords',
+  'policyRegulations', 'institutionProfileMaster', 'designationMaster', 'designationSubjectMappings',
+  'institutionDesignationActivations', 'institutionSubjectActivations',
   'studentDocumentVerifications', 'studentIdCardRecords'
 ];
 
@@ -1346,6 +1435,424 @@ function runMigrations(dbInstance) {
       COMMIT;
     `);
   }
+
+  if (currentVersion < 11) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+
+      -- Canonical Academic & Curriculum Master Tables (Single-owner tables; replaces system_settings JSON duplication)
+      CREATE TABLE IF NOT EXISTS academicClasses (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        nameBn TEXT,
+        isDefault INTEGER DEFAULT 0,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS academicGroups (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        nameBn TEXT,
+        isDefault INTEGER DEFAULT 0,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS academicSections (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        nameBn TEXT,
+        isDefault INTEGER DEFAULT 0,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS academicSessions (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        nameBn TEXT,
+        isDefault INTEGER DEFAULT 0,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS admissionYears (
+        id TEXT PRIMARY KEY,
+        year TEXT,
+        yearBn TEXT,
+        isDefault INTEGER DEFAULT 0,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS curriculums (
+        id TEXT PRIMARY KEY,
+        code TEXT,
+        name TEXT,
+        status TEXT,
+        isDefault INTEGER DEFAULT 0,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS curriculumMappings (
+        id TEXT PRIMARY KEY,
+        curriculumId TEXT,
+        classId TEXT,
+        className TEXT,
+        subjectCode TEXT,
+        isActive INTEGER DEFAULT 1,
+        rawJson TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_currMappings_curr_class ON curriculumMappings(curriculumId, className);
+      CREATE TABLE IF NOT EXISTS masterSubjects (
+        id TEXT PRIMARY KEY,
+        code TEXT,
+        name TEXT,
+        category TEXT,
+        isActive INTEGER DEFAULT 1,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS classTeacherAssignments (
+        id TEXT PRIMARY KEY,
+        classId TEXT,
+        teacherId TEXT,
+        academicYear TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS subjectTeacherAssignments (
+        id TEXT PRIMARY KEY,
+        classId TEXT,
+        subjectId TEXT,
+        teacherId TEXT,
+        academicYear TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS examRoutines (
+        id TEXT PRIMARY KEY,
+        examId TEXT,
+        className TEXT,
+        subjectName TEXT,
+        examDate TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS issuedTestimonials (
+        id TEXT PRIMARY KEY,
+        studentId TEXT,
+        issueDate TEXT,
+        format TEXT,
+        rawJson TEXT
+      );
+
+      -- Finance & Double-Entry Accounting Tables
+      CREATE TABLE IF NOT EXISTS financialTransactions (
+        id TEXT PRIMARY KEY,
+        voucherNo TEXT,
+        date TEXT,
+        type TEXT,
+        category TEXT,
+        status TEXT,
+        studentId TEXT,
+        staffId TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS accounts (
+        id TEXT PRIMARY KEY,
+        code TEXT,
+        type TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS fiscalPeriods (
+        id TEXT PRIMARY KEY,
+        startDate TEXT,
+        endDate TEXT,
+        isClosed INTEGER DEFAULT 0,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS feeHeads (
+        id TEXT PRIMARY KEY,
+        accountId TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS invoices (
+        id TEXT PRIMARY KEY,
+        invoiceNo TEXT,
+        studentId TEXT,
+        periodId TEXT,
+        status TEXT,
+        date TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS invoiceLines (
+        id TEXT PRIMARY KEY,
+        invoiceId TEXT,
+        feeHeadId TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS receipts (
+        id TEXT PRIMARY KEY,
+        receiptNo TEXT,
+        studentId TEXT,
+        accountId TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS receiptAllocations (
+        id TEXT PRIMARY KEY,
+        receiptId TEXT,
+        invoiceId TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS journals (
+        id TEXT PRIMARY KEY,
+        voucherNo TEXT,
+        periodId TEXT,
+        type TEXT,
+        referenceId TEXT,
+        status TEXT,
+        date TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS journalLines (
+        id TEXT PRIMARY KEY,
+        journalId TEXT,
+        accountId TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS concessions (
+        id TEXT PRIMARY KEY,
+        studentId TEXT,
+        invoiceId TEXT,
+        feeHeadId TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS refunds (
+        id TEXT PRIMARY KEY,
+        studentId TEXT,
+        receiptId TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+
+      -- HR & Payroll Tables
+      CREATE TABLE IF NOT EXISTS employmentTerms (
+        id TEXT PRIMARY KEY,
+        staffId TEXT,
+        startDate TEXT,
+        endDate TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS staffAttendance (
+        id TEXT PRIMARY KEY,
+        staffId TEXT,
+        date TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_staffAttendance_staff_date ON staffAttendance(staffId, date);
+      CREATE TABLE IF NOT EXISTS holidays (
+        id TEXT PRIMARY KEY,
+        date TEXT,
+        type TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS leaveEntitlements (
+        id TEXT PRIMARY KEY,
+        staffId TEXT,
+        year TEXT,
+        leaveType TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS leaveRequests (
+        id TEXT PRIMARY KEY,
+        staffId TEXT,
+        startDate TEXT,
+        endDate TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS payPolicies (
+        id TEXT PRIMARY KEY,
+        name TEXT,
+        effectiveDate TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS payrollRuns (
+        id TEXT PRIMARY KEY,
+        month TEXT,
+        runScope TEXT,
+        state TEXT,
+        periodId TEXT,
+        date TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS payrollSlips (
+        id TEXT PRIMARY KEY,
+        runId TEXT,
+        staffId TEXT,
+        employmentTermId TEXT,
+        state TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS payrollDisbursements (
+        id TEXT PRIMARY KEY,
+        slipId TEXT,
+        runId TEXT,
+        idempotencyKey TEXT,
+        status TEXT,
+        date TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS payrollMonthlySheets (
+        id TEXT PRIMARY KEY,
+        month TEXT,
+        year TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+
+      -- Follow-up & Communication Tables
+      CREATE TABLE IF NOT EXISTS followupCampaigns (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT,
+        academicYear TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS followupTeams (
+        id TEXT PRIMARY KEY,
+        campaignId TEXT,
+        leaderId TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS followupAssignments (
+        id TEXT PRIMARY KEY,
+        campaignId TEXT,
+        teamId TEXT,
+        studentId TEXT,
+        status TEXT,
+        scheduledDate TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS followupVisits (
+        id TEXT PRIMARY KEY,
+        campaignId TEXT,
+        assignmentId TEXT,
+        studentId TEXT,
+        visitDate TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS communicationDrafts (
+        id TEXT PRIMARY KEY,
+        type TEXT,
+        updatedAt TEXT,
+        rawJson TEXT
+      );
+
+      -- CCAM Sports Jersey & Withdrawal/TC Tables
+      CREATE TABLE IF NOT EXISTS ccaJerseyAssignments (
+        id TEXT PRIMARY KEY,
+        sessionId TEXT,
+        eventId TEXT,
+        itemId TEXT,
+        teamId TEXT,
+        participantId TEXT,
+        studentId TEXT,
+        jerseyNo TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS tcApplications (
+        id TEXT PRIMARY KEY,
+        applicationNo TEXT,
+        institutionId TEXT,
+        studentId TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS transferCertificates (
+        id TEXT PRIMARY KEY,
+        tcNumber TEXT,
+        verificationToken TEXT,
+        applicationId TEXT,
+        institutionId TEXT,
+        studentId TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS transferDeliveries (
+        id TEXT PRIMARY KEY,
+        certificateId TEXT,
+        applicationId TEXT,
+        institutionId TEXT,
+        studentId TEXT,
+        confirmationStatus TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS documentSequences (
+        id TEXT PRIMARY KEY,
+        scopeKey TEXT,
+        year INTEGER,
+        rawJson TEXT
+      );
+
+      -- Operational Queues & Quarantine
+      CREATE TABLE IF NOT EXISTS quarantineRecords (
+        id TEXT PRIMARY KEY,
+        entityType TEXT,
+        originalId TEXT,
+        reason TEXT,
+        status TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS syncQueue (
+        id TEXT PRIMARY KEY,
+        entityType TEXT,
+        status TEXT,
+        createdAt TEXT,
+        rawJson TEXT
+      );
+      CREATE TABLE IF NOT EXISTS messageQueue (
+        id TEXT PRIMARY KEY,
+        recipientId TEXT,
+        status TEXT,
+        createdAt TEXT,
+        rawJson TEXT
+      );
+
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (11, datetime('now'));
+      COMMIT;
+    `);
+
+    // Non-destructive, idempotent migration of legacy system_settings JSON copies into canonical SQLite tables.
+    // Preserves every existing ID, default flag, translation, and historical record.
+    const legacyJsonToTableDomains = [
+      'academicClasses',
+      'academicGroups',
+      'academicSections',
+      'academicSessions',
+      'admissionYears',
+      'curriculums',
+      'curriculumMappings',
+      'masterSubjects',
+    ];
+    const tableInfoCache = new Map();
+    dbInstance.exec('BEGIN TRANSACTION');
+    try {
+      for (const domainKey of legacyJsonToTableDomains) {
+        const countRow = dbInstance.prepare(`SELECT COUNT(*) as count FROM "${domainKey}"`).get();
+        if (countRow && countRow.count > 0) continue;
+        const settingRow = dbInstance.prepare('SELECT value FROM system_settings WHERE key = ?').get(domainKey);
+        if (!settingRow || !settingRow.value) continue;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(settingRow.value);
+        } catch {
+          parsed = null;
+        }
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          upsertSqliteTableRecords(dbInstance, domainKey, parsed, 'merge_keep_current', tableInfoCache);
+        }
+      }
+      dbInstance.exec('COMMIT');
+    } catch (migErr) {
+      try {
+        if (dbInstance.inTransaction) dbInstance.exec('ROLLBACK');
+      } catch {}
+      throw migErr;
+    }
+  }
 }
 
 function ensureDocumentsTable(dbInstance) {
@@ -1502,10 +2009,12 @@ function initDatabase(mainWindow) {
   if (Database) {
     try {
       db = new Database(currentPath);
+      db.pragma('foreign_keys = ON');
       db.pragma('journal_mode = WAL');
       db.pragma('synchronous = FULL');
       db.pragma('busy_timeout = 5000');
       runMigrations(db);
+      db.pragma('foreign_keys = ON');
       checkpointDatabase(db);
       console.log('SQLite Database initialized at:', currentPath);
     } catch (e) {
@@ -1735,17 +2244,18 @@ function initDatabase(mainWindow) {
           if (instPayload) {
             putSettingStmt.run('institution', JSON.stringify(instPayload));
           }
+          const bootstrapTableInfoCache = new Map();
           if (Array.isArray(bootstrapBundle.academicClasses) && bootstrapBundle.academicClasses.length > 0) {
-            putSettingStmt.run('academicClasses', JSON.stringify(bootstrapBundle.academicClasses));
+            upsertSqliteTableRecords(db, 'academicClasses', bootstrapBundle.academicClasses, 'merge_overwrite', bootstrapTableInfoCache);
           }
           if (Array.isArray(bootstrapBundle.curriculums) && bootstrapBundle.curriculums.length > 0) {
-            putSettingStmt.run('curriculums', JSON.stringify(bootstrapBundle.curriculums));
+            upsertSqliteTableRecords(db, 'curriculums', bootstrapBundle.curriculums, 'merge_overwrite', bootstrapTableInfoCache);
           }
           if (Array.isArray(bootstrapBundle.masterSubjects) && bootstrapBundle.masterSubjects.length > 0) {
-            putSettingStmt.run('masterSubjects', JSON.stringify(bootstrapBundle.masterSubjects));
+            upsertSqliteTableRecords(db, 'masterSubjects', bootstrapBundle.masterSubjects, 'merge_overwrite', bootstrapTableInfoCache);
           }
           if (Array.isArray(bootstrapBundle.curriculumMappings) && bootstrapBundle.curriculumMappings.length > 0) {
-            putSettingStmt.run('curriculumMappings', JSON.stringify(bootstrapBundle.curriculumMappings));
+            upsertSqliteTableRecords(db, 'curriculumMappings', bootstrapBundle.curriculumMappings, 'merge_overwrite', bootstrapTableInfoCache);
           }
           if (Array.isArray(bootstrapBundle.learnedLocations) && bootstrapBundle.learnedLocations.length > 0) {
             putSettingStmt.run('learnedLocations', JSON.stringify(bootstrapBundle.learnedLocations));
@@ -3031,17 +3541,83 @@ function initDatabase(mainWindow) {
         }
       };
 
+      const FINANCE_DOMAINS = new Set([
+        'financialTransactions', 'accounts', 'fiscalPeriods', 'feeHeads',
+        'invoices', 'invoiceLines', 'receipts', 'receiptAllocations',
+        'journals', 'journalLines', 'concessions', 'refunds'
+      ]);
+      const PAYROLL_DOMAINS = new Set([
+        'payPolicies', 'payrollRuns', 'payrollSlips', 'payrollDisbursements', 'payrollMonthlySheets'
+      ]);
+      const ADMIN_ONLY_WRITE_DOMAINS = new Set([
+        'students', 'staff', 'guardians', 'student_guardians',
+        'academicClasses', 'academicGroups', 'academicSections', 'academicSessions',
+        'admissionYears', 'curriculums', 'curriculumMappings', 'masterSubjects',
+        'classTeacherAssignments', 'subjectTeacherAssignments',
+        'employmentTerms', 'holidays', 'leaveEntitlements',
+        'policy_regulations', 'institution_profile_master', 'designation_master',
+        'designation_subject_mappings', 'institution_designation_activations',
+        'institution_subject_activations', 'quarantineRecords'
+      ]);
+
+      const assertSqliteDomainWriteAllowed = (targetDomain, targetTable, opAction, opPayload) => {
+        if (targetTable === 'system_settings') {
+          if (!user) {
+            if (opAction === 'insertOrReplace' && isInitialOnboarding && opPayload?.key && ONBOARDING_WRITABLE_SETTING_KEYS.has(opPayload.key)) {
+              return;
+            }
+            throw new Error('Forbidden: Setting key is not writable before administrator authentication.');
+          }
+          if (!isPrivileged) {
+            throw new Error('Forbidden: Only admins can modify system settings.');
+          }
+          return;
+        }
+
+        if (!user || user.role === 'student') {
+          throw new Error(`Forbidden: Role cannot modify ${targetDomain}`);
+        }
+
+        if (targetTable === 'examResults') {
+          const isDel = opAction === 'delete' || opAction === 'bulkDelete';
+          const list = isDel
+            ? (Array.isArray(opPayload) ? opPayload : (opPayload?.ids || (opPayload?.id ? [opPayload.id] : [opPayload])))
+            : (Array.isArray(opPayload) ? opPayload : (opPayload?.items || [opPayload]));
+          assertCanMutateExamResults(list, isDel);
+          return;
+        }
+
+        if (ADMIN_ONLY_WRITE_DOMAINS.has(targetTable) || ADMIN_ONLY_WRITE_DOMAINS.has(targetDomain)) {
+          if (!isPrivileged) {
+            throw new Error(`Forbidden: Only admins can modify ${targetDomain}`);
+          }
+          return;
+        }
+
+        if (FINANCE_DOMAINS.has(targetTable) || PAYROLL_DOMAINS.has(targetTable)) {
+          if (!isPrivileged && user.role !== 'accountant') {
+            throw new Error(`Forbidden: Finance/Payroll role required to modify ${targetDomain}`);
+          }
+          if ((opAction === 'delete' || opAction === 'bulkDelete') && !isPrivileged) {
+            throw new Error(`Forbidden: Only admins can delete records from ${targetDomain}`);
+          }
+          return;
+        }
+
+        if ((opAction === 'delete' || opAction === 'bulkDelete') && !isPrivileged && targetTable !== 'communicationDrafts' && targetTable !== 'syncQueue' && targetTable !== 'messageQueue') {
+          throw new Error(`Forbidden: Only admins can delete records from ${targetDomain}`);
+        }
+      };
+
       if (action === 'getAll') {
-        const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
-        if (!validDomains.includes(domain)) throw new Error('Invalid domain');
-        
-        const stmt = db.prepare(`SELECT * FROM ${domain}`);
+        const targetTable = resolveSqliteTableForDomain(domain);
+        if (!targetTable) throw new Error('Invalid domain');
+
+        const stmt = db.prepare(`SELECT * FROM "${targetTable}"`);
         const rows = stmt.all();
         let data = rows;
-        if (domain === 'system_settings') {
+        if (targetTable === 'system_settings') {
           if (!user) {
-            // P0-15: Unauthenticated reads return ONLY explicitly allowlisted public branding fields
-            // (plus onboardingDraft strictly while initial onboarding is incomplete, 0 auth_users)
             data = rows
               .filter(
                 (r) =>
@@ -3056,7 +3632,6 @@ function initDatabase(mainWindow) {
                 return r;
               });
           } else if (!isPrivileged) {
-            // C-05: Non-admin authenticated roles (teacher/accountant/staff/student) may read ONLY allowlisted keys
             data = rows
               .filter((r) => NON_ADMIN_READABLE_SETTING_KEYS.has(r.key))
               .map((r) => {
@@ -3067,13 +3642,12 @@ function initDatabase(mainWindow) {
                 return r;
               });
           }
-        } else if (domain === 'staff') {
+        } else if (targetTable === 'staff') {
           const parsed = rows.map(parseSqliteRowToEntity).filter(Boolean);
           const canViewFullHr = Boolean(user && (user.role === 'super_admin' || user.role === 'admin' || user.role === 'accountant'));
           if (canViewFullHr) {
             data = parsed;
           } else {
-            // CR-01 / C-05: Redact payroll, salary, banking & sensitive PII for roles lacking view:hr
             data = parsed.map((s) => ({
               id: s.id,
               name: s.name,
@@ -3093,6 +3667,47 @@ function initDatabase(mainWindow) {
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
           .run('SUCCESS', action, domain, userId, 'PENDING');
         return { success: true, data };
+      }
+
+      if (action === 'getById') {
+        const targetTable = resolveSqliteTableForDomain(domain);
+        if (!targetTable) throw new Error('Invalid domain');
+        const targetId = typeof payload === 'string' ? payload : (payload?.id || '');
+        if (!targetId) return { success: true, data: null };
+
+        if (targetTable === 'system_settings') {
+          if (!user && !PUBLIC_BRANDING_SETTING_KEYS.has(targetId) && !(isInitialOnboarding && targetId === 'onboardingDraft')) {
+            return { success: true, data: null };
+          }
+          if (user && !isPrivileged && !NON_ADMIN_READABLE_SETTING_KEYS.has(targetId)) {
+            return { success: true, data: null };
+          }
+          const row = db.prepare('SELECT key, value FROM system_settings WHERE key = ?').get(targetId);
+          return { success: true, data: row || null };
+        }
+
+        const row = db.prepare(`SELECT * FROM "${targetTable}" WHERE id = ?`).get(targetId);
+        let entity = row ? parseSqliteRowToEntity(row) : null;
+        if (entity && targetTable === 'staff') {
+          const canViewFullHr = Boolean(user && (user.role === 'super_admin' || user.role === 'admin' || user.role === 'accountant'));
+          if (!canViewFullHr) {
+            entity = {
+              id: entity.id,
+              name: entity.name,
+              nameBn: entity.nameBn,
+              designation: entity.designation,
+              designationBn: entity.designationBn,
+              designationId: entity.designationId,
+              subject: entity.subject,
+              photo: entity.photo,
+              isActive: entity.isActive,
+              role: entity.role,
+            };
+          }
+        }
+        db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
+          .run('SUCCESS', action, domain, userId, 'PENDING');
+        return { success: true, data: entity };
       }
 
       if (action === 'getOutboxPending') {
@@ -3126,34 +3741,19 @@ function initDatabase(mainWindow) {
         }
       }
       
-      if (action === 'insertOrReplace') {
-        const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
-        if (!validDomains.includes(domain)) throw new Error('Invalid domain');
+      if (action === 'insert' || action === 'insertOrReplace') {
+        const targetTable = resolveSqliteTableForDomain(domain);
+        if (!targetTable) throw new Error('Invalid domain');
 
-        // CR-02, CR-03, CR-06, CR-08: Enforce strict role permissions on desktop IPC writes
-        if (!isPrivileged && (domain === 'staff' || domain === 'students' || domain === 'guardians' || domain === 'student_guardians')) {
-          throw new Error(`Forbidden: Only admins can modify ${domain}`);
-        }
-        if (domain === 'examResults') {
-          assertCanMutateExamResults([payload], false);
-        }
-        if (domain === 'system_settings') {
-          if (!user) {
-            if (!isInitialOnboarding || !payload?.key || !ONBOARDING_WRITABLE_SETTING_KEYS.has(payload.key)) {
-              throw new Error('Forbidden: Setting key is not writable before administrator authentication.');
-            }
-          } else if (!isPrivileged) {
-            throw new Error('Forbidden: Only admins can modify system settings.');
-          }
-        }
+        assertSqliteDomainWriteAllowed(domain, targetTable, 'insertOrReplace', payload);
 
-        if (domain === 'system_settings') {
+        if (targetTable === 'system_settings') {
           const valStr = typeof payload.value === 'string' ? payload.value : JSON.stringify(payload.value);
           db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(payload.key, valStr);
           try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
         } else {
-          upsertSqliteTableRecords(db, domain, [payload], 'merge_overwrite', new Map());
-          if (domain === 'examResults') {
+          upsertSqliteTableRecords(db, targetTable, [payload], 'merge_overwrite', new Map());
+          if (targetTable === 'examResults') {
             try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
           }
         }
@@ -3184,31 +3784,14 @@ function initDatabase(mainWindow) {
       }
 
       if (action === 'bulkInsertOrReplace') {
-        const validDomains = ['students', 'staff', 'examResults', 'system_settings'];
-        if (!validDomains.includes(domain)) throw new Error('Invalid domain');
-
-        // CR-02, CR-03, CR-06, CR-08: Enforce strict role permissions on desktop bulk writes
-        if (!isPrivileged && (domain === 'staff' || domain === 'students' || domain === 'system_settings')) {
-          throw new Error(`Forbidden: Only admins can bulk modify ${domain}`);
-        }
+        const targetTable = resolveSqliteTableForDomain(domain);
+        if (!targetTable) throw new Error('Invalid domain');
 
         const items = Array.isArray(payload) ? payload : (payload.items || []);
+        assertSqliteDomainWriteAllowed(domain, targetTable, 'bulkInsertOrReplace', items);
         if (items.length === 0) return { success: true, count: 0 };
 
-        if (domain === 'examResults') {
-          assertCanMutateExamResults(items, false);
-        }
-
-        if (domain === 'students' || domain === 'staff' || domain === 'examResults') {
-          const tableInfoCache = new Map();
-          const insertMany = db.transaction((list) => {
-            upsertSqliteTableRecords(db, domain, list, 'merge_overwrite', tableInfoCache);
-          });
-          insertMany(items);
-          if (domain === 'examResults') {
-            try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
-          }
-        } else if (domain === 'system_settings') {
+        if (targetTable === 'system_settings') {
           const stmt = db.prepare(
             'INSERT INTO system_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
           );
@@ -3221,6 +3804,15 @@ function initDatabase(mainWindow) {
           });
           insertMany(items);
           try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+        } else {
+          const tableInfoCache = new Map();
+          const insertMany = db.transaction((list) => {
+            upsertSqliteTableRecords(db, targetTable, list, 'merge_overwrite', tableInfoCache);
+          });
+          insertMany(items);
+          if (targetTable === 'examResults') {
+            try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+          }
         }
 
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
@@ -3228,25 +3820,42 @@ function initDatabase(mainWindow) {
         return { success: true, count: items.length };
       }
 
-      if (action === 'delete') {
-        const validDomains = ['students', 'staff', 'examResults', 'system_settings', 'studentAttendance', 'guardians', 'student_guardians'];
-        if (!validDomains.includes(domain)) throw new Error('Invalid domain');
+      if (action === 'replaceAll') {
+        const targetTable = resolveSqliteTableForDomain(domain);
+        if (!targetTable || targetTable === 'system_settings') throw new Error('Invalid domain');
 
-        if (!isPrivileged && domain !== 'examResults') {
-          throw new Error(`Forbidden: Only admins can delete records from ${domain}`);
-        }
+        const items = Array.isArray(payload) ? payload : (payload.items || []);
+        assertSqliteDomainWriteAllowed(domain, targetTable, 'replaceAll', items);
+
+        const tableInfoCache = new Map();
+        const replaceTx = db.transaction((list) => {
+          db.prepare(`DELETE FROM "${targetTable}"`).run();
+          if (list.length > 0) {
+            upsertSqliteTableRecords(db, targetTable, list, 'merge_overwrite', tableInfoCache);
+          }
+        });
+        replaceTx(items);
+        try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+
+        db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
+          .run('SUCCESS', action, domain, userId, 'PENDING');
+        return { success: true, count: items.length };
+      }
+
+      if (action === 'delete') {
+        const targetTable = resolveSqliteTableForDomain(domain);
+        if (!targetTable) throw new Error('Invalid domain');
 
         const targetId = typeof payload === 'string' ? payload : (payload.id || '');
+        assertSqliteDomainWriteAllowed(domain, targetTable, 'delete', targetId);
+
         if (targetId) {
-          if (domain === 'examResults') {
-            assertCanMutateExamResults([targetId], true);
-          }
-          if (domain === 'system_settings') {
+          if (targetTable === 'system_settings') {
             db.prepare('DELETE FROM system_settings WHERE key = ?').run(targetId);
           } else {
-            db.prepare(`DELETE FROM ${domain} WHERE id = ?`).run(targetId);
+            db.prepare(`DELETE FROM "${targetTable}" WHERE id = ?`).run(targetId);
           }
-          if (domain === 'examResults') {
+          if (targetTable === 'examResults') {
             try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
           }
         }
@@ -3256,31 +3865,80 @@ function initDatabase(mainWindow) {
       }
 
       if (action === 'bulkDelete') {
-        const validDomains = ['students', 'staff', 'examResults', 'system_settings'];
-        if (!validDomains.includes(domain)) throw new Error('Invalid domain');
-
-        if (!isPrivileged && domain !== 'examResults') {
-          throw new Error(`Forbidden: Only admins can bulk delete records from ${domain}`);
-        }
+        const targetTable = resolveSqliteTableForDomain(domain);
+        if (!targetTable) throw new Error('Invalid domain');
 
         const ids = Array.isArray(payload) ? payload : (payload.ids || []);
+        assertSqliteDomainWriteAllowed(domain, targetTable, 'bulkDelete', ids);
+
         if (ids.length > 0) {
-          if (domain === 'examResults') {
-            assertCanMutateExamResults(ids, true);
-          }
           const placeholders = ids.map(() => '?').join(',');
-          if (domain === 'system_settings') {
+          if (targetTable === 'system_settings') {
             db.prepare(`DELETE FROM system_settings WHERE key IN (${placeholders})`).run(...ids);
           } else {
-            db.prepare(`DELETE FROM ${domain} WHERE id IN (${placeholders})`).run(...ids);
+            db.prepare(`DELETE FROM "${targetTable}" WHERE id IN (${placeholders})`).run(...ids);
           }
-          if (domain === 'examResults') {
+          if (targetTable === 'examResults') {
             try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
           }
         }
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
           .run('SUCCESS', action, domain, userId, 'PENDING');
         return { success: true, count: ids.length };
+      }
+
+      if (action === 'transaction') {
+        const operations = Array.isArray(payload?.operations) ? payload.operations : [];
+        if (operations.length === 0) return { success: true, data: { success: true, count: 0 } };
+
+        // Pre-validate every operation's target table and RBAC permissions BEFORE mutating SQLite
+        const resolvedOps = operations.map((op) => {
+          const targetTable = resolveSqliteTableForDomain(op.domain);
+          if (!targetTable) throw new Error(`Invalid domain in transaction: ${op.domain}`);
+          const mappedAction =
+            op.type === 'put' ? 'insertOrReplace'
+              : op.type === 'bulkPut' ? 'bulkInsertOrReplace'
+              : op.type;
+          const checkPayload = op.type === 'delete' ? op.id : op.type === 'bulkDelete' ? op.ids : op.payload;
+          assertSqliteDomainWriteAllowed(op.domain, targetTable, mappedAction, checkPayload);
+          return { ...op, targetTable };
+        });
+
+        const tableInfoCache = new Map();
+        const runBatch = db.transaction((ops) => {
+          for (const op of ops) {
+            if (op.targetTable === 'system_settings') {
+              if (op.type === 'put' && op.payload?.key) {
+                const valStr = typeof op.payload.value === 'string' ? op.payload.value : JSON.stringify(op.payload.value);
+                db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(op.payload.key, valStr);
+              } else if (op.type === 'delete' && op.id) {
+                db.prepare('DELETE FROM system_settings WHERE key = ?').run(op.id);
+              }
+              continue;
+            }
+            if (op.type === 'put') {
+              upsertSqliteTableRecords(db, op.targetTable, [op.payload], 'merge_overwrite', tableInfoCache);
+            } else if (op.type === 'bulkPut' && Array.isArray(op.payload) && op.payload.length > 0) {
+              upsertSqliteTableRecords(db, op.targetTable, op.payload, 'merge_overwrite', tableInfoCache);
+            } else if (op.type === 'replaceAll' && Array.isArray(op.payload)) {
+              db.prepare(`DELETE FROM "${op.targetTable}"`).run();
+              if (op.payload.length > 0) {
+                upsertSqliteTableRecords(db, op.targetTable, op.payload, 'merge_overwrite', tableInfoCache);
+              }
+            } else if (op.type === 'delete' && op.id) {
+              db.prepare(`DELETE FROM "${op.targetTable}" WHERE id = ?`).run(op.id);
+            } else if (op.type === 'bulkDelete' && Array.isArray(op.ids) && op.ids.length > 0) {
+              const placeholders = op.ids.map(() => '?').join(',');
+              db.prepare(`DELETE FROM "${op.targetTable}" WHERE id IN (${placeholders})`).run(...op.ids);
+            }
+          }
+        });
+        runBatch(resolvedOps);
+        try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
+
+        db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')
+          .run('SUCCESS', action, domain, userId, 'PENDING');
+        return { success: true, data: { success: true, count: resolvedOps.length } };
       }
 
       if (action === 'createPreUpgradeBackup') {
@@ -3397,10 +4055,12 @@ function initDatabase(mainWindow) {
 
       if (Database) {
         db = new Database(nextDbPath);
+        db.pragma('foreign_keys = ON');
         db.pragma('journal_mode = WAL');
         db.pragma('synchronous = FULL');
         db.pragma('busy_timeout = 5000');
         runMigrations(db);
+        db.pragma('foreign_keys = ON');
         checkpointDatabase(db);
       }
 

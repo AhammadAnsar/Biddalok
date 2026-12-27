@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useLiveCanonicalQuery as useLiveQuery } from '../../../hooks/useCanonicalQuery';
 import {
   ArrowLeft,
   Bell,
@@ -13,7 +13,7 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { db } from '../../../db/database';
+import { canonicalDb as db } from '../../../db/canonicalClient';
 import { useAppStore } from '../../../store/useAppStore';
 import { nextAtomicSequence } from '../../../services/withdrawalService';
 import {

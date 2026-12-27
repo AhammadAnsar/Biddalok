@@ -29,8 +29,7 @@ export class BaseRepository<T extends { id: string }> implements IRepository<T> 
 
   async getById(id: string): Promise<CommandResult<T | null>> {
     try {
-      const data = await DatabaseProvider.getAll<T>(this.tableName);
-      const item = data.find(d => d.id === id) || null;
+      const item = await DatabaseProvider.getById<T>(this.tableName, id);
       return { success: true, data: item, transactionId: Date.now().toString() };
     } catch (e: any) {
       return { success: false, error: e.message };
@@ -47,8 +46,12 @@ export class BaseRepository<T extends { id: string }> implements IRepository<T> 
   }
 
   async delete(id: string): Promise<CommandResult<void>> {
-    // Phase 02: Full deletion mapping to be completed in future phase
-    return { success: false, error: 'Not fully implemented in Phase 02 adapter' };
+    try {
+      await DatabaseProvider.delete(this.tableName, id);
+      return { success: true, transactionId: Date.now().toString() };
+    } catch (e: any) {
+      return { success: false, error: e.message };
+    }
   }
 }
 

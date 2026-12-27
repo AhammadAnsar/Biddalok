@@ -13,7 +13,7 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { Student } from '../../types';
-import { db } from '../../db/database';
+import { canonicalDb as db } from '../../db/canonicalClient';
 import { executeCommand } from '../../store/commandBridge';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useAppStore } from '../../store/useAppStore';

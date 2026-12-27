@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useNavigate, useLocation, Link } from 'react-router-dom';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/database';
+import { useLiveCanonicalQuery as useLiveQuery } from '../hooks/useCanonicalQuery';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { useAppStore } from '../store/useAppStore';
 import { generateReport } from '../services/exportService';
 import { StaffMember } from '../types';

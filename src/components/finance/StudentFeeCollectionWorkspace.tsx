@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useLiveCanonicalQuery as useLiveQuery } from '../../hooks/useCanonicalQuery';
 import {
   CheckCircle2,
   CreditCard,
@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { db } from '../../db/database';
+import { canonicalDb as db } from '../../db/canonicalClient';
 import { useAppStore } from '../../store/useAppStore';
 import { useAuthStore } from '../../store/useAuthStore';
 import { createInvoice, postReceipt, reverseReceipt } from '../../services/financeService';

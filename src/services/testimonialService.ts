@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { useAppStore } from '../store/useAppStore';
 import { Institution, Student, ExamResult, IssuedTestimonial } from '../types';
 import { TestimonialExam, TestimonialRosterItem, TestimonialReadinessResult } from '../types/testimonial';

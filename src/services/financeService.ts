@@ -1,4 +1,4 @@
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { generateId } from '../utils/generateId';
 import { Journal, JournalLine, Invoice, InvoiceLine, Receipt, ReceiptAllocation, Concession, Refund } from '../types/finance';
 

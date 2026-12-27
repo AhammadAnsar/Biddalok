@@ -30,7 +30,7 @@ import {
 } from '../../../utils/academicRelations';
 import { isActiveStudent } from '../../../utils/studentStatus';
 import { hasRolePermission } from '../../../security/permissions';
-import { db } from '../../../db/database';
+import { canonicalDb as db } from '../../../db/canonicalClient';
 import {
   getBranchesForMasterBank,
   getMasterBanksList,

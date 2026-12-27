@@ -29,7 +29,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
 import { hasRolePermission } from '../security/permissions';
 import { recordAuditEvent } from '../security/auditLog';
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { CcaClub, CcaEventCalendar } from '../types/cca';
 import { FeeHead } from '../types/finance';
 import { Holiday } from '../types/staffHr';

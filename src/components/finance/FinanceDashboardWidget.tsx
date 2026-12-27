@@ -1,6 +1,6 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../../db/database';
+import { useLiveCanonicalQuery as useLiveQuery } from '../../hooks/useCanonicalQuery';
+import { canonicalDb as db } from '../../db/canonicalClient';
 
 export const FinanceDashboardWidget: React.FC = () => {
   // Query actual ledger balances

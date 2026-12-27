@@ -61,20 +61,29 @@ This file is automatically loaded at the start of every new session to guarantee
 
 ---
 
-## 5. Permanent Project Continuity, Engineering Mandates & Verification Rules
-On every new conversation and across **all modules** (not only onboarding):
-1. **Lifecycle-Aware Authorization:** Every operation must explicitly define its valid lifecycle state, actor, permission, and allowed data scope. Ordinary authenticated mutations (`hr:manage_staff`, `students:*`, `media:upload`, etc.) must **never** be invoked from an unauthenticated workflow.
-2. **Security by Default:** Never add temporary permission bypasses, anonymous HR/business permissions, hardcoded admins, or blanket exceptions to fix workflow failures. Bootstrap paths must be narrowly scoped, independently secured, and strictly inaccessible (replay-blocked) after completion.
-3. **Database Consistency:** Maintain one canonical business/data model and one authoritative database adapter per runtime (SQLite on Desktop, Dexie on Browser/PWA). Avoid independent dual writes and silent persistence failures.
-4. **Transactional Integrity:** Validate before mutation, use atomic transactions or recoverable staged commits with rollback/recovery, and verify durable read-back persistence before advancing UI state.
-5. **Idempotency:** Repeated submissions, retries, double-clicks, interrupted operations, device restarts, and reconnects must never create duplicate or orphaned records, lose entered drafts, or overwrite genuine existing data.
-6. **Explicit State Transitions:** Navigation, setup completion, and success indicators must reflect verified persisted business state—never optimistic UI clicks or unawaited background calls.
-7. **Realistic Testing:** Never test only empty optional fields or ideal happy paths. Always test populated fields (Bangla-only, English-only, bilingual, blank optional), valid/invalid inputs, permission boundaries (with real RBAC enabled), persistence failures, retries, and fresh/legacy states.
-8. **Regression-First Development:** Every confirmed production defect requires a permanent automated regression test that fails before the fix and passes afterward, kept permanently in CI.
-9. **No Silent Failures:** Eliminate unjustified empty `catch` blocks, swallowed persistence errors, unhandled promise rejections, and misleading success toasts/notifications.
-10. **Release Gate:** A green build or aggregate test count alone is not proof of readiness. Any confirmed P0/P1 defect, failed required test, or unresolved data-integrity/security regression must block release.
-11. **Documentation & Context Discipline:** Load targeted context (`AGENTS.md`, relevant section of [`docs/PROJECT_MEMORY.md`](./docs/PROJECT_MEMORY.md), and module files), follow [`docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`](./docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md) and [`docs/architecture/adr-001-canonical-storage.md`](./docs/architecture/adr-001-canonical-storage.md), preserve mobile uniform button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px`) and canonical `package.json` version (`1.1.4`), and update existing source-of-truth docs (`docs/PROJECT_MEMORY.md`, `AUDIT-STATUS.md`, `CHANGELOG.md`) honestly—never label unverified work as verified.
-12. **Verification Gate:** Always run `npm run typecheck`, `npm run lint`, and `npm test` (plus `npm run build` and `npm run smoke:prod` for structural/startup/onboarding changes) before concluding code changes.
+## 5. Permanent Database Master Rules, Engineering Mandates & Automated Enforcement
+On every new conversation and across **all modules** (not only onboarding) — **NON-NEGOTIABLE**:
+1. **One Logical Database, One Authority Per Runtime (Master Rule A):**
+   - **Windows/Electron Desktop:** SQLite (`better-sqlite3`, schema v11, `PRAGMA foreign_keys = ON`) via `electron/database.cjs`. Desktop MUST fail safely if `desktopApi.db.invoke` is unavailable—NEVER silently fall back to IndexedDB/Dexie and NEVER mirror SQLite writes to Dexie.
+   - **Browser/PWA:** IndexedDB via Dexie (`BiddalokDB` v21) exclusively through `src/store/commandBridge.ts`.
+   - **PostgreSQL:** Optional, explicitly configured sync infrastructure only (disabled by default; never required for local operation).
+   - **Zustand** is UI state and a query-derived cache—never the authoritative database.
+2. **Canonical Data Access Boundary (Master Rule B):**
+   - Every business read, write, bulk operation, and multi-table transaction MUST flow through `Domain Service / Store -> DatabaseProvider / canonicalDb -> commandBridge -> Runtime Adapter`.
+   - **Zero** direct `dexie`, `dexie-react-hooks` (`useLiveQuery`), `idb-keyval`, `src/db/database`, or `desktopApi.db.invoke` imports/calls in UI components, pages, or domain services. Use `DatabaseProvider`, `canonicalDb` (`src/db/canonicalClient.ts`), `canonicalPersistence` (`src/db/canonicalPersistence.ts`), and `useCanonicalQuery` / `useLiveCanonicalQuery` (`src/hooks/useCanonicalQuery.ts`).
+   - Enforced permanently by ESLint (`eslint.config.js` `no-restricted-imports` & `no-restricted-syntax`) and `src/tests/databaseArchitectureEnforcement.test.ts` in CI.
+3. **Single-Owner Relational Integrity & Zero Dual Writes (Master Rule C):**
+   - Every canonical entity domain in `CANONICAL_ENTITY_DOMAINS` (`src/store/domainRegistry.ts`) has ONE owner, ONE SQLite table, ONE Dexie table, and 100% `.bdlk` backup/restore parity.
+   - `academicClasses`, `academicGroups`, `academicSections`, `academicSessions`, `admissionYears`, `curriculums`, `curriculumMappings`, and `masterSubjects` are owned strictly by their canonical relational tables (never dual-written to `system_settings` JSON).
+   - `students` is the single student master; `students_v2` is a retired legacy staging table.
+4. **Transactional Integrity, Idempotency & No Silent Failures (Master Rule D):**
+   - Validate inputs and permissions before mutation. Use atomic `DatabaseProvider.transaction(...)` / `canonicalDb.transaction(...)` for dependent multi-table writes.
+   - A durable mutation executes once and must succeed before UI state or success notifications advance. Never swallow persistence errors or poison tombstones after a failed delete.
+5. **Lifecycle-Aware Authorization & Security by Default (Master Rule E):**
+   - Authentication, RBAC, entity scope, and published-exam locks are enforced at the authoritative `commandBridge` / `electron/database.cjs` command boundary on BOTH runtimes.
+   - Never add permission bypasses, anonymous business mutations, or hardcoded admins. Bootstrap/onboarding paths remain narrowly scoped and replay-blocked after completion.
+6. **Realistic Testing & Regression-First Development:** Every confirmed defect requires a permanent automated regression test that fails before the fix and passes afterward, tested with real RBAC, Bengali/English data, failure paths, and restarts.
+7. **Documentation & Verification Gate:** Load targeted context (`AGENTS.md`, `docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`, `docs/architecture/adr-001-canonical-storage.md`, `docs/PROJECT_MEMORY.md`), preserve mobile uniform button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px`) and canonical `package.json` version (`1.1.5` — never bump without explicit authorization), and always run `npm run typecheck`, `npm run lint`, `npm test` (plus `npm run build` and `npm run smoke:prod` for structural/startup/DB changes) before concluding.
 
 ---
 

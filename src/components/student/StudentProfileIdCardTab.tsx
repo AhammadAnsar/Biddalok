@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CreditCard, ExternalLink, Printer, RotateCcw } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Student } from '../../types';
-import { db } from '../../db/database';
+import { canonicalDb as db } from '../../db/canonicalClient';
 import { useAppStore } from '../../store/useAppStore';
 import { Format1StudentCard } from '../idcard/Format1StudentCard';
 import { checkPermission } from '../../security/guard';

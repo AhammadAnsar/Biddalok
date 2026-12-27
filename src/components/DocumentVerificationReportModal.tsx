@@ -3,7 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { X, Download, CheckCircle2, XCircle, FileCheck, FileText, Loader2, Printer } from 'lucide-react';
 import { Student } from '../types';
 import { useAppStore } from '../store/useAppStore';
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { toBengaliNumber } from '../utils/bengaliUtils';
 import {
   downloadDocumentVerificationReportPdf,

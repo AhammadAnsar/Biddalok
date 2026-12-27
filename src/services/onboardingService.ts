@@ -34,15 +34,9 @@ import { buildIdempotentProfileActivation, resolveEffectiveLevels } from './mast
 import { buildAutomaticCurriculumActivation } from './curriculumActivationService';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import {
-  db as dexieDb,
-  syncClassesToDexie,
-  syncCurriculumMappingsToDexie,
-  syncCurriculumsToDexie,
-  syncEducationPolicyMasterToDexie,
-  syncInstitutionActivationsToDexie,
-  syncMasterSubjectsToDexie,
-  syncStaffMemberToDexie,
-} from '../db/database';
+  persistEducationPolicyMaster,
+  persistInstitutionActivations,
+} from '../db/canonicalPersistence';
 import { isDesktopApp } from '../store/sqliteBridge';
 import { useAppStore } from '../store/useAppStore';
 import {
@@ -796,15 +790,6 @@ export async function completeOnboardingBootstrap(
         staff: nextStaff,
       });
 
-      // Best-effort local Dexie cache mirror (SQLite is authoritative on desktop)
-      await Promise.all([
-        syncClassesToDexie(bundle.academicClasses).catch(() => {}),
-        syncCurriculumsToDexie(bundle.curriculums).catch(() => {}),
-        syncMasterSubjectsToDexie(bundle.masterSubjects).catch(() => {}),
-        syncCurriculumMappingsToDexie(bundle.curriculumMappings).catch(() => {}),
-        ...(finalHeadRecord ? [syncStaffMemberToDexie(finalHeadRecord).catch(() => {})] : []),
-      ]);
-
       if (typeof localStorage !== 'undefined') {
         try {
           localStorage.setItem('isOnboarded', 'true');
@@ -866,38 +851,9 @@ export async function completeOnboardingBootstrap(
   };
 
   try {
-    // Stage 1: Persist institutional & academic master data durably (isOnboarded is still false)
-    await Promise.all([
-      syncClassesToDexie(bundle.academicClasses, { throwOnError: true }),
-      syncCurriculumsToDexie(bundle.curriculums, { throwOnError: true }),
-      syncMasterSubjectsToDexie(bundle.masterSubjects, { throwOnError: true }),
-      syncCurriculumMappingsToDexie(bundle.curriculumMappings, { throwOnError: true }),
-      DatabaseProvider.saveSettings('academicClasses', bundle.academicClasses),
-      DatabaseProvider.saveSettings('institution', bundle.institution),
-      ...(bundle.learnedLocations
-        ? [DatabaseProvider.saveSettings('learnedLocations', bundle.learnedLocations)]
-        : []),
-    ]);
-
-    // Non-critical policy master mirror
-    const institutionId = bundle.institution.id || bundle.institution.eiin || 'inst_local';
-    await Promise.all([
-      syncEducationPolicyMasterToDexie({
-        policies: POLICY_REGULATIONS,
-        profiles: [...ALL_INSTITUTION_PROFILES],
-        designations: GLOBAL_DESIGNATION_MASTER,
-        mappings: GLOBAL_DESIGNATION_SUBJECT_MAPPINGS,
-      }).catch(() => {}),
-      syncInstitutionActivationsToDexie({
-        institutionId,
-        designationActivations: bundle.designationActivations,
-        subjectActivations: bundle.subjectActivations,
-      }).catch(() => {}),
-    ]);
-
-    // Stage 2: Establish transient in-memory authenticated super_admin session ONLY for
-    // authorized bootstrap HR execution — isOnboarded remains FALSE so Dashboard cannot open
-    // and if Stage 3 fails, this transient session is rolled back immediately.
+    // Stage 1: Establish transient in-memory authenticated super_admin session ONLY for
+    // authorized bootstrap commits — isOnboarded remains FALSE so Dashboard cannot open
+    // and if any stage fails, this transient session is rolled back immediately.
     const transientAdminUser: User = {
       id: 'usr_admin_001',
       username: cleanUser,
@@ -916,13 +872,41 @@ export async function completeOnboardingBootstrap(
       onboardingStatus: 'COMMITTING',
     });
 
+    // Stage 2: Persist institutional & academic master data durably through canonical DatabaseProvider (single-authority)
+    await Promise.all([
+      DatabaseProvider.replaceAll('academicClasses', bundle.academicClasses),
+      DatabaseProvider.replaceAll('curriculums', bundle.curriculums),
+      DatabaseProvider.replaceAll('masterSubjects', bundle.masterSubjects),
+      DatabaseProvider.replaceAll('curriculumMappings', bundle.curriculumMappings),
+      DatabaseProvider.saveSettings('institution', bundle.institution),
+      ...(bundle.learnedLocations
+        ? [DatabaseProvider.saveSettings('learnedLocations', bundle.learnedLocations)]
+        : []),
+    ]);
+
+    // Non-critical policy master catalogs
+    const institutionId = bundle.institution.id || bundle.institution.eiin || 'inst_local';
+    await Promise.all([
+      persistEducationPolicyMaster({
+        policies: POLICY_REGULATIONS,
+        profiles: [...ALL_INSTITUTION_PROFILES],
+        designations: GLOBAL_DESIGNATION_MASTER,
+        mappings: GLOBAL_DESIGNATION_SUBJECT_MAPPINGS,
+      }).catch(() => {}),
+      persistInstitutionActivations({
+        institutionId,
+        designationActivations: bundle.designationActivations,
+        subjectActivations: bundle.subjectActivations,
+      }).catch(() => {}),
+    ]);
+
     // Stage 3: Idempotent, RBAC-enforced HR institution-head commit + readback verification
     let committedHeadRecord: StaffMember | null = null;
     if (bundle.headmasterStaff) {
       let existingDbStaff: StaffMember[] = [];
       if (typeof indexedDB !== 'undefined') {
         try {
-          existingDbStaff = await dexieDb.staff.toArray();
+          existingDbStaff = await DatabaseProvider.getAll<StaffMember>('staff');
         } catch {
           existingDbStaff = [];
         }
@@ -933,13 +917,12 @@ export async function completeOnboardingBootstrap(
         bundle.institution.headmasterStaffId
       );
       if (idempotentHead) {
-        // Executes through real commandBridge RBAC (assertPermission('hr:manage_staff'))
+        // Executes through real commandBridge RBAC (assertPermission('hr:manage_staff')) — single canonical write
         await DatabaseProvider.insertOrReplace('staff', idempotentHead);
-        await syncStaffMemberToDexie(idempotentHead, { throwOnError: true });
 
         // Durable read-back verification of linked headmaster record
         if (typeof indexedDB !== 'undefined') {
-          const verifiedHead = await dexieDb.staff.get(idempotentHead.id);
+          const verifiedHead = await DatabaseProvider.getById<StaffMember>('staff', idempotentHead.id);
           if (!verifiedHead || verifiedHead.id !== idempotentHead.id) {
             throw new OnboardingStateError(
               'READBACK_FAILED',

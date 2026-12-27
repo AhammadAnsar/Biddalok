@@ -1,4 +1,4 @@
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { generateId } from '../utils/generateId';
 import { PayPolicy, PayrollRun, PayrollSlip, PayrollDisbursement } from '../types/payroll';
 import { getStaffAttendance } from './hrService';

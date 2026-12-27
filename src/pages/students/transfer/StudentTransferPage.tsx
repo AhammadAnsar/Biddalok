@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useLiveCanonicalQuery as useLiveQuery } from '../../../hooks/useCanonicalQuery';
 import {
   ArrowRightLeft,
   CheckCircle2,
@@ -16,7 +16,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { db } from '../../../db/database';
+import { canonicalDb as db } from '../../../db/canonicalClient';
 import { useAppStore } from '../../../store/useAppStore';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { hasRolePermission } from '../../../security/permissions';

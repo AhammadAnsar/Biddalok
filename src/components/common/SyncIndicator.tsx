@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Cloud, CloudOff, CloudUpload, RefreshCw } from 'lucide-react';
 import { SyncService } from '../../services/SyncService';
 import { useAppStore } from '../../store/useAppStore';
+import { DatabaseProvider } from '../../db/DatabaseProvider';
+import { isDesktopApp } from '../../store/sqliteBridge';
 
 export const SyncIndicator: React.FC = () => {
   const language = useAppStore((s) => s.language);
@@ -22,11 +24,9 @@ export const SyncIndicator: React.FC = () => {
         return;
       }
       try {
-        if ((window as unknown as { desktopApi?: { db?: { invoke?: (cmd: string) => Promise<{ data?: { count?: number } }> } } }).desktopApi?.db?.invoke) {
-          const outboxCount = await (
-            window as unknown as { desktopApi: { db: { invoke: (cmd: string) => Promise<{ data?: { count?: number } }> } } }
-          ).desktopApi.db.invoke('getPendingSyncCount');
-          if (outboxCount?.data?.count && outboxCount.data.count > 0) {
+        if (isDesktopApp()) {
+          const outboxCount = await DatabaseProvider.getPendingSyncCount();
+          if (outboxCount?.count && outboxCount.count > 0) {
             setSyncState('syncing');
             try {
               await SyncService.triggerSync();

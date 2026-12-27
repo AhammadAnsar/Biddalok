@@ -1,5 +1,5 @@
 import { registerReport } from './reportRegistry';
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { useAppStore } from '../store/useAppStore';
 import { isActiveStudent } from '../utils/studentStatus';
 

@@ -9,7 +9,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useLiveCanonicalQuery as useLiveQuery } from '../../../hooks/useCanonicalQuery';
 import {
   LogOut,
   Plus,
@@ -23,7 +23,7 @@ import {
   Eye,
   Inbox,
 } from 'lucide-react';
-import { db } from '../../../db/database';
+import { canonicalDb as db } from '../../../db/canonicalClient';
 import { useAppStore } from '../../../store/useAppStore';
 import { ModulePageHeader } from '../../../components/common/ModulePageHeader';
 import { checkPermission } from '../../../security/guard';

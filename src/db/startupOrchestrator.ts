@@ -1,33 +1,23 @@
-import { 
-  useAppStore, 
-  defaultClasses, 
-  defaultGroups, 
-  defaultSections, 
-  defaultSessions, 
-  defaultAdmissionYears 
+import {
+  useAppStore,
+  defaultClasses,
+  defaultGroups,
+  defaultSections,
+  defaultSessions,
+  defaultAdmissionYears,
 } from '../store/useAppStore';
 import { useAuthStore, checkIsOnboarded } from '../store/useAuthStore';
 import { DatabaseProvider } from './DatabaseProvider';
 import { isDesktopApp } from '../store/sqliteBridge';
 import { get, del } from 'idb-keyval';
-import { 
-  hydrateAllDexieData, 
-  syncStudentsToDexie, 
-  syncStaffToDexie,
-  syncExamResultsToDexie,
-  deleteExamResultsFromDexie,
-  getExamResultTombstones,
-  syncClassesToDexie, 
-  syncGroupsToDexie, 
-  syncSectionsToDexie, 
-  syncSessionsToDexie, 
-  syncAdmissionYearsToDexie,
-  syncCurriculumsToDexie,
-  syncCurriculumMappingsToDexie,
-  getCurriculumMappingTombstones,
-  syncMasterSubjectsToDexie,
-  migrateZustandToDexie 
+import {
+  hydrateAllDexieData,
+  migrateZustandToDexie,
 } from './database';
+import {
+  getCurriculumMappingTombstones,
+  getExamResultTombstones,
+} from './canonicalPersistence';
 import { migratePhase09Finance } from './migrations/phase09FinanceMigration';
 import { runCcaPhase1MigrationAndSeed } from './migrations/ccaSchemaMigration';
 import { runHspStipendMigration } from './migrations/hspStipendMigration';
@@ -36,19 +26,47 @@ import { ensureNctb2025CurriculumSeed } from '../data/defaultCurriculumData';
 import { getInstitutionProfile } from '../constants/institutionProfiles';
 import { ALL_CURRICULUM_DEFINITIONS } from '../data/curriculumCatalogMaster';
 import { buildAutomaticCurriculumActivation } from '../services/curriculumActivationService';
-import { 
-  defaultDivisions, 
-  defaultDistricts, 
-  defaultUpazilas, 
-  defaultUnions, 
-  LocationItem 
+import {
+  defaultDivisions,
+  defaultDistricts,
+  defaultUpazilas,
+  defaultUnions,
+  LocationItem,
 } from '../constants/bdLocations';
 
 export type StartupStage = 'open' | 'migrate' | 'reconcile' | 'hydrate' | 'ready' | 'error';
 
+const mergeById = <T extends { id?: string; updatedAt?: string; createdAt?: string }>(
+  a: T[],
+  b: T[]
+): T[] => {
+  const map = new Map<string, T>();
+  for (const item of [...(a || []), ...(b || [])]) {
+    if (!item || typeof item !== 'object' || !item.id) continue;
+    const prev = map.get(item.id);
+    if (!prev) {
+      map.set(item.id, item);
+    } else {
+      const prevTs = prev.updatedAt || prev.createdAt || '';
+      const nextTs = item.updatedAt || item.createdAt || '';
+      if (nextTs >= prevTs) map.set(item.id, { ...prev, ...item });
+    }
+  }
+  return Array.from(map.values());
+};
+
 class Orchestrator {
   private stage: StartupStage = 'open';
+  private lastError: string | null = null;
   private startupPromise: Promise<void> | null = null;
+
+  public getStage(): StartupStage {
+    return this.stage;
+  }
+
+  public getLastError(): string | null {
+    return this.lastError;
+  }
 
   public runStartupSequence(): Promise<void> {
     if (this.startupPromise) return this.startupPromise;
@@ -59,504 +77,249 @@ class Orchestrator {
   }
 
   private async executeStartupSequence() {
+    const isDesktop = isDesktopApp();
+    this.lastError = null;
+
     try {
       this.setStage('open');
 
-      // Hydrate durable IndexedDB auth vault before login so credentials survive browser/OS restarts
-      try {
-        await useAuthStore.getState().hydrateAuthVault();
-      } catch {
-        // non-fatal
+      // Hydrate durable IndexedDB auth vault on Browser/PWA before login
+      if (!isDesktop) {
+        try {
+          await useAuthStore.getState().hydrateAuthVault();
+        } catch (err) {
+          console.warn('[Startup] Auth vault pre-hydration note:', err);
+        }
       }
-      
+
       this.setStage('migrate');
-      try {
-        await migratePhase09Finance();
-      } catch (err) {
-        console.error('Phase 09 finance migration failed:', err);
-      }
+      // Browser/PWA local Dexie schema migrations run ONLY on Browser/PWA (Desktop runs SQLite migrations in main process)
+      if (!isDesktop) {
+        try {
+          await migratePhase09Finance();
+        } catch (err) {
+          console.error('[Startup] Phase 09 finance migration failed:', err);
+        }
 
-      try {
-        await runCcaPhase1MigrationAndSeed();
-      } catch (err) {
-        console.warn('[Startup] CCAM Phase 1 schema & master seed check note:', err);
-      }
+        try {
+          await runCcaPhase1MigrationAndSeed();
+        } catch (err) {
+          console.warn('[Startup] CCAM Phase 1 schema & master seed check note:', err);
+        }
 
-      try {
-        const curState = useAppStore.getState();
-        await runHspStipendMigration({
-          legacyRecords: curState.hspStipends || [],
-          institution: curState.institution,
-        });
-      } catch (err) {
-        console.warn('[Startup] HSP Stipend schema migration note:', err);
+        try {
+          const curState = useAppStore.getState();
+          await runHspStipendMigration({
+            legacyRecords: curState.hspStipends || [],
+            institution: curState.institution,
+          });
+        } catch (err) {
+          console.warn('[Startup] HSP Stipend schema migration note:', err);
+        }
       }
 
       this.setStage('reconcile');
-      // Phase 02: Check if legacy idb-keyval blob exists and migrate it to canonical store.
-      const legacyJson = await get('biddalok-app-storage');
-      if (legacyJson) {
-        console.log('[Startup] Found legacy idb-keyval blob, migrating to canonical store...');
-        const parsed = typeof legacyJson === 'string' ? JSON.parse(legacyJson) : legacyJson;
-        await migrateZustandToDexie(parsed?.state || parsed, true);
-        await del('biddalok-app-storage');
-        console.log('[Startup] Legacy blob migrated and archived.');
+      // Legacy idb-keyval blob migration applies ONLY to Browser/PWA (never writes Dexie on Desktop)
+      if (!isDesktop) {
+        const legacyJson = await get('biddalok-app-storage');
+        if (legacyJson) {
+          console.log('[Startup] Found legacy idb-keyval blob, migrating to canonical Dexie store...');
+          const parsed = typeof legacyJson === 'string' ? JSON.parse(legacyJson) : legacyJson;
+          await migrateZustandToDexie(parsed?.state || parsed, true);
+          await del('biddalok-app-storage');
+          console.log('[Startup] Legacy blob migrated and archived.');
+        }
       }
 
       this.setStage('hydrate');
-      try {
+      const currentStore = useAppStore.getState();
+      const patch: Record<string, any> = {};
+
+      // 0. Public/Branding Settings (Works on both Desktop pre-login and Browser/PWA via DatabaseProvider)
+      const persistedInstitution = await DatabaseProvider.getSettings('institution');
+      if (persistedInstitution && (persistedInstitution.name || persistedInstitution.nameBn || persistedInstitution.eiin)) {
+        patch.institution = { ...currentStore.institution, ...persistedInstitution };
+      }
+
+      const persistedAuthorityLogos = await DatabaseProvider.getSettings('authorityLogos');
+      if (Array.isArray(persistedAuthorityLogos) && persistedAuthorityLogos.length > 0) {
+        const { mergeAuthorityLogoSlots } = await import('../constants/authorityLogos');
+        patch.authorityLogos = mergeAuthorityLogoSlots(persistedAuthorityLogos);
+      }
+
+      const persistedWebsiteConfig = await DatabaseProvider.getSettings('websiteConfig');
+      if (persistedWebsiteConfig && typeof persistedWebsiteConfig === 'object') {
+        const { createDefaultWebsiteConfig } = await import('../services/websitePublicProjector');
+        const defaults = createDefaultWebsiteConfig();
+        patch.websiteConfig = {
+          ...defaults,
+          ...persistedWebsiteConfig,
+          appearance: { ...defaults.appearance, ...(persistedWebsiteConfig.appearance || {}) },
+          seo: { ...defaults.seo, ...(persistedWebsiteConfig.seo || {}) },
+          enabledPages: { ...defaults.enabledPages, ...(persistedWebsiteConfig.enabledPages || {}) },
+          narratives: { ...defaults.narratives, ...(persistedWebsiteConfig.narratives || {}) },
+          entityVisibility: {
+            ...defaults.entityVisibility,
+            ...(persistedWebsiteConfig.entityVisibility || {}),
+          },
+          githubDeploy: { ...defaults.githubDeploy, ...(persistedWebsiteConfig.githubDeploy || {}) },
+        };
+      }
+
+      if (!isDesktop) {
+        // Browser/PWA Authoritative Hydration (Dexie ONLY; never touches SQLite)
         const dexieData = await hydrateAllDexieData();
-        const currentStore = useAppStore.getState();
-        const patch: Record<string, any> = {};
-        const isDesktop = isDesktopApp();
 
-        // 0. Institution: Primary from SQLite system_settings, fallback to store
-        let persistedInstitution = null;
-        try {
-          persistedInstitution = await DatabaseProvider.getSettings('institution');
-        } catch (e) {
-          console.warn('[Startup] Could not read institution from DatabaseProvider:', e);
-        }
-
-        if (persistedInstitution && (persistedInstitution.name || persistedInstitution.nameBn || persistedInstitution.eiin)) {
-          patch.institution = { ...currentStore.institution, ...persistedInstitution };
-        } else if (currentStore.institution && (currentStore.institution.name || currentStore.institution.nameBn)) {
-          await DatabaseProvider.saveSettings('institution', currentStore.institution).catch(() => {});
-        }
-
-        // 0b. Centralized Authority Logos from settings (Desktop SQLite / persistent store)
-        try {
-          const persistedAuthorityLogos = await DatabaseProvider.getSettings('authorityLogos');
-          if (Array.isArray(persistedAuthorityLogos) && persistedAuthorityLogos.length > 0) {
-            const { mergeAuthorityLogoSlots } = await import('../constants/authorityLogos');
-            patch.authorityLogos = mergeAuthorityLogoSlots(persistedAuthorityLogos);
-          }
-        } catch (e) {
-          console.warn('[Startup] Could not read authorityLogos from DatabaseProvider:', e);
-        }
-
-        // 0c. Website Management configuration from settings
-        try {
-          const persistedWebsiteConfig = await DatabaseProvider.getSettings('websiteConfig');
-          if (persistedWebsiteConfig && typeof persistedWebsiteConfig === 'object') {
-            const { createDefaultWebsiteConfig } = await import('../services/websitePublicProjector');
-            const defaults = createDefaultWebsiteConfig();
-            patch.websiteConfig = {
-              ...defaults,
-              ...persistedWebsiteConfig,
-              appearance: { ...defaults.appearance, ...(persistedWebsiteConfig.appearance || {}) },
-              seo: { ...defaults.seo, ...(persistedWebsiteConfig.seo || {}) },
-              enabledPages: { ...defaults.enabledPages, ...(persistedWebsiteConfig.enabledPages || {}) },
-              narratives: { ...defaults.narratives, ...(persistedWebsiteConfig.narratives || {}) },
-              entityVisibility: {
-                ...defaults.entityVisibility,
-                ...(persistedWebsiteConfig.entityVisibility || {}),
-              },
-              githubDeploy: { ...defaults.githubDeploy, ...(persistedWebsiteConfig.githubDeploy || {}) },
-            };
-          }
-        } catch (e) {
-          console.warn('[Startup] Could not read websiteConfig from DatabaseProvider:', e);
-        }
-
-        // 1. Students: Single authoritative DB per platform (SQLite on Desktop, Dexie on Browser/PWA).
-        // A successful empty array [] is authoritative and must NEVER be refilled from stale cache.
-        if (isDesktop) {
-          try {
-            const sqliteStudents = await DatabaseProvider.getAll<any>('students');
-            if (Array.isArray(sqliteStudents)) {
-              patch.students = sqliteStudents;
-            }
-          } catch (e) {
-            console.warn('[Startup] Error reading students from SQLite (will retry post-login):', e);
-          }
-        } else if (Array.isArray(dexieData.students)) {
+        if (Array.isArray(dexieData.students)) {
           patch.students = dexieData.students;
         }
-
-        // 2. Staff: Single authoritative DB per platform (SQLite on Desktop, Dexie on Browser/PWA).
-        if (isDesktop) {
-          try {
-            const sqliteStaff = await DatabaseProvider.getAll<any>('staff');
-            if (Array.isArray(sqliteStaff)) {
-              patch.staff = sqliteStaff;
-            }
-          } catch (e) {
-            console.warn('[Startup] Error reading staff from SQLite (will retry post-login):', e);
-          }
-        } else if (Array.isArray(dexieData.staff)) {
+        if (Array.isArray(dexieData.staff)) {
           patch.staff = dexieData.staff;
         }
 
-        // 3. Exam Results: Single authoritative DB per platform (tombstone-aware).
         const startupTombstones = await getExamResultTombstones();
-        if (isDesktop) {
-          try {
-            const sqliteResults = await DatabaseProvider.getAll<any>('examResults');
-            if (Array.isArray(sqliteResults)) {
-              patch.examResults = sqliteResults.filter(r => r?.id && !startupTombstones.has(r.id));
-            }
-          } catch (e) {
-            console.warn('[Startup] Error reading examResults from SQLite (will retry post-login):', e);
+        if (Array.isArray(dexieData.examResults)) {
+          patch.examResults = dexieData.examResults.filter((r: any) => r?.id && !startupTombstones.has(r.id));
+        }
+
+        // Canonical Academic Master Data: Single owner = Dexie tables.
+        // Non-destructively migrate legacy systemSettings JSON copies once ONLY if the canonical table is empty.
+        const hydrateCanonicalAcademicTable = async <T extends { id: string }>(
+          domainKey: 'academicClasses' | 'academicGroups' | 'academicSections' | 'academicSessions' | 'admissionYears',
+          dexieRows: T[] | undefined,
+          storeFallback: T[] | undefined,
+          defaults: T[]
+        ): Promise<T[]> => {
+          if (Array.isArray(dexieRows) && dexieRows.length > 0) {
+            return dexieRows;
           }
-        } else if (Array.isArray(dexieData.examResults)) {
-          patch.examResults = dexieData.examResults.filter(r => r?.id && !startupTombstones.has(r.id));
-        }
-
-        // 4. Academic Classes
-        let loadedClasses = null;
-        try {
-          const fromDb = await DatabaseProvider.getSettings('academicClasses');
-          if (Array.isArray(fromDb) && fromDb.length > 0) loadedClasses = fromDb;
-        } catch (e) {}
-
-        if (loadedClasses) {
-          patch.academicClasses = loadedClasses;
-          await syncClassesToDexie(loadedClasses);
-        } else if (dexieData.academicClasses && dexieData.academicClasses.length > 0) {
-          patch.academicClasses = dexieData.academicClasses;
-          await DatabaseProvider.saveSettings('academicClasses', dexieData.academicClasses).catch(() => {});
-        } else {
-          const classesToSeed = (currentStore.academicClasses && currentStore.academicClasses.length > 0)
-            ? currentStore.academicClasses
-            : defaultClasses;
-          await syncClassesToDexie(classesToSeed);
-          await DatabaseProvider.saveSettings('academicClasses', classesToSeed).catch(() => {});
-          patch.academicClasses = classesToSeed;
-        }
-
-        // 5. Academic Groups
-        let loadedGroups = null;
-        try {
-          const fromDb = await DatabaseProvider.getSettings('academicGroups');
-          if (Array.isArray(fromDb) && fromDb.length > 0) loadedGroups = fromDb;
-        } catch (e) {}
-
-        if (loadedGroups) {
-          patch.academicGroups = loadedGroups;
-          await syncGroupsToDexie(loadedGroups);
-        } else if (dexieData.academicGroups && dexieData.academicGroups.length > 0) {
-          patch.academicGroups = dexieData.academicGroups;
-          await DatabaseProvider.saveSettings('academicGroups', dexieData.academicGroups).catch(() => {});
-        } else {
-          const groupsToSeed = (currentStore.academicGroups && currentStore.academicGroups.length > 0)
-            ? currentStore.academicGroups
-            : defaultGroups;
-          await syncGroupsToDexie(groupsToSeed);
-          await DatabaseProvider.saveSettings('academicGroups', groupsToSeed).catch(() => {});
-          patch.academicGroups = groupsToSeed;
-        }
-
-        // 6. Academic Sections
-        let loadedSections = null;
-        try {
-          const fromDb = await DatabaseProvider.getSettings('academicSections');
-          if (Array.isArray(fromDb) && fromDb.length > 0) loadedSections = fromDb;
-        } catch (e) {}
-
-        if (loadedSections) {
-          patch.academicSections = loadedSections;
-          await syncSectionsToDexie(loadedSections);
-        } else if (dexieData.academicSections && dexieData.academicSections.length > 0) {
-          patch.academicSections = dexieData.academicSections;
-          await DatabaseProvider.saveSettings('academicSections', dexieData.academicSections).catch(() => {});
-        } else {
-          const sectionsToSeed = (currentStore.academicSections && currentStore.academicSections.length > 0)
-            ? currentStore.academicSections
-            : defaultSections;
-          await syncSectionsToDexie(sectionsToSeed);
-          await DatabaseProvider.saveSettings('academicSections', sectionsToSeed).catch(() => {});
-          patch.academicSections = sectionsToSeed;
-        }
-
-        // 7. Academic Sessions
-        let loadedSessions = null;
-        try {
-          const fromDb = await DatabaseProvider.getSettings('academicSessions');
-          if (Array.isArray(fromDb) && fromDb.length > 0) loadedSessions = fromDb;
-        } catch (e) {}
-
-        if (loadedSessions) {
-          patch.academicSessions = loadedSessions;
-          await syncSessionsToDexie(loadedSessions);
-        } else if (dexieData.academicSessions && dexieData.academicSessions.length > 0) {
-          patch.academicSessions = dexieData.academicSessions;
-          await DatabaseProvider.saveSettings('academicSessions', dexieData.academicSessions).catch(() => {});
-        } else {
-          const sessionsToSeed = (currentStore.academicSessions && currentStore.academicSessions.length > 0)
-            ? currentStore.academicSessions
-            : defaultSessions;
-          await syncSessionsToDexie(sessionsToSeed);
-          await DatabaseProvider.saveSettings('academicSessions', sessionsToSeed).catch(() => {});
-          patch.academicSessions = sessionsToSeed;
-        }
-
-        // 8. Admission Years
-        let loadedYears = null;
-        try {
-          const fromDb = await DatabaseProvider.getSettings('admissionYears');
-          if (Array.isArray(fromDb) && fromDb.length > 0) loadedYears = fromDb;
-        } catch (e) {}
-
-        if (loadedYears) {
-          patch.admissionYears = loadedYears;
-          await syncAdmissionYearsToDexie(loadedYears);
-        } else if (dexieData.admissionYears && dexieData.admissionYears.length > 0) {
-          patch.admissionYears = dexieData.admissionYears;
-          await DatabaseProvider.saveSettings('admissionYears', dexieData.admissionYears).catch(() => {});
-        } else {
-          const yearsToSeed = (currentStore.admissionYears && currentStore.admissionYears.length > 0)
-            ? currentStore.admissionYears
-            : defaultAdmissionYears;
-          await syncAdmissionYearsToDexie(yearsToSeed);
-          await DatabaseProvider.saveSettings('admissionYears', yearsToSeed).catch(() => {});
-          patch.admissionYears = yearsToSeed;
-        }
-
-        // 9. Other relational modules
-        if (dexieData.issuedTestimonials && dexieData.issuedTestimonials.length > 0) patch.issuedTestimonials = dexieData.issuedTestimonials;
-        if (dexieData.curriculums && dexieData.curriculums.length > 0) patch.curriculums = dexieData.curriculums;
-        {
-          const curriculumTombstones = await getCurriculumMappingTombstones();
-          let sqliteMappings: any[] | null = null;
+          const legacySettingsCopy = await DatabaseProvider.getSettings(domainKey);
+          const seedRows: T[] =
+            Array.isArray(legacySettingsCopy) && legacySettingsCopy.length > 0
+              ? legacySettingsCopy
+              : Array.isArray(storeFallback) && storeFallback.length > 0
+                ? storeFallback
+                : defaults;
           try {
-            const fromDb = await DatabaseProvider.getSettings('curriculumMappings');
-            if (Array.isArray(fromDb) && fromDb.length > 0) sqliteMappings = fromDb;
-          } catch {}
-          const rawMappings = (sqliteMappings && sqliteMappings.length > 0)
-            ? sqliteMappings
-            : (dexieData.curriculumMappings && dexieData.curriculumMappings.length > 0)
+            await DatabaseProvider.replaceAll(domainKey, seedRows);
+          } catch {
+            // May be blocked pre-login when RBAC is active; post-login reconciliation will persist
+          }
+          return seedRows;
+        };
+
+        patch.academicClasses = await hydrateCanonicalAcademicTable(
+          'academicClasses',
+          dexieData.academicClasses,
+          currentStore.academicClasses,
+          defaultClasses
+        );
+        patch.academicGroups = await hydrateCanonicalAcademicTable(
+          'academicGroups',
+          dexieData.academicGroups,
+          currentStore.academicGroups,
+          defaultGroups
+        );
+        patch.academicSections = await hydrateCanonicalAcademicTable(
+          'academicSections',
+          dexieData.academicSections,
+          currentStore.academicSections,
+          defaultSections
+        );
+        patch.academicSessions = await hydrateCanonicalAcademicTable(
+          'academicSessions',
+          dexieData.academicSessions,
+          currentStore.academicSessions,
+          defaultSessions
+        );
+        patch.admissionYears = await hydrateCanonicalAcademicTable(
+          'admissionYears',
+          dexieData.admissionYears,
+          currentStore.admissionYears,
+          defaultAdmissionYears
+        );
+
+        if (Array.isArray(dexieData.issuedTestimonials) && dexieData.issuedTestimonials.length > 0) {
+          patch.issuedTestimonials = dexieData.issuedTestimonials;
+        }
+        if (Array.isArray(dexieData.curriculums) && dexieData.curriculums.length > 0) {
+          patch.curriculums = dexieData.curriculums;
+        }
+
+        // Curriculum reconciliation (single-authority canonical tables)
+        const curriculumTombstones = await getCurriculumMappingTombstones();
+        const rawMappings =
+          Array.isArray(dexieData.curriculumMappings) && dexieData.curriculumMappings.length > 0
             ? dexieData.curriculumMappings
             : currentStore.curriculumMappings;
-          const rawMasterSubs = (dexieData.masterSubjects && dexieData.masterSubjects.length > 0)
+        const rawMasterSubs =
+          Array.isArray(dexieData.masterSubjects) && dexieData.masterSubjects.length > 0
             ? dexieData.masterSubjects
             : currentStore.masterSubjects;
-          const currCheck = ensureNctb2025CurriculumSeed(rawMappings, rawMasterSubs, curriculumTombstones);
+        const currCheck = ensureNctb2025CurriculumSeed(rawMappings, rawMasterSubs, curriculumTombstones);
 
-          const effectiveInst = patch.institution || currentStore.institution;
-          if (effectiveInst?.institutionType && effectiveInst?.institutionSubtype) {
-            const prof = getInstitutionProfile(effectiveInst.institutionType, effectiveInst.institutionSubtype);
-            const repaired = buildAutomaticCurriculumActivation({
-              profile: prof,
-              wings: effectiveInst.academicWings,
-              approvedSpecializedGroups: effectiveInst.approvedSpecializedGroups,
-              academicClasses: patch.academicClasses || currentStore.academicClasses || [],
-              academicGroups: patch.academicGroups || currentStore.academicGroups || [],
-              existingCurriculums: patch.curriculums || currentStore.curriculums || ALL_CURRICULUM_DEFINITIONS,
-              existingMasterSubjects: currCheck.masterSubjects,
-              existingMappings: currCheck.curriculumMappings,
-              deletedTombstones: curriculumTombstones,
-            });
-            patch.curriculums = repaired.curriculums;
-            patch.masterSubjects = repaired.masterSubjects;
-            patch.curriculumMappings = repaired.curriculumMappings;
-            patch.subjects = repaired.subjects;
-
-            const needsPersist =
-              currCheck.didUpgrade ||
-              !(dexieData.curriculums && dexieData.curriculums.length > 0) ||
-              repaired.curriculumMappings.length !== (dexieData.curriculumMappings?.length || 0);
-            if (needsPersist) {
-              await Promise.all([
-                syncCurriculumsToDexie(repaired.curriculums).catch(() => {}),
-                syncMasterSubjectsToDexie(repaired.masterSubjects).catch(() => {}),
-                syncCurriculumMappingsToDexie(repaired.curriculumMappings).catch(() => {}),
-              ]);
-            }
-          } else {
-            patch.curriculumMappings = currCheck.curriculumMappings;
-            patch.masterSubjects = currCheck.masterSubjects;
-            if (currCheck.didUpgrade || currCheck.curriculumMappings.length !== (dexieData.curriculumMappings?.length || 0)) {
-              await syncMasterSubjectsToDexie(currCheck.masterSubjects).catch(() => {});
-              await syncCurriculumMappingsToDexie(currCheck.curriculumMappings).catch(() => {});
-            }
-          }
-        }
-        if (dexieData.examRoutines && dexieData.examRoutines.length > 0) patch.examRoutines = dexieData.examRoutines;
-        if (dexieData.classTeacherAssignments && dexieData.classTeacherAssignments.length > 0) patch.classTeacherAssignments = dexieData.classTeacherAssignments;
-        if (dexieData.subjectTeacherAssignments && dexieData.subjectTeacherAssignments.length > 0) patch.subjectTeacherAssignments = dexieData.subjectTeacherAssignments;
-        if (dexieData.payrollMonthlySheets && dexieData.payrollMonthlySheets.length > 0) patch.payrollMonthlySheets = dexieData.payrollMonthlySheets;
-        if (dexieData.financialTransactions && dexieData.financialTransactions.length > 0) patch.financialTransactions = dexieData.financialTransactions;
-        if (dexieData.followupCampaigns && dexieData.followupCampaigns.length > 0) patch.followupCampaigns = dexieData.followupCampaigns;
-        if (dexieData.followupTeams && dexieData.followupTeams.length > 0) patch.followupTeams = dexieData.followupTeams;
-        if (dexieData.followupAssignments && dexieData.followupAssignments.length > 0) patch.followupAssignments = dexieData.followupAssignments;
-        if (dexieData.followupVisits && dexieData.followupVisits.length > 0) patch.followupVisits = dexieData.followupVisits;
-
-        // 10. Scholarships, Other Scholarships & Exam Settings (non-destructive merge by ID)
-        try {
-          const mergeById = <T extends { id?: string; updatedAt?: string; createdAt?: string }>(
-            a: T[],
-            b: T[]
-          ): T[] => {
-            const map = new Map<string, T>();
-            for (const item of [...(a || []), ...(b || [])]) {
-              if (!item || typeof item !== 'object' || !item.id) continue;
-              const prev = map.get(item.id);
-              if (!prev) {
-                map.set(item.id, item);
-              } else {
-                const prevTs = prev.updatedAt || prev.createdAt || '';
-                const nextTs = item.updatedAt || item.createdAt || '';
-                if (nextTs >= prevTs) map.set(item.id, { ...prev, ...item });
-              }
-            }
-            return Array.from(map.values());
-          };
-
-          const fromDbSchol = await DatabaseProvider.getSettings('scholarships');
-          const mergedSchol = mergeById(
-            Array.isArray(fromDbSchol) ? fromDbSchol : [],
-            currentStore.scholarships || []
-          );
-          if (mergedSchol.length > 0) {
-            patch.scholarships = mergedSchol;
-            if (!Array.isArray(fromDbSchol) || mergedSchol.length !== fromDbSchol.length) {
-              await DatabaseProvider.saveSettings('scholarships', mergedSchol).catch(() => {});
-            }
-          }
-
-          const fromDbOtherSchol = await DatabaseProvider.getSettings('otherScholarships');
-          const mergedOtherSchol = mergeById(
-            Array.isArray(fromDbOtherSchol) ? fromDbOtherSchol : [],
-            currentStore.otherScholarships || []
-          );
-          if (mergedOtherSchol.length > 0) {
-            patch.otherScholarships = mergedOtherSchol;
-            if (
-              !Array.isArray(fromDbOtherSchol) ||
-              mergedOtherSchol.length !== fromDbOtherSchol.length
-            ) {
-              await DatabaseProvider.saveSettings('otherScholarships', mergedOtherSchol).catch(
-                () => {}
-              );
-            }
-          }
-
-          const fromDbScholSettings = await DatabaseProvider.getSettings('scholarshipSettings');
-          if (fromDbScholSettings && typeof fromDbScholSettings === 'object') {
-            patch.scholarshipSettings = fromDbScholSettings;
-          }
-          const fromDbExamTerms = await DatabaseProvider.getSettings('examTerms');
-          if (Array.isArray(fromDbExamTerms) && fromDbExamTerms.length > 0) {
-            patch.examTerms = fromDbExamTerms;
-          } else if (Array.isArray(currentStore.examTerms) && currentStore.examTerms.length > 0) {
-            await DatabaseProvider.saveSettings('examTerms', currentStore.examTerms).catch(() => {});
-          }
-          const fromDbRankingPolicy = await DatabaseProvider.getSettings('examRankingPolicy');
-          if (fromDbRankingPolicy && typeof fromDbRankingPolicy === 'object') {
-            patch.examRankingPolicy = fromDbRankingPolicy;
-          }
-          const fromDbRooms = await DatabaseProvider.getSettings('rooms');
-          if (Array.isArray(fromDbRooms) && fromDbRooms.length > 0) {
-            patch.rooms = fromDbRooms;
-          }
-          const fromDbGrading = await DatabaseProvider.getSettings('gradingRules');
-          if (Array.isArray(fromDbGrading) && fromDbGrading.length > 0) {
-            patch.gradingRules = fromDbGrading;
-          }
-          const fromDbAdmit = await DatabaseProvider.getSettings('admitCardSettings');
-          if (fromDbAdmit && typeof fromDbAdmit === 'object') {
-            patch.admitCardSettings = fromDbAdmit;
-          }
-          const fromDbMarksheet = await DatabaseProvider.getSettings('marksheetSettings');
-          if (fromDbMarksheet && typeof fromDbMarksheet === 'object') {
-            patch.marksheetSettings = fromDbMarksheet;
-          }
-
-          // 11. Locations Reconcile & National Database Guarantee
-          const defaults = [...defaultDivisions, ...defaultDistricts, ...defaultUpazilas, ...defaultUnions];
-          const fromDbLocs = await DatabaseProvider.getSettings('learnedLocations');
-          let locsToUse: LocationItem[] = (Array.isArray(fromDbLocs) && fromDbLocs.length > 0)
-            ? fromDbLocs
-            : (Array.isArray(currentStore.learnedLocations) && currentStore.learnedLocations.length > 0)
-              ? currentStore.learnedLocations
-              : defaults;
-
-          const existingIds = new Set(locsToUse.map((l: any) => l.id));
-          const missing = defaults.filter(d => !existingIds.has(d.id));
-
-          if (missing.length > 0 || locsToUse.length < defaults.length) {
-            const mergedMap = new Map<string, LocationItem>();
-            defaults.forEach(d => mergedMap.set(d.id, d));
-            locsToUse.forEach((l: any) => {
-              if (l && l.id) {
-                if (!mergedMap.has(l.id)) {
-                  mergedMap.set(l.id, l);
-                } else {
-                  const def = mergedMap.get(l.id)!;
-                  mergedMap.set(l.id, { ...def, ...l });
-                }
-              }
-            });
-            locsToUse = Array.from(mergedMap.values());
-          }
-
-          patch.learnedLocations = locsToUse;
-          await DatabaseProvider.saveSettings('learnedLocations', locsToUse).catch(() => {});
-
-          // 12. Master Lookup Tables Hydration (Desktop SQLite & Browser settings parity)
-          const { defaultMasterParas, defaultMasterHouseNames, defaultMasterProfessions } = await import('../constants/masterLookups');
-          const masterKeys = [
-            'masterGenders', 'masterReligions', 'masterBloodGroups', 'masterNationalities',
-            'masterMaritalStatuses', 'masterDisabilities', 'masterProfessions', 'masterRelations',
-            'masterInstitutions', 'masterBoards', 'masterFacilities', 'masterPublicExams',
-            'masterCommitteeTypes', 'masterBankPayments', 'masterParas', 'masterHouseNames'
-          ] as const;
-
-          for (const mk of masterKeys) {
-            try {
-              const fromDbMaster = await DatabaseProvider.getSettings(mk);
-              if (Array.isArray(fromDbMaster)) {
-                if (mk === 'masterParas') {
-                  const seenIds = new Set(fromDbMaster.map((i: any) => i?.id));
-                  const missingDefaults = defaultMasterParas.filter(d => !seenIds.has(d.id));
-                  patch[mk] = [...fromDbMaster, ...missingDefaults];
-                } else if (mk === 'masterProfessions') {
-                  const seenIds = new Set(fromDbMaster.map((i: any) => i?.id));
-                  const missingDefaults = defaultMasterProfessions.filter(d => d.id === 'prof_na' && !seenIds.has(d.id));
-                  patch[mk] = fromDbMaster.length > 0 ? [...fromDbMaster, ...missingDefaults] : defaultMasterProfessions;
-                } else if (mk === 'masterHouseNames') {
-                  const cur = Array.isArray((currentStore as any)[mk]) ? (currentStore as any)[mk] : defaultMasterHouseNames;
-                  const map = new Map<string, any>();
-                  [...fromDbMaster, ...cur].forEach((i: any) => { if (i?.id) map.set(i.id, i); });
-                  patch[mk] = Array.from(map.values());
-                } else if (fromDbMaster.length > 0) {
-                  patch[mk] = fromDbMaster;
-                }
-              }
-            } catch {}
-          }
-        } catch (e) {}
-
-        if (Object.keys(patch).length > 0) {
-          useAppStore.setState(patch);
-          useAppStore.getState().syncCurriculumToExamSubjects();
+        const effectiveInst = patch.institution || currentStore.institution;
+        if (effectiveInst?.institutionType && effectiveInst?.institutionSubtype) {
+          const prof = getInstitutionProfile(effectiveInst.institutionType, effectiveInst.institutionSubtype);
+          const repaired = buildAutomaticCurriculumActivation({
+            profile: prof,
+            wings: effectiveInst.academicWings,
+            approvedSpecializedGroups: effectiveInst.approvedSpecializedGroups,
+            academicClasses: patch.academicClasses || currentStore.academicClasses || [],
+            academicGroups: patch.academicGroups || currentStore.academicGroups || [],
+            existingCurriculums: patch.curriculums || currentStore.curriculums || ALL_CURRICULUM_DEFINITIONS,
+            existingMasterSubjects: currCheck.masterSubjects,
+            existingMappings: currCheck.curriculumMappings,
+            deletedTombstones: curriculumTombstones,
+          });
+          patch.curriculums = repaired.curriculums;
+          patch.masterSubjects = repaired.masterSubjects;
+          patch.curriculumMappings = repaired.curriculumMappings;
+          patch.subjects = repaired.subjects;
+        } else {
+          patch.curriculumMappings = currCheck.curriculumMappings;
+          patch.masterSubjects = currCheck.masterSubjects;
         }
 
-        // On Web/PWA (no pre-login SQLite write restriction), run canonical upgrade reconciliation immediately
-        if (!isDesktop) {
-          try {
-            await runCanonicalUpgradeReconciliation({
-              getState: () => useAppStore.getState(),
-              setState: (p) => useAppStore.setState(p),
-            });
-          } catch (err) {
-            console.warn('[Startup] Web upgrade reconciliation note:', err);
-          }
-        }
+        if (Array.isArray(dexieData.examRoutines) && dexieData.examRoutines.length > 0) patch.examRoutines = dexieData.examRoutines;
+        if (Array.isArray(dexieData.classTeacherAssignments) && dexieData.classTeacherAssignments.length > 0) patch.classTeacherAssignments = dexieData.classTeacherAssignments;
+        if (Array.isArray(dexieData.subjectTeacherAssignments) && dexieData.subjectTeacherAssignments.length > 0) patch.subjectTeacherAssignments = dexieData.subjectTeacherAssignments;
+        if (Array.isArray(dexieData.payrollMonthlySheets) && dexieData.payrollMonthlySheets.length > 0) patch.payrollMonthlySheets = dexieData.payrollMonthlySheets;
+        if (Array.isArray(dexieData.financialTransactions) && dexieData.financialTransactions.length > 0) patch.financialTransactions = dexieData.financialTransactions;
+        if (Array.isArray(dexieData.followupCampaigns) && dexieData.followupCampaigns.length > 0) patch.followupCampaigns = dexieData.followupCampaigns;
+        if (Array.isArray(dexieData.followupTeams) && dexieData.followupTeams.length > 0) patch.followupTeams = dexieData.followupTeams;
+        if (Array.isArray(dexieData.followupAssignments) && dexieData.followupAssignments.length > 0) patch.followupAssignments = dexieData.followupAssignments;
+        if (Array.isArray(dexieData.followupVisits) && dexieData.followupVisits.length > 0) patch.followupVisits = dexieData.followupVisits;
 
-        // Authoritative Onboarding State Machine Resolution (SQLite auth_users / Dexie / IDB vault)
-        // Never mark isOnboarded=true purely from institution.name when no admin credential exists.
-        await useAuthStore.getState().resolveAuthoritativeOnboardingStatus();
-      } catch (err) {
-        console.warn('[Startup] Cache pre-hydration note:', err);
+        await this.hydrateCommonSettings(patch, currentStore);
       }
+
+      if (Object.keys(patch).length > 0) {
+        useAppStore.setState(patch);
+        useAppStore.getState().syncCurriculumToExamSubjects();
+      }
+
+      // On Web/PWA, run canonical upgrade reconciliation if authenticated or security bypass enabled
+      if (!isDesktop) {
+        try {
+          await runCanonicalUpgradeReconciliation({
+            getState: () => useAppStore.getState(),
+            setState: (p) => useAppStore.setState(p),
+          });
+        } catch (err) {
+          console.warn('[Startup] Web upgrade reconciliation deferred:', err);
+        }
+      }
+
+      // Authoritative Onboarding State Machine Resolution (SQLite auth_users on Desktop / Dexie + IDB vault on Browser)
+      await useAuthStore.getState().resolveAuthoritativeOnboardingStatus();
 
       this.setStage('ready');
       console.log('[Startup] Sequence complete. Application Ready.');
       useAuthStore.getState().setHasHydrated(true);
-    } catch (e) {
+    } catch (e: any) {
       console.error('[Startup] Sequence failed:', e);
+      this.lastError = e?.message || 'Startup sequence failed';
       this.setStage('error');
       await useAuthStore.getState().resolveAuthoritativeOnboardingStatus().catch(() => {
         useAuthStore.setState({ isOnboarded: checkIsOnboarded() });
@@ -565,133 +328,209 @@ class Orchestrator {
     }
   }
 
+  private async hydrateCommonSettings(patch: Record<string, any>, currentStore: any) {
+    const fromDbSchol = await DatabaseProvider.getSettings('scholarships');
+    const mergedSchol = mergeById(
+      Array.isArray(fromDbSchol) ? fromDbSchol : [],
+      currentStore.scholarships || []
+    );
+    if (mergedSchol.length > 0) {
+      patch.scholarships = mergedSchol;
+    }
+
+    const fromDbOtherSchol = await DatabaseProvider.getSettings('otherScholarships');
+    const mergedOtherSchol = mergeById(
+      Array.isArray(fromDbOtherSchol) ? fromDbOtherSchol : [],
+      currentStore.otherScholarships || []
+    );
+    if (mergedOtherSchol.length > 0) {
+      patch.otherScholarships = mergedOtherSchol;
+    }
+
+    const fromDbManagingCommittees = await DatabaseProvider.getSettings('managingCommitteesList');
+    if (Array.isArray(fromDbManagingCommittees) && fromDbManagingCommittees.length > 0) {
+      patch.managingCommitteesList = fromDbManagingCommittees;
+    }
+    const fromDbSubCommittees = await DatabaseProvider.getSettings('subCommittees');
+    if (Array.isArray(fromDbSubCommittees) && fromDbSubCommittees.length > 0) {
+      patch.subCommittees = fromDbSubCommittees;
+    }
+
+    const fromDbScholSettings = await DatabaseProvider.getSettings('scholarshipSettings');
+    if (fromDbScholSettings && typeof fromDbScholSettings === 'object') {
+      patch.scholarshipSettings = fromDbScholSettings;
+    }
+    const fromDbExamTerms = await DatabaseProvider.getSettings('examTerms');
+    if (Array.isArray(fromDbExamTerms) && fromDbExamTerms.length > 0) {
+      patch.examTerms = fromDbExamTerms;
+    }
+    const fromDbRankingPolicy = await DatabaseProvider.getSettings('examRankingPolicy');
+    if (fromDbRankingPolicy && typeof fromDbRankingPolicy === 'object') {
+      patch.examRankingPolicy = fromDbRankingPolicy;
+    }
+    const fromDbRooms = await DatabaseProvider.getSettings('rooms');
+    if (Array.isArray(fromDbRooms) && fromDbRooms.length > 0) {
+      patch.rooms = fromDbRooms;
+    }
+    const fromDbGrading = await DatabaseProvider.getSettings('gradingRules');
+    if (Array.isArray(fromDbGrading) && fromDbGrading.length > 0) {
+      patch.gradingRules = fromDbGrading;
+    }
+    const fromDbAdmit = await DatabaseProvider.getSettings('admitCardSettings');
+    if (fromDbAdmit && typeof fromDbAdmit === 'object') {
+      patch.admitCardSettings = fromDbAdmit;
+    }
+    const fromDbMarksheet = await DatabaseProvider.getSettings('marksheetSettings');
+    if (fromDbMarksheet && typeof fromDbMarksheet === 'object') {
+      patch.marksheetSettings = fromDbMarksheet;
+    }
+
+    // Locations Reconcile & National Database Guarantee
+    const defaults = [...defaultDivisions, ...defaultDistricts, ...defaultUpazilas, ...defaultUnions];
+    const fromDbLocs = await DatabaseProvider.getSettings('learnedLocations');
+    let locsToUse: LocationItem[] =
+      Array.isArray(fromDbLocs) && fromDbLocs.length > 0
+        ? fromDbLocs
+        : Array.isArray(currentStore.learnedLocations) && currentStore.learnedLocations.length > 0
+          ? currentStore.learnedLocations
+          : defaults;
+
+    const existingIds = new Set(locsToUse.map((l: any) => l.id));
+    const missing = defaults.filter((d) => !existingIds.has(d.id));
+    if (missing.length > 0 || locsToUse.length < defaults.length) {
+      const mergedMap = new Map<string, LocationItem>();
+      defaults.forEach((d) => mergedMap.set(d.id, d));
+      locsToUse.forEach((l: any) => {
+        if (l && l.id) {
+          mergedMap.set(l.id, mergedMap.has(l.id) ? { ...mergedMap.get(l.id)!, ...l } : l);
+        }
+      });
+      locsToUse = Array.from(mergedMap.values());
+    }
+    patch.learnedLocations = locsToUse;
+
+    // Master Lookup Tables Hydration
+    const { defaultMasterParas, defaultMasterHouseNames, defaultMasterProfessions } = await import('../constants/masterLookups');
+    const masterKeys = [
+      'masterGenders', 'masterReligions', 'masterBloodGroups', 'masterNationalities',
+      'masterMaritalStatuses', 'masterDisabilities', 'masterProfessions', 'masterRelations',
+      'masterInstitutions', 'masterBoards', 'masterFacilities', 'masterPublicExams',
+      'masterCommitteeTypes', 'masterBankPayments', 'masterParas', 'masterHouseNames',
+    ] as const;
+
+    for (const mk of masterKeys) {
+      const fromDbMaster = await DatabaseProvider.getSettings(mk);
+      if (Array.isArray(fromDbMaster)) {
+        if (mk === 'masterParas') {
+          const seenIds = new Set(fromDbMaster.map((i: any) => i?.id));
+          const missingDefaults = defaultMasterParas.filter((d) => !seenIds.has(d.id));
+          patch[mk] = [...fromDbMaster, ...missingDefaults];
+        } else if (mk === 'masterProfessions') {
+          const seenIds = new Set(fromDbMaster.map((i: any) => i?.id));
+          const missingDefaults = defaultMasterProfessions.filter((d) => d.id === 'prof_na' && !seenIds.has(d.id));
+          patch[mk] = fromDbMaster.length > 0 ? [...fromDbMaster, ...missingDefaults] : defaultMasterProfessions;
+        } else if (mk === 'masterHouseNames') {
+          const cur = Array.isArray((currentStore as any)[mk]) ? (currentStore as any)[mk] : defaultMasterHouseNames;
+          const map = new Map<string, any>();
+          [...fromDbMaster, ...cur].forEach((i: any) => {
+            if (i?.id) map.set(i.id, i);
+          });
+          patch[mk] = Array.from(map.values());
+        } else if (fromDbMaster.length > 0) {
+          patch[mk] = fromDbMaster;
+        }
+      }
+    }
+  }
+
   /**
    * Runs immediately after user authentication in Desktop (Electron) mode.
-   * Because pre-login IPC calls to `students`, `staff`, `examResults`, and `system_settings` writes
-   * are denied by default-deny session security on existing installations (`auth_users > 0`),
-   * this post-login pass guarantees crash-safe SQLite hydration AND runs the canonical
-   * pre-upgrade WAL backup + data reconciliation ledger when writes are authorized.
+   * MASTER RULE A: Strictly SQLite-only via DatabaseProvider. ZERO Dexie reads or mirror writes!
    */
   public async hydrateAuthenticatedDesktopData(): Promise<void> {
     if (!isDesktopApp()) return;
-    // Guarantee pre-login startup hydration finishes first so stale Dexie patches
-    // can NEVER overwrite post-login reconciled SQLite/canonical state.
     if (this.startupPromise) {
       try {
         await this.startupPromise;
       } catch {
-        // non-fatal
+        // continue post-login recovery
       }
     }
+
+    const currentStore = useAppStore.getState();
+    const patch: Record<string, any> = {};
+
+    // 1. Hydrate all canonical relational entity tables strictly from SQLite
+    const entityDomains: Array<[string, string]> = [
+      ['students', 'students'],
+      ['staff', 'staff'],
+      ['academicClasses', 'academicClasses'],
+      ['academicGroups', 'academicGroups'],
+      ['academicSections', 'academicSections'],
+      ['academicSessions', 'academicSessions'],
+      ['admissionYears', 'admissionYears'],
+      ['curriculums', 'curriculums'],
+      ['curriculumMappings', 'curriculumMappings'],
+      ['masterSubjects', 'masterSubjects'],
+      ['examRoutines', 'examRoutines'],
+      ['classTeacherAssignments', 'classTeacherAssignments'],
+      ['subjectTeacherAssignments', 'subjectTeacherAssignments'],
+      ['payrollMonthlySheets', 'payrollMonthlySheets'],
+      ['financialTransactions', 'financialTransactions'],
+      ['issuedTestimonials', 'issuedTestimonials'],
+      ['followupCampaigns', 'followupCampaigns'],
+      ['followupTeams', 'followupTeams'],
+      ['followupAssignments', 'followupAssignments'],
+      ['followupVisits', 'followupVisits'],
+    ];
+
+    for (const [domain, stateKey] of entityDomains) {
+      try {
+        const rows = await DatabaseProvider.getAll<any>(domain);
+        if (Array.isArray(rows)) {
+          if (domain === 'students' || domain === 'staff') {
+            patch[stateKey] = rows;
+          } else if (rows.length > 0) {
+            patch[stateKey] = rows;
+          }
+        }
+      } catch (e) {
+        console.warn(`[PostLoginHydrate] ${domain} read skipped:`, e);
+      }
+    }
+
+    // 2. Exam Results strictly from SQLite (tombstone-aware, deduplicated by logical key, ZERO Dexie fallback/mirror)
     try {
-      const currentStore = useAppStore.getState();
-      const patch: Record<string, any> = {};
+      const tombstones = await getExamResultTombstones();
+      const sqliteResults = await DatabaseProvider.getAll<any>('examResults');
+      const liveSqlite = (Array.isArray(sqliteResults) ? sqliteResults : []).filter(
+        (r) => r?.id && !tombstones.has(r.id)
+      );
 
-      // 1. Students from SQLite
-      try {
-        const sqliteStudents = await DatabaseProvider.getAll<any>('students');
-        if (Array.isArray(sqliteStudents) && sqliteStudents.length > 0) {
-          patch.students = sqliteStudents;
-          await syncStudentsToDexie(sqliteStudents).catch(() => {});
-        }
-      } catch (e) {
-        console.warn('[PostLoginHydrate] students read skipped:', e);
+      const logicalKey = (r: any) =>
+        `${r.examId || ''}::${r.studentId || ''}::${r.subjectId || r.subjectCode || ''}`;
+      const canonicalByKey = new Map<string, any>();
+      for (const r of liveSqlite) {
+        canonicalByKey.set(logicalKey(r), r);
       }
-
-      // 2. Staff from SQLite
-      try {
-        const sqliteStaff = await DatabaseProvider.getAll<any>('staff');
-        if (Array.isArray(sqliteStaff) && sqliteStaff.length > 0) {
-          patch.staff = sqliteStaff;
-          await syncStaffToDexie(sqliteStaff).catch(() => {});
-        }
-      } catch (e) {
-        console.warn('[PostLoginHydrate] staff read skipped:', e);
-      }
-
-      // 3. Exam Results from SQLite (SQLite is strictly authoritative on Desktop; deduplicated by logical key)
-      try {
-        const tombstones = await getExamResultTombstones();
-        const sqliteResults = await DatabaseProvider.getAll<any>('examResults');
-        const liveSqlite = (Array.isArray(sqliteResults) ? sqliteResults : []).filter(
-          (r) => r?.id && !tombstones.has(r.id)
-        );
-        const staleTombstonedIds = (Array.isArray(sqliteResults) ? sqliteResults : [])
-          .filter((r) => r?.id && tombstones.has(r.id))
-          .map((r) => r.id);
-
-        if (staleTombstonedIds.length > 0) {
-          await deleteExamResultsFromDexie(staleTombstonedIds).catch(() => {});
-        }
-
-        const logicalKey = (r: any) => `${r.examId || ''}::${r.studentId || ''}::${r.subjectId || r.subjectCode || ''}`;
-        const canonicalByKey = new Map<string, any>();
-
-        // Authoritative SQLite rows always win
-        for (const r of liveSqlite) {
-          canonicalByKey.set(logicalKey(r), r);
-        }
-
-        // Only backfill from Dexie if SQLite had ZERO rows at all (legacy upgrade migration before first SQLite sync)
-        if (liveSqlite.length === 0) {
-          const dexieData = await hydrateAllDexieData();
-          for (const r of dexieData.examResults || []) {
-            if (!r?.id || tombstones.has(r.id)) continue;
-            const k = logicalKey(r);
-            if (!canonicalByKey.has(k)) canonicalByKey.set(k, r);
-          }
-          const migrated = Array.from(canonicalByKey.values());
-          if (migrated.length > 0) {
-            await DatabaseProvider.bulkInsertOrReplace('examResults', migrated).catch(() => {});
-          }
-        }
-
-        const authoritative = Array.from(canonicalByKey.values());
-        patch.examResults = authoritative;
-        if (authoritative.length > 0) {
-          await syncExamResultsToDexie(authoritative).catch(() => {});
-        }
-      } catch (e) {
-        console.warn('[PostLoginHydrate] examResults read skipped:', e);
-      }
-
-      // 4. Durable Exam & Curriculum Settings from SQLite system_settings
-      const settingsKeys = [
-        'examTerms',
-        'gradingRules',
-        'examRankingPolicy',
-        'admitCardSettings',
-        'marksheetSettings',
-        'curriculumMappings'
-      ] as const;
-      for (const key of settingsKeys) {
-        try {
-          const val = await DatabaseProvider.getSettings(key);
-          if (val !== null && val !== undefined) {
-            if (Array.isArray(val)) {
-              if (val.length > 0) patch[key] = val;
-            } else if (typeof val === 'object') {
-              patch[key] = val;
-            }
-          }
-        } catch {
-          // ignore individual missing key
-        }
-      }
-
-      if (Object.keys(patch).length > 0) {
-        useAppStore.setState(patch);
-      }
-
-      // 5. Run canonical, idempotent Upgrade Reconciliation (WAL backup -> reconcile -> persist -> ledger)
-      // Now that the desktop session is authenticated, SQLite writes succeed cleanly on existing PCs!
-      await runCanonicalUpgradeReconciliation({
-        getState: () => useAppStore.getState(),
-        setState: (p) => useAppStore.setState(p),
-      });
-    } catch (err) {
-      console.warn('[PostLoginHydrate] Failed:', err);
+      patch.examResults = Array.from(canonicalByKey.values());
+    } catch (e) {
+      console.warn('[PostLoginHydrate] examResults read skipped:', e);
     }
+
+    // 3. Common institutional settings & master lookups strictly from SQLite system_settings
+    await this.hydrateCommonSettings(patch, currentStore);
+
+    if (Object.keys(patch).length > 0) {
+      useAppStore.setState(patch);
+      useAppStore.getState().syncCurriculumToExamSubjects();
+    }
+
+    // 4. Run canonical, idempotent Upgrade Reconciliation (WAL backup -> reconcile -> persist -> verify -> ledger)
+    await runCanonicalUpgradeReconciliation({
+      getState: () => useAppStore.getState(),
+      setState: (p) => useAppStore.setState(p),
+    });
   }
 
   private setStage(stage: StartupStage) {

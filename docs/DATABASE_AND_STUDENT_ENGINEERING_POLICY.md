@@ -66,3 +66,12 @@
 3. **No Silent Persistence Failures or Optimistic False Success:** Critical state transitions and settings saves MUST await durable persistence and verify read-back where applicable before advancing UI state or displaying success notifications; failures must roll back transient state and surface specific localized errors.
 4. **Cross-Module Permission Guards:** When an authenticated screen performs an optional secondary sync to another domain (e.g., `InstitutionSettings` syncing headmaster metadata to HR `staff`), it MUST check the secondary domain's permission (`checkPermission('hr:manage_staff')`) before mutating and handle errors cleanly.
 
+---
+
+## 9. Permanent Database Master Rules & Automated Boundary Enforcement
+1. **One Logical Database, One Authority Per Runtime:** Windows/Electron uses SQLite (`electron/database.cjs`, schema v11, `PRAGMA foreign_keys = ON`) exclusively and fails loudly if IPC is unavailable (never silently switching to IndexedDB or mirroring to Dexie). Browser/PWA uses Dexie (`BiddalokDB` v21) exclusively through `src/store/commandBridge.ts`. PostgreSQL remains optional and disabled by default.
+2. **Canonical Access Boundary:** All feature code, UI components, pages, stores, and domain services MUST read/write strictly through `DatabaseProvider`, `canonicalDb` (`src/db/canonicalClient.ts`), `canonicalPersistence` (`src/db/canonicalPersistence.ts`), and `useCanonicalQuery` / `useLiveCanonicalQuery` (`src/hooks/useCanonicalQuery.ts`). Direct `dexie`, `dexie-react-hooks`, `idb-keyval`, `src/db/database`, or `desktopApi.db.invoke` usage outside approved persistence infrastructure is forbidden.
+3. **Single-Owner Canonical Tables & Zero Dual Writes:** Every domain in `CANONICAL_ENTITY_DOMAINS` (`src/store/domainRegistry.ts`) has one canonical owner and 100% SQLite/Dexie/`.bdlk` backup parity. Academic master datasets (`academicClasses`, `academicGroups`, `academicSections`, `academicSessions`, `admissionYears`, `curriculums`, `curriculumMappings`, `masterSubjects`) reside strictly in their canonical relational tables (non-destructively migrated from legacy `system_settings` JSON in SQLite v11).
+4. **Permanent CI Safeguards:** Enforced automatically on every build/PR by ESLint (`eslint.config.js` boundary rules) and `src/tests/databaseArchitectureEnforcement.test.ts` (static boundary checks, runtime isolation, RBAC, atomic transaction rollback, SQLite v10->v11 migration idempotency, and backup/restore corruption safety).
+
+

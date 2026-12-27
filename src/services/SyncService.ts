@@ -1,5 +1,6 @@
 import { isDesktopApp } from '../store/sqliteBridge';
 import { isFeatureEnabled } from '../constants/featureFlags';
+import { DatabaseProvider } from '../db/DatabaseProvider';
 
 export interface SyncOperation {
   operationId: string;
@@ -33,12 +34,12 @@ export class SyncService {
 
     this.isSyncing = true;
     try {
-      if (isDesktopApp() && (window as any).desktopApi?.db?.invoke) {
+      if (isDesktopApp()) {
         const token = localStorage.getItem('sessionToken');
         if (!token) throw new Error('Unauthorized');
 
-        const outbox = await (window as any).desktopApi.db.invoke('getOutboxPending', undefined, undefined, token);
-        if (outbox && outbox.data && outbox.data.length > 0) {
+        const outboxRows = await DatabaseProvider.getOutboxPending();
+        if (Array.isArray(outboxRows) && outboxRows.length > 0) {
           const response = await fetch('/api/pg/sync/students', {
             method: 'POST',
             headers: {
@@ -46,7 +47,7 @@ export class SyncService {
               'Authorization': `Bearer ${token}`,
               'X-Requested-With': 'BiddalokApp',
             },
-            body: JSON.stringify({ operations: outbox.data }),
+            body: JSON.stringify({ operations: outboxRows }),
           });
 
           if (response.status === 401) {
@@ -59,12 +60,7 @@ export class SyncService {
 
           const result = await response.json();
           if (result.success) {
-            await (window as any).desktopApi.db.invoke(
-              'markOutboxSynced',
-              undefined,
-              { operationIds: outbox.data.map((o: any) => o.operationId) },
-              token
-            );
+            await DatabaseProvider.markOutboxSynced(outboxRows.map((o: any) => o.operationId));
             this.retryBackoffMs = 1000;
           } else if (result.conflict) {
             this.handleConflict(result.conflict);

@@ -9,7 +9,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { useAppStore } from '../store/useAppStore';
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { IssuedTestimonial } from '../types';
 import { 
   ShieldCheck, 

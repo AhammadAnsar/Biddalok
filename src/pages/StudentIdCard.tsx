@@ -18,7 +18,7 @@ import {
 import { notifyIdCardGenerated, toast } from '../utils/toast';
 import { generateReport } from '../services/exportService';
 import { isActiveStudent } from '../utils/studentStatus';
-import { db } from '../db/database';
+import { canonicalDb as db } from '../db/canonicalClient';
 import { executeCommand } from '../store/commandBridge';
 import { useAuthStore } from '../store/useAuthStore';
 

@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { StaffMember, PayrollRecordItem } from '../../types';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../../db/database';
+import { useLiveCanonicalQuery as useLiveQuery } from '../../hooks/useCanonicalQuery';
+import { canonicalDb as db } from '../../db/canonicalClient';
 import { createPayrollRun, approveAndAccruePayroll, disburseSalary } from '../../services/payrollService';
 import { PayrollRun, PayrollSlip } from '../../types/payroll';
 import { VirtualizedTable } from '../common/VirtualizedTable';
