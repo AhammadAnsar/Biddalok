@@ -60,6 +60,9 @@ interface Props {
   onSave: (student: Partial<Student>) => void;
   student?: Student | null;
   generateId?: (className: string) => string;
+  /** 'application' mode collects candidate data only — no Student ID, no class roll, no HSP stipend sync */
+  mode?: 'enrollment' | 'application';
+  customTitle?: string;
 }
 
 export const StudentEnrollmentModal: React.FC<Props> = ({
@@ -67,7 +70,10 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
   onClose,
   onSave,
   student,
+  mode = 'enrollment',
+  customTitle,
 }) => {
+  const isApplicationMode = mode === 'application';
   const navigate = useNavigate();
   const activeRole = useAuthStore(state => state.activeRole);
   const canViewScholarships = hasRolePermission(activeRole, 'view:scholarships');
@@ -1688,13 +1694,13 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       return;
     }
 
-    if (!cleanRoll) {
+    if (!isApplicationMode && !cleanRoll) {
       setActiveTab('basic');
       setFormError(isBn ? BN_DICT['please_enter_student_roll_numb'] : EN_DICT['please_enter_student_roll_numb']);
       return;
     }
 
-    if (rawRoll.length > 3 || Number(rawRoll) < 1 || Number(rawRoll) > 999) {
+    if (!isApplicationMode && (rawRoll.length > 3 || Number(rawRoll) < 1 || Number(rawRoll) > 999)) {
       setActiveTab('basic');
       setFormError(
         isBn
@@ -1704,7 +1710,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
       return;
     }
 
-    if (cleanStudentId.length > 7) {
+    if (!isApplicationMode && cleanStudentId.length > 7) {
       setActiveTab('basic');
       setFormError(
         isBn
@@ -1754,23 +1760,25 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
     setFormError(null);
     const sanitizedSiblings = formData.hasSibling ? currentSiblings : [];
     const firstSibling = sanitizedSiblings[0];
-    const resolvedStudentId = !student?.id && !isCustomStudentIdRef.current
-      ? generateStudentId(cleanClass, allStudents || [], {
-          year: formData.year,
-          session: cleanSession,
-          roll: cleanRoll,
-          academicClasses: academicClasses || [],
-        }).slice(0, 7)
-      : cleanStudentId.slice(0, 7);
+    const resolvedStudentId = isApplicationMode
+      ? ''
+      : !student?.id && !isCustomStudentIdRef.current
+        ? generateStudentId(cleanClass, allStudents || [], {
+            year: formData.year,
+            session: cleanSession,
+            roll: cleanRoll,
+            academicClasses: academicClasses || [],
+          }).slice(0, 7)
+        : cleanStudentId.slice(0, 7);
 
     const sanitizedData: Partial<Student> = {
       ...formData,
-      studentId: resolvedStudentId || formData.studentId,
+      studentId: isApplicationMode ? '' : (resolvedStudentId || formData.studentId),
       name: cleanName,
       nameBn: cleanNameBn,
       class: cleanClass,
       session: cleanSession,
-      roll: cleanRoll,
+      roll: isApplicationMode ? '' : cleanRoll,
       birthRegistrationNo: (formData.birthRegistrationNo || '').trim(),
       hasSibling: Boolean(formData.hasSibling && sanitizedSiblings.length > 0),
       siblings: sanitizedSiblings,
@@ -1839,18 +1847,20 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
     onSave(linked);
     setActiveTab('basic');
 
-    // Event-driven relational sync: only when explicitly saved with Stipend facility
-    import('../services/hspStipendService')
-      .then(({ HspStipendService }) => {
-        if (studentHasStipendFacility(linked, masterData.facilities)) {
-          HspStipendService.syncStudentsWithStipendFacility(
-            [linked],
-            useAppStore.getState().institution,
-            masterData.facilities
-          ).catch(() => {});
-        }
-      })
-      .catch(() => {});
+    // Event-driven relational sync: ONLY for finalized Student enrollment (never for un-admitted Applicants!)
+    if (!isApplicationMode) {
+      import('../services/hspStipendService')
+        .then(({ HspStipendService }) => {
+          if (studentHasStipendFacility(linked, masterData.facilities)) {
+            HspStipendService.syncStudentsWithStipendFacility(
+              [linked],
+              useAppStore.getState().institution,
+              masterData.facilities
+            ).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handleTabClick = (tabId: string) => {
@@ -1887,7 +1897,7 @@ export const StudentEnrollmentModal: React.FC<Props> = ({
           <div className="flex flex-col sm:flex-row sm:items-center sm:gap-4 min-w-0">
             <div className="min-w-0">
               <h2 className="text-lg sm:text-xl font-bold text-slate-800 leading-tight truncate">
-                {student ? (isBn ? BN_DICT['edit_student'] : EN_DICT['edit_student']) : (isBn ? BN_DICT['online_admission_form'] : EN_DICT['online_admission_form'])}
+                {customTitle || (student ? (isBn ? BN_DICT['edit_student'] : EN_DICT['edit_student']) : (isBn ? BN_DICT['online_admission_form'] : EN_DICT['online_admission_form']))}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5 hidden sm:block truncate">
                 {isBn ? BN_DICT['fill_in_all_necessary_student'] : EN_DICT['fill_in_all_necessary_student']}

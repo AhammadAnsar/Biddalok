@@ -1,0 +1,492 @@
+/**
+ * Shared Bilingual PDF & Excel Document Exporter for Universal Admission Studio.
+ *
+ * Reuses `src/utils/institutionalPrintPdf.tsx` (`exportInstitutionalTablePdf`, `exportReactElementToPdf`,
+ * `resolveHeadmasterSignatory`, `formatInstitutionAddressLine`) so Bengali conjuncts render crisply with
+ * zero duplicate PDF engines or fake data.
+ */
+
+import React from 'react';
+import * as XLSX from 'xlsx';
+import {
+  AdmissionApplicant,
+  AdmissionApplication,
+  AdmissionCampaign,
+  AdmissionConversion,
+  AdmissionOffer,
+  AdmissionSeatPool,
+  AdmissionSelectionRun,
+  AdmissionTestEntry,
+  AdmissionTestPlan,
+  Institution,
+  StaffMember,
+} from '../types';
+import {
+  exportInstitutionalTablePdf,
+  exportReactElementToPdf,
+  formatInstitutionAddressLine,
+  resolveHeadmasterSignatory,
+} from './institutionalPrintPdf';
+import { toBengaliNumber } from './bengaliUtils';
+import { computeFreeSeats } from '../services/admission/admissionCoreService';
+
+export async function exportApplicantRegisterPdf(params: {
+  institution?: Institution | null;
+  staff?: StaffMember[] | null;
+  campaign: AdmissionCampaign;
+  applications: AdmissionApplication[];
+  applicantMap: Map<string, AdmissionApplicant>;
+  isBn: boolean;
+  filterLabel?: string;
+}): Promise<boolean> {
+  const { institution, staff, campaign, applications, applicantMap, isBn, filterLabel } = params;
+  const rows = applications.map((app, idx) => {
+    const ap = applicantMap.get(app.applicantId);
+    return [
+      isBn ? toBengaliNumber(idx + 1) : idx + 1,
+      app.applicationNo,
+      isBn ? ap?.nameBn || ap?.name || '-' : ap?.name || ap?.nameBn || '-',
+      isBn ? ap?.fatherNameBn || ap?.fatherName || '-' : ap?.fatherName || ap?.fatherNameBn || '-',
+      ap?.fatherMobile || ap?.guardianMobile || '-',
+      app.quotaCode,
+      app.assignedRoute,
+      app.status.toUpperCase(),
+    ];
+  });
+
+  return exportInstitutionalTablePdf({
+    institution,
+    staff,
+    isBn,
+    orientation: 'landscape',
+    title: isBn
+      ? `ভর্তি আবেদন রেজিস্টার — ${campaign.titleBn}`
+      : `Admission Application Register — ${campaign.titleEn}`,
+    subtitle: [
+      isBn ? `শ্রেণি: ${campaign.classLabelBn || campaign.classLabel}` : `Class: ${campaign.classLabel}`,
+      isBn ? `সেশন: ${toBengaliNumber(campaign.sessionLabel)}` : `Session: ${campaign.sessionLabel}`,
+      filterLabel,
+    ]
+      .filter(Boolean)
+      .join(' | '),
+    columns: [
+      { header: isBn ? 'ক্রম' : 'SL', align: 'center', width: '44px' },
+      { header: isBn ? 'আবেদন নম্বর' : 'App No', width: '110px' },
+      { header: isBn ? 'আবেদনকারীর নাম' : 'Applicant Name' },
+      { header: isBn ? 'পিতার নাম' : "Father's Name" },
+      { header: isBn ? 'মোবাইল' : 'Mobile', width: '105px' },
+      { header: isBn ? 'কোটা' : 'Quota', align: 'center', width: '90px' },
+      { header: isBn ? 'পদ্ধতি' : 'Route', align: 'center', width: '100px' },
+      { header: isBn ? 'অবস্থা' : 'Status', align: 'center', width: '95px' },
+    ],
+    rows,
+    filename: `admission_register_${campaign.code}.pdf`,
+  });
+}
+
+export async function exportApplicationReceiptPdf(params: {
+  institution?: Institution | null;
+  staff?: StaffMember[] | null;
+  campaign: AdmissionCampaign;
+  application: AdmissionApplication;
+  applicant: AdmissionApplicant;
+  isBn: boolean;
+}): Promise<boolean> {
+  const { institution, staff, campaign, application, applicant, isBn } = params;
+  const head = resolveHeadmasterSignatory(institution, staff, isBn);
+  const instName = isBn
+    ? institution?.nameBn || institution?.name || 'শিক্ষা প্রতিষ্ঠান'
+    : institution?.name || institution?.nameBn || 'Educational Institution';
+  const addr = formatInstitutionAddressLine(institution, isBn);
+
+  const doc = (
+    <div
+      data-pdf-page="true"
+      style={{
+        width: '794px',
+        height: '1123px',
+        padding: '40px 48px',
+        boxSizing: 'border-box',
+        backgroundColor: '#ffffff',
+        color: '#0f172a',
+        fontFamily: "'Noto Serif Bengali', 'Hind Siliguri', system-ui, sans-serif",
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', borderBottom: '2px solid #0f172a', paddingBottom: '12px', marginBottom: '20px' }}>
+        <div style={{ width: '68px' }}>
+          {institution?.logoUrl && (
+            <img src={institution.logoUrl} alt="Logo" style={{ width: '56px', height: '56px', objectFit: 'contain' }} />
+          )}
+        </div>
+        <div style={{ flex: 1, textAlign: 'center' }}>
+          <div style={{ fontSize: '21px', fontWeight: 800 }}>{instName}</div>
+          {addr && <div style={{ fontSize: '12px', color: '#334155', marginTop: '2px' }}>{addr}</div>}
+          <div style={{ fontSize: '14px', fontWeight: 700, marginTop: '6px', color: '#1e3a8a' }}>
+            {isBn ? 'ভর্তি আবেদন প্রাপ্তি রসিদ (Application Receipt)' : 'Admission Application Receipt'}
+          </div>
+        </div>
+        <div style={{ width: '68px', textAlign: 'right' }}>
+          {(applicant.photo || applicant.photoUrl) && (
+            <img
+              src={applicant.photo || applicant.photoUrl}
+              alt="Applicant"
+              style={{ width: '56px', height: '70px', objectFit: 'cover', border: '1px solid #cbd5e1', borderRadius: '4px' }}
+            />
+          )}
+        </div>
+      </div>
+
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', marginBottom: '20px' }}>
+        <tbody>
+          {[
+            [isBn ? 'আবেদন নম্বর (Application No)' : 'Application No', application.applicationNo],
+            [isBn ? 'ভর্তি কার্যক্রম' : 'Admission Campaign', isBn ? campaign.titleBn : campaign.titleEn],
+            [isBn ? 'আবেদনের তারিখ' : 'Application Date', isBn ? toBengaliNumber(application.applicationDate) : application.applicationDate],
+            [isBn ? 'শ্রেণি ও শিক্ষাবর্ষ' : 'Class & Session', `${isBn ? campaign.classLabelBn || campaign.classLabel : campaign.classLabel} (${isBn ? toBengaliNumber(campaign.sessionLabel) : campaign.sessionLabel})`],
+            [isBn ? 'শিক্ষার্থীর নাম (বাংলা)' : 'Applicant Name (Bangla)', applicant.nameBn || '-'],
+            [isBn ? 'শিক্ষার্থীর নাম (ইংরেজি)' : 'Applicant Name (English)', applicant.name || '-'],
+            [isBn ? 'পিতার নাম' : "Father's Name", (isBn ? applicant.fatherNameBn : applicant.fatherName) || applicant.fatherName || applicant.fatherNameBn || '-'],
+            [isBn ? 'মাতার নাম' : "Mother's Name", (isBn ? applicant.motherNameBn : applicant.motherName) || applicant.motherName || applicant.motherNameBn || '-'],
+            [isBn ? 'জন্ম তারিখ' : 'Date of Birth', applicant.dateOfBirth || '-'],
+            [isBn ? 'কোটা / আসন পুল' : 'Quota / Pool', application.quotaCode],
+            [isBn ? 'আবেদন ফি' : 'Application Fee', application.applicationFeePaid ? `${isBn ? 'পরিশোধিত' : 'Paid'} (${application.applicationFeeReceiptNo || '-'})` : (isBn ? 'প্রযোজ্য নয় / বাকি' : 'N/A / Pending')],
+          ].map(([k, v], idx) => (
+            <tr key={idx}>
+              <td style={{ border: '1px solid #94a3b8', padding: '8px 10px', fontWeight: 700, backgroundColor: '#f8fafc', width: '38%' }}>{k}</td>
+              <td style={{ border: '1px solid #94a3b8', padding: '8px 10px' }}>{v}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <div style={{ fontSize: '11.5px', color: '#475569', backgroundColor: '#f8fafc', border: '1px solid #cbd5e1', padding: '10px 12px', borderRadius: '6px' }}>
+        {isBn
+          ? 'বিঃদ্রঃ এই রসিদটি কেবল প্রাথমিক আবেদন জমার প্রমাণপত্র। এটি চূড়ান্ত ভর্তির নিশ্চয়তা প্রদান করে না; অফিস যাচাই, অনুমোদিত নির্বাচন ও চূড়ান্ত ভর্তি সম্পন্ন হওয়ার পর শিক্ষার্থী আইডি ও শ্রেণি রোল প্রদান করা হবে।'
+          : 'Note: This receipt acknowledges application submission only. It does not confirm admission until verification, authorized selection, and final enrollment are completed.'}
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '72px', fontSize: '12px' }}>
+        <div style={{ borderTop: '1px solid #334155', paddingTop: '6px', minWidth: '170px', textAlign: 'center' }}>
+          {isBn ? 'আবেদনকারী / অভিভাবকের স্বাক্ষর' : 'Applicant / Guardian Signature'}
+        </div>
+        <div style={{ textAlign: 'center', minWidth: '180px' }}>
+          {head.signature && (
+            <img src={head.signature} alt="Signature" style={{ height: '32px', objectFit: 'contain', margin: '0 auto 4px auto', display: 'block' }} />
+          )}
+          <div style={{ borderTop: '1px solid #0f172a', paddingTop: '6px', fontWeight: 700 }}>
+            {head.name || head.title}
+          </div>
+          {head.name && <div style={{ fontSize: '11px', color: '#475569' }}>{head.title}</div>}
+        </div>
+      </div>
+    </div>
+  );
+
+  return exportReactElementToPdf(doc, `application_receipt_${application.applicationNo}.pdf`, 'portrait');
+}
+
+export async function exportAdmissionAdmitCardsPdf(params: {
+  institution?: Institution | null;
+  staff?: StaffMember[] | null;
+  campaign: AdmissionCampaign;
+  plan: AdmissionTestPlan;
+  entries: AdmissionTestEntry[];
+  applicantMap: Map<string, AdmissionApplicant>;
+  applicationMap: Map<string, AdmissionApplication>;
+  isBn: boolean;
+}): Promise<boolean> {
+  const { institution, staff, campaign, plan, entries, applicantMap, applicationMap, isBn } = params;
+  const head = resolveHeadmasterSignatory(institution, staff, isBn);
+  const instName = isBn
+    ? institution?.nameBn || institution?.name || 'শিক্ষা প্রতিষ্ঠান'
+    : institution?.name || institution?.nameBn || 'Educational Institution';
+
+  // 2 Admit Cards per A4 portrait page
+  const pairs: AdmissionTestEntry[][] = [];
+  for (let i = 0; i < entries.length; i += 2) {
+    pairs.push(entries.slice(i, i + 2));
+  }
+
+  const doc = (
+    <div>
+      {pairs.map((pair, pIdx) => (
+        <div
+          key={pIdx}
+          data-pdf-page="true"
+          style={{
+            width: '794px',
+            height: '1123px',
+            padding: '28px 36px',
+            boxSizing: 'border-box',
+            backgroundColor: '#ffffff',
+            color: '#0f172a',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '24px',
+            fontFamily: "'Noto Serif Bengali', 'Hind Siliguri', system-ui, sans-serif",
+          }}
+        >
+          {pair.map((entry) => {
+            const ap = applicantMap.get(entry.applicantId);
+            const app = applicationMap.get(entry.applicationId);
+            return (
+              <div
+                key={entry.id}
+                style={{
+                  flex: 1,
+                  border: '2px solid #0f172a',
+                  borderRadius: '8px',
+                  padding: '20px 24px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1.5px solid #334155', paddingBottom: '10px', marginBottom: '14px' }}>
+                    <div style={{ width: '56px' }}>
+                      {institution?.logoUrl && (
+                        <img src={institution.logoUrl} alt="Logo" style={{ width: '48px', height: '48px', objectFit: 'contain' }} />
+                      )}
+                    </div>
+                    <div style={{ flex: 1, textAlign: 'center' }}>
+                      <div style={{ fontSize: '18px', fontWeight: 800 }}>{instName}</div>
+                      <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f766e', marginTop: '2px' }}>
+                        {isBn ? `ভর্তি পরীক্ষার প্রবেশপত্র — ${plan.titleBn}` : `Admission Test Admit Card — ${plan.titleEn}`}
+                      </div>
+                    </div>
+                    <div style={{ width: '64px', textAlign: 'right' }}>
+                      {(ap?.photo || ap?.photoUrl) && (
+                        <img src={ap.photo || ap.photoUrl} alt="Photo" style={{ width: '54px', height: '66px', objectFit: 'cover', border: '1px solid #94a3b8' }} />
+                      )}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 18px', fontSize: '12.5px' }}>
+                    <div><strong>{isBn ? 'ভর্তি পরীক্ষার রোল:' : 'Admission Exam Roll:'}</strong> <span style={{ fontFamily: 'monospace', fontSize: '14px', fontWeight: 800 }}>{entry.admissionExamRoll}</span></div>
+                    <div><strong>{isBn ? 'আবেদন নম্বর:' : 'Application No:'}</strong> {app?.applicationNo || '-'}</div>
+                    <div><strong>{isBn ? 'পরীক্ষার্থীর নাম:' : 'Candidate Name:'}</strong> {isBn ? ap?.nameBn || ap?.name : ap?.name || ap?.nameBn}</div>
+                    <div><strong>{isBn ? 'পিতার নাম:' : "Father's Name:"}</strong> {isBn ? ap?.fatherNameBn || ap?.fatherName || '-' : ap?.fatherName || ap?.fatherNameBn || '-'}</div>
+                    <div><strong>{isBn ? 'শ্রেণি ও সেশন:' : 'Class & Session:'}</strong> {isBn ? campaign.classLabelBn || campaign.classLabel : campaign.classLabel} ({campaign.sessionLabel})</div>
+                    <div><strong>{isBn ? 'তারিখ ও সময়:' : 'Date & Time:'}</strong> {plan.examDate} | {plan.startTime}–{plan.endTime}</div>
+                    <div><strong>{isBn ? 'পরীক্ষার কক্ষ ও আসন:' : 'Room & Seat:'}</strong> {entry.roomName || '-'} / {entry.seatNumber || '-'}</div>
+                    <div><strong>{isBn ? 'কেন্দ্র:' : 'Venue:'}</strong> {plan.venue || instName}</div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginTop: '18px', fontSize: '11px' }}>
+                  <div style={{ borderTop: '1px solid #475569', paddingTop: '4px', minWidth: '140px', textAlign: 'center' }}>
+                    {isBn ? 'পরীক্ষার্থীর স্বাক্ষর' : 'Candidate Signature'}
+                  </div>
+                  <div style={{ textAlign: 'center', minWidth: '160px' }}>
+                    {head.signature && (
+                      <img src={head.signature} alt="Signature" style={{ height: '28px', objectFit: 'contain', margin: '0 auto 2px auto', display: 'block' }} />
+                    )}
+                    <div style={{ borderTop: '1px solid #0f172a', paddingTop: '4px', fontWeight: 700 }}>{head.title}</div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+
+  return exportReactElementToPdf(doc, `admission_admit_cards_${campaign.code}.pdf`, 'portrait');
+}
+
+export async function exportSelectionResultPdf(params: {
+  institution?: Institution | null;
+  staff?: StaffMember[] | null;
+  campaign: AdmissionCampaign;
+  run: AdmissionSelectionRun;
+  isBn: boolean;
+  includeAuditProof?: boolean;
+}): Promise<boolean> {
+  const { institution, staff, campaign, run, isBn, includeAuditProof } = params;
+
+  // Privacy-minimized public result columns (NO NID, DOB, mobile, or address!)
+  const rows = run.entries.map((e, idx) => [
+    isBn ? toBengaliNumber(idx + 1) : idx + 1,
+    e.applicationNo,
+    e.publicDisplayName,
+    e.quotaCode,
+    e.score !== undefined && e.score !== null ? (isBn ? toBengaliNumber(e.score) : e.score) : '-',
+    e.outcome === 'selected'
+      ? isBn ? 'নির্বাচিত (Selected)' : 'Selected'
+      : e.outcome === 'waitlisted'
+        ? isBn ? `অপেক্ষমাণ #${toBengaliNumber(e.waitlistPosition || e.rank)}` : `Waitlist #${e.waitlistPosition || e.rank}`
+        : e.outcome === 'tie_review'
+          ? isBn ? 'টাই পর্যালোচনা' : 'Tie Review'
+          : isBn ? 'অনির্বাচিত' : 'Not Selected',
+  ]);
+
+  const subtitleParts = [
+    isBn ? `রান নং: ${run.runNo} (${run.status})` : `Run: ${run.runNo} (${run.status})`,
+    isBn ? `শ্রেণি: ${campaign.classLabelBn || campaign.classLabel}` : `Class: ${campaign.classLabel}`,
+    includeAuditProof ? `SHA-256: ${run.resultHash.slice(0, 16)}...` : undefined,
+    run.algorithmVersion ? `Algo: ${run.algorithmVersion}` : undefined,
+    run.sourceAuthority ? `${run.sourceAuthority} (${run.sourceRound || ''})` : undefined,
+  ].filter(Boolean);
+
+  return exportInstitutionalTablePdf({
+    institution,
+    staff,
+    isBn,
+    orientation: 'portrait',
+    title:
+      run.runType === 'local_lottery'
+        ? isBn
+          ? `লটারি নির্বাচন ফলাফল ও অডিট তালিকা — ${campaign.titleBn}`
+          : `Lottery Selection Result & Audit Summary — ${campaign.titleEn}`
+        : run.runType === 'admission_test'
+          ? isBn
+            ? `ভর্তি পরীক্ষার মেধা ও অপেক্ষমাণ তালিকা — ${campaign.titleBn}`
+            : `Admission Test Merit & Waiting List — ${campaign.titleEn}`
+          : isBn
+            ? `অনুমোদিত ভর্তি নির্বাচন ফলাফল — ${campaign.titleBn}`
+            : `Approved Admission Selection Result — ${campaign.titleEn}`,
+    subtitle: subtitleParts.join(' | '),
+    columns: [
+      { header: isBn ? 'ক্রম' : 'SL', align: 'center', width: '48px' },
+      { header: isBn ? 'আবেদন নম্বর' : 'Application No', width: '120px' },
+      { header: isBn ? 'প্রার্থীর নাম' : 'Candidate Name' },
+      { header: isBn ? 'কোটা' : 'Quota', align: 'center', width: '88px' },
+      { header: isBn ? 'স্কোর' : 'Score', align: 'center', width: '72px' },
+      { header: isBn ? 'ফলাফল' : 'Outcome', align: 'center', width: '125px' },
+    ],
+    rows,
+    filename: `admission_result_${run.runNo}.pdf`,
+  });
+}
+
+export async function exportFinalAdmissionSummaryPdf(params: {
+  institution?: Institution | null;
+  staff?: StaffMember[] | null;
+  campaign: AdmissionCampaign;
+  seatPools: AdmissionSeatPool[];
+  conversions: AdmissionConversion[];
+  applicantMap: Map<string, AdmissionApplicant>;
+  applicationMap: Map<string, AdmissionApplication>;
+  isBn: boolean;
+}): Promise<boolean> {
+  const { institution, staff, campaign, seatPools, conversions, applicantMap, applicationMap, isBn } = params;
+  const totalCap = seatPools.reduce((s, p) => s + p.totalCapacity, 0);
+  const totalConf = seatPools.reduce((s, p) => s + p.confirmedCount, 0);
+  const totalRes = seatPools.reduce((s, p) => s + p.reservedCount, 0);
+  const totalFree = seatPools.reduce((s, p) => s + computeFreeSeats(p), 0);
+
+  const rows = conversions.map((c, idx) => {
+    const ap = applicantMap.get(c.applicantId);
+    const app = applicationMap.get(c.applicationId);
+    return [
+      isBn ? toBengaliNumber(idx + 1) : idx + 1,
+      app?.applicationNo || c.applicationId,
+      c.publicStudentId,
+      isBn ? toBengaliNumber(c.classRoll) : c.classRoll,
+      isBn ? ap?.nameBn || ap?.name || '-' : ap?.name || ap?.nameBn || '-',
+      c.selectionRoute,
+      c.convertedAt.slice(0, 10),
+    ];
+  });
+
+  return exportInstitutionalTablePdf({
+    institution,
+    staff,
+    isBn,
+    orientation: 'landscape',
+    title: isBn
+      ? `চূড়ান্ত ভর্তি নিবন্ধন ও আসন সারসংক্ষেপ — ${campaign.titleBn}`
+      : `Final Admission Register & Vacancy Summary — ${campaign.titleEn}`,
+    subtitle: isBn
+      ? `মোট আসন: ${toBengaliNumber(totalCap)} | চূড়ান্ত ভর্তি: ${toBengaliNumber(totalConf)} | সংরক্ষিত: ${toBengaliNumber(totalRes)} | খালি: ${toBengaliNumber(totalFree)}`
+      : `Capacity: ${totalCap} | Confirmed: ${totalConf} | Reserved: ${totalRes} | Free: ${totalFree}`,
+    columns: [
+      { header: isBn ? 'ক্রম' : 'SL', align: 'center', width: '44px' },
+      { header: isBn ? 'আবেদন নম্বর' : 'App No', width: '115px' },
+      { header: isBn ? 'শিক্ষার্থী আইডি' : 'Student ID', align: 'center', width: '100px' },
+      { header: isBn ? 'শ্রেণি রোল' : 'Class Roll', align: 'center', width: '80px' },
+      { header: isBn ? 'শিক্ষার্থীর নাম' : 'Student Name' },
+      { header: isBn ? 'নির্বাচন পথ' : 'Selection Route', align: 'center', width: '110px' },
+      { header: isBn ? 'ভর্তির তারিখ' : 'Admitted Date', align: 'center', width: '100px' },
+    ],
+    rows,
+    filename: `final_admission_register_${campaign.code}.pdf`,
+  });
+}
+
+export function exportAdmissionApplicationsExcel(params: {
+  campaign: AdmissionCampaign;
+  applications: AdmissionApplication[];
+  applicantMap: Map<string, AdmissionApplicant>;
+  offers: AdmissionOffer[];
+  conversions: AdmissionConversion[];
+  isBn: boolean;
+}): void {
+  const { campaign, applications, applicantMap, offers, conversions, isBn } = params;
+  const offerByApp = new Map(offers.map((o) => [o.applicationId, o]));
+  const convByApp = new Map(conversions.map((c) => [c.applicationId, c]));
+
+  const headers = isBn
+    ? [
+        'আবেদন নম্বর',
+        'শিক্ষার্থীর নাম (বাংলা)',
+        'শিক্ষার্থীর নাম (ইংরেজি)',
+        'জন্ম নিবন্ধন নম্বর',
+        'জন্ম তারিখ',
+        'পিতার নাম',
+        'অভিভাবকের মোবাইল',
+        'কোটা',
+        'নির্বাচন পথ',
+        'অবস্থা',
+        'অফার নম্বর',
+        'শিক্ষার্থী আইডি',
+        'শ্রেণি রোল',
+      ]
+    : [
+        'Application No',
+        'Student Name (Bangla)',
+        'Student Name (English)',
+        'Birth Registration No',
+        'Date of Birth',
+        "Father's Name",
+        'Guardian Mobile',
+        'Quota',
+        'Selection Route',
+        'Status',
+        'Offer No',
+        'Student ID',
+        'Class Roll',
+      ];
+
+  const dataRows = applications.map((app) => {
+    const ap = applicantMap.get(app.applicantId);
+    const ofr = offerByApp.get(app.id);
+    const conv = convByApp.get(app.id);
+    return [
+      app.applicationNo,
+      ap?.nameBn || '',
+      ap?.name || '',
+      ap?.birthRegistrationNo || '',
+      ap?.dateOfBirth || '',
+      (isBn ? ap?.fatherNameBn : ap?.fatherName) || ap?.fatherName || ap?.fatherNameBn || '',
+      ap?.fatherMobile || ap?.guardianMobile || '',
+      app.quotaCode,
+      app.assignedRoute,
+      app.status,
+      ofr?.offerNo || '',
+      conv?.publicStudentId || '',
+      conv?.classRoll || '',
+    ];
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...dataRows]);
+  ws['!cols'] = headers.map((h, idx) => ({
+    wch: Math.max(16, h.length + 4),
+    ...([0, 3, 6, 10, 11, 12].includes(idx) ? { z: '@' } : {}),
+  }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, isBn ? 'ভর্তি_আবেদন' : 'Admissions');
+  XLSX.writeFile(wb, `biddalok_admissions_${campaign.code}.xlsx`);
+}

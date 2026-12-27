@@ -328,7 +328,7 @@ export default function App() {
               
               {/* Student Routes */}
               <Route path="/students" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><StudentsHome /></RequireRole>} />
-              <Route path="/students/admission" element={<RequireRole allowedRoles={['super_admin', 'admin']}><AdmissionEnrollment /></RequireRole>} />
+              <Route path="/students/admission" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']} requiredPermission="admission:view"><AdmissionEnrollment /></RequireRole>} />
               <Route path="/students/list" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><Students /></RequireRole>} />
               <Route path="/students/attendance" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><StudentAttendanceWorkspace /></RequireRole>} />
               <Route path="/students/guardian" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><GuardianWorkspace /></RequireRole>} />

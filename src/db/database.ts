@@ -51,7 +51,18 @@ import {
   HostelBuilding,
   HostelRoom,
   HostelAllocation,
-  ExamOperationRecord
+  ExamOperationRecord,
+  AdmissionCampaign,
+  AdmissionSeatPool,
+  AdmissionApplicant,
+  AdmissionApplication,
+  AdmissionDocumentCheck,
+  AdmissionTestPlan,
+  AdmissionTestEntry,
+  AdmissionSelectionRun,
+  AdmissionOffer,
+  AdmissionConversion,
+  AdmissionAuditLog
 } from '../types';
 
 export class BiddalokDB extends Dexie {
@@ -157,6 +168,19 @@ export class BiddalokDB extends Dexie {
   systemSettings!: Table<{ key: string; value: string; updatedAt?: string }, string>;
   studentDocumentVerifications!: Table<any, string>;
   studentIdCardRecords!: Table<any, string>;
+
+  // Universal Admission Studio Canonical Tables (Version 22)
+  admissionCampaigns!: Table<AdmissionCampaign, string>;
+  admissionSeatPools!: Table<AdmissionSeatPool, string>;
+  admissionApplicants!: Table<AdmissionApplicant, string>;
+  admissionApplications!: Table<AdmissionApplication, string>;
+  admissionDocumentChecks!: Table<AdmissionDocumentCheck, string>;
+  admissionTestPlans!: Table<AdmissionTestPlan, string>;
+  admissionTestEntries!: Table<AdmissionTestEntry, string>;
+  admissionSelectionRuns!: Table<AdmissionSelectionRun, string>;
+  admissionOffers!: Table<AdmissionOffer, string>;
+  admissionConversions!: Table<AdmissionConversion, string>;
+  admissionAuditLogs!: Table<AdmissionAuditLog, string>;
   
   constructor() {
     super('BiddalokDB');
@@ -610,6 +634,32 @@ export class BiddalokDB extends Dexie {
       systemSettings: 'key',
       studentDocumentVerifications: 'id, studentId, fieldKey, documentId, status, [studentId+fieldKey]',
       studentIdCardRecords: 'id, studentId, institutionId, cardNumber, status, issuedAt, [studentId+status]'
+    });
+
+    // Version 22 (Universal Admission Studio — Canonical Multi-Route Admission, Seat Capacity, Exam, Lottery & Conversion)
+    this.version(22).stores({
+      admissionCampaigns:
+        'id, &code, institutionId, admissionYearId, sessionId, classId, selectionMode, policyStatus, [institutionId+sessionId+classId]',
+      admissionSeatPools:
+        'id, institutionId, campaignId, classId, quotaCode, &[campaignId+classId+groupId+sectionId+shiftId+quotaCode], [campaignId+quotaCode]',
+      admissionApplicants:
+        'id, institutionId, birthRegistrationNo, fatherMobile, matchedStudentId, [institutionId+birthRegistrationNo]',
+      admissionApplications:
+        'id, &applicationNo, institutionId, campaignId, applicantId, seatPoolId, classId, sessionId, status, assignedRoute, externalApplicantId, [campaignId+status], [applicantId+campaignId]',
+      admissionDocumentChecks:
+        'id, institutionId, applicationId, applicantId, documentType, status, [applicationId+documentType]',
+      admissionTestPlans:
+        'id, institutionId, campaignId, examDate, status',
+      admissionTestEntries:
+        'id, institutionId, testPlanId, campaignId, applicationId, applicantId, admissionExamRoll, roomId, attendance, scoreStatus, &[testPlanId+applicationId], &[testPlanId+admissionExamRoll], [testPlanId+scoreStatus]',
+      admissionSelectionRuns:
+        'id, &runNo, institutionId, campaignId, testPlanId, runType, status, sourceChecksum, [campaignId+status]',
+      admissionOffers:
+        'id, &offerNo, institutionId, campaignId, seatPoolId, applicationId, applicantId, selectionRunId, status, expiresAt, idempotencyKey, [campaignId+status], [applicationId+status]',
+      admissionConversions:
+        'id, institutionId, campaignId, &applicationId, applicantId, offerId, seatPoolId, studentId, publicStudentId, enrollmentId, sessionId, &idempotencyKey, status, [studentId+sessionId]',
+      admissionAuditLogs:
+        'id, institutionId, campaignId, applicationId, entityType, entityId, action, timestamp, [entityType+entityId]'
     });
   }
 }
@@ -1803,6 +1853,19 @@ export async function clearAllDexieTables(): Promise<void> {
       db.hostelRooms.clear(),
       db.hostelAllocations.clear(),
       db.examOperationRecords.clear(),
+      db.studentDocumentVerifications.clear(),
+      db.studentIdCardRecords.clear(),
+      db.admissionCampaigns.clear(),
+      db.admissionSeatPools.clear(),
+      db.admissionApplicants.clear(),
+      db.admissionApplications.clear(),
+      db.admissionDocumentChecks.clear(),
+      db.admissionTestPlans.clear(),
+      db.admissionTestEntries.clear(),
+      db.admissionSelectionRuns.clear(),
+      db.admissionOffers.clear(),
+      db.admissionConversions.clear(),
+      db.admissionAuditLogs.clear(),
     ]);
     console.log('[DexieSync] All Dexie tables cleared with 100% domain coverage.');
   } catch (error) {

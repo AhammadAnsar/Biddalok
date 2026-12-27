@@ -24,8 +24,8 @@ This file is automatically loaded at the start of every new session to guarantee
 - `/src/types/index.ts`: Global TypeScript models (`Student`, `StaffMember`, `Institution`, `AcademicClass`, `Section`, `Group`, `Session`, `StudentIdCardSettings`, Exam/TC/Backup/CCAM models).
 - `/src/store/useAppStore.ts`: Central Zustand store with relational lookup selectors (`getClassById`, `getSectionById`, `getGroupById`, `getStaffByDesignation`) and persistence mutations.
 - `/src/db/`: Dual offline-first persistence layer (`database.ts`, `DatabaseProvider.ts`, `startupOrchestrator.ts`, `repositories.ts`, `resetService.ts`) paired with desktop SQLite in `/electron/database.cjs`.
-- `/src/services/`: Domain services — `backupService.ts` (`.bdlk` Web + Electron + recursive `biddalok_media`), `curriculumActivationService.ts` (7-tier institution-specific auto-curriculum), `withdrawalService.ts` (TC & public verification), `hspStipendService.ts`, `ccaService.ts`, `committeeElectionService.ts`, `financeService.ts`, `hrService.ts`, `payrollService.ts`, `testimonialService.ts`.
-- `/src/pages/`: All modules are **live** (zero planned modules remain in `src/data/capabilityRegistry.ts`) — including Onboarding/Login, Academic & Curriculum, Exam (Internal/Public/Other), Students (Enrollment, ID Cards, Follow-up, Promotion, Internal Transfer, Discipline, Alumni, Withdrawal/TC), Scholarships (Revenue & HSP/PMEAT), Committee Hub, CCAM, Address Management, Hostel, HR, Finance, Reports, Website, and System Admin.
+- `/src/services/`: Domain services — `backupService.ts` (`.bdlk` Web + Electron + recursive `biddalok_media`), `curriculumActivationService.ts` (7-tier institution-specific auto-curriculum), `withdrawalService.ts` (TC & public verification), `hspStipendService.ts`, `ccaService.ts`, `committeeElectionService.ts`, `financeService.ts`, `hrService.ts`, `payrollService.ts`, `testimonialService.ts`, and `admission/` (`admissionCoreService.ts`, `admissionEnrollmentService.ts`, `admissionTestService.ts`, `admissionSelectionService.ts` — Universal Admission Studio).
+- `/src/pages/`: All modules are **live** (zero planned modules remain in `src/data/capabilityRegistry.ts`) — including Onboarding/Login, Academic & Curriculum, Exam (Internal/Public/Other), Students (Universal Admission Studio, ID Cards, Follow-up, Promotion, Internal Transfer, Discipline, Alumni, Withdrawal/TC), Scholarships (Revenue & HSP/PMEAT), Committee Hub, CCAM, Address Management, Hostel, HR, Finance, Reports, Website, and System Admin.
 - `/src/components/idcard/Format1StudentCard.tsx`, `StudentIdCardSettingsPanel.tsx`, `Format1IdCardPrintView.tsx`: Master CR-80 Format-1 Student ID Card renderer, scrollbar-free settings panel, and A4 multi-card print engine.
 
 ---
@@ -47,6 +47,11 @@ This file is automatically loaded at the start of every new session to guarantee
    - Merit ranking sorts failed students by `failedSubjectCount ASC` before `totalObtained DESC`.
    - Absent subjects are tracked distinctly from written failures in both draft and final modes.
    - Clearing marks writes durable `examResultTombstones` across Zustand, Dexie, and SQLite so deleted marks never resurrect on reload.
+6. **Universal Admission Studio Invariants**:
+   - Applicants (`admissionApplicants`, `admissionApplications`) are strictly isolated from `students`, `enrollments`, `examResults`, and `invoices` until authorized finalization via `finalizeAdmission()` (`src/services/admission/admissionEnrollmentService.ts`).
+   - Seat capacity invariant (`confirmedCount + reservedCount <= totalCapacity`) is enforced atomically via OCC on `admissionSeatPools`.
+   - `applicationNo`, `admissionExamRoll`, `Student.id`, `Student.studentId` (`<=7` digits), and `enrollment.roll` (`001`–`999`) are strictly distinct.
+   - Local lottery (`FISHER_YATES_CSPRNG_REJECTION_V1`) is hard-blocked whenever `isMandatoryCentralSelection === true`, committed once, replay-verifiable, and Live Draw Studio only reveals committed outcomes.
 
 ---
 
@@ -64,8 +69,8 @@ This file is automatically loaded at the start of every new session to guarantee
 ## 5. Permanent Database Master Rules, Engineering Mandates & Automated Enforcement
 On every new conversation and across **all modules** (not only onboarding) — **NON-NEGOTIABLE**:
 1. **One Logical Database, One Authority Per Runtime (Master Rule A):**
-   - **Windows/Electron Desktop:** SQLite (`better-sqlite3`, schema v11, `PRAGMA foreign_keys = ON`) via `electron/database.cjs`. Desktop MUST fail safely if `desktopApi.db.invoke` is unavailable—NEVER silently fall back to IndexedDB/Dexie and NEVER mirror SQLite writes to Dexie.
-   - **Browser/PWA:** IndexedDB via Dexie (`BiddalokDB` v21) exclusively through `src/store/commandBridge.ts`.
+   - **Windows/Electron Desktop:** SQLite (`better-sqlite3`, schema v12, `PRAGMA foreign_keys = ON`) via `electron/database.cjs`. Desktop MUST fail safely if `desktopApi.db.invoke` is unavailable—NEVER silently fall back to IndexedDB/Dexie and NEVER mirror SQLite writes to Dexie.
+   - **Browser/PWA:** IndexedDB via Dexie (`BiddalokDB` v22) exclusively through `src/store/commandBridge.ts`.
    - **PostgreSQL:** Optional, explicitly configured sync infrastructure only (disabled by default; never required for local operation).
    - **Zustand** is UI state and a query-derived cache—never the authoritative database.
 2. **Canonical Data Access Boundary (Master Rule B):**

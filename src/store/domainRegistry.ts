@@ -133,6 +133,19 @@ export const CANONICAL_ENTITY_DOMAINS: readonly CanonicalDomainSpec[] = [
   { domain: 'institutionDesignationActivations', dexieTable: 'institutionDesignationActivations', sqliteTable: 'institution_designation_activations', owner: 'masterActivationService', primaryKey: 'id', readPermission: null, writePermission: 'academic:manage', deletePermission: 'institution:edit_settings', backupIncluded: true },
   { domain: 'institutionSubjectActivations', dexieTable: 'institutionSubjectActivations', sqliteTable: 'institution_subject_activations', owner: 'masterActivationService', primaryKey: 'id', readPermission: null, writePermission: 'academic:manage', deletePermission: 'institution:edit_settings', backupIncluded: true },
 
+  // Universal Admission Studio (Single-owner canonical relational tables)
+  { domain: 'admissionCampaigns', dexieTable: 'admissionCampaigns', sqliteTable: 'admissionCampaigns', owner: 'admissionService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:manage_campaign', deletePermission: 'admission:manage_campaign', backupIncluded: true },
+  { domain: 'admissionSeatPools', dexieTable: 'admissionSeatPools', sqliteTable: 'admissionSeatPools', owner: 'admissionService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:manage_campaign', deletePermission: 'admission:manage_campaign', backupIncluded: true },
+  { domain: 'admissionApplicants', dexieTable: 'admissionApplicants', sqliteTable: 'admissionApplicants', owner: 'admissionService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:application_write', deletePermission: 'admission:manage_campaign', backupIncluded: true },
+  { domain: 'admissionApplications', dexieTable: 'admissionApplications', sqliteTable: 'admissionApplications', owner: 'admissionService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:application_write', deletePermission: 'admission:manage_campaign', backupIncluded: true },
+  { domain: 'admissionDocumentChecks', dexieTable: 'admissionDocumentChecks', sqliteTable: 'admissionDocumentChecks', owner: 'admissionService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:application_write', deletePermission: 'admission:manage_campaign', backupIncluded: true },
+  { domain: 'admissionTestPlans', dexieTable: 'admissionTestPlans', sqliteTable: 'admissionTestPlans', owner: 'admissionTestService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:exam_manage', deletePermission: 'admission:manage_campaign', backupIncluded: true },
+  { domain: 'admissionTestEntries', dexieTable: 'admissionTestEntries', sqliteTable: 'admissionTestEntries', owner: 'admissionTestService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:marks_entry', deletePermission: 'admission:manage_campaign', backupIncluded: true },
+  { domain: 'admissionSelectionRuns', dexieTable: 'admissionSelectionRuns', sqliteTable: 'admissionSelectionRuns', owner: 'admissionSelectionService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:approve_results', deletePermission: 'admission:manage_campaign', backupIncluded: true },
+  { domain: 'admissionOffers', dexieTable: 'admissionOffers', sqliteTable: 'admissionOffers', owner: 'admissionEnrollmentService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:approve_results', deletePermission: 'admission:manage_campaign', backupIncluded: true },
+  { domain: 'admissionConversions', dexieTable: 'admissionConversions', sqliteTable: 'admissionConversions', owner: 'admissionEnrollmentService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:finalize', deletePermission: 'institution:edit_settings', backupIncluded: true },
+  { domain: 'admissionAuditLogs', dexieTable: 'admissionAuditLogs', sqliteTable: 'admissionAuditLogs', owner: 'admissionService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:application_write', deletePermission: 'institution:edit_settings', backupIncluded: true },
+
   // Operational Integrity & Queues
   { domain: 'quarantineRecords', dexieTable: 'quarantineRecords', sqliteTable: 'quarantineRecords', owner: 'quarantineStore', primaryKey: 'id', readPermission: 'institution:edit_settings', writePermission: 'institution:edit_settings', deletePermission: 'institution:edit_settings', backupIncluded: true },
   { domain: 'syncQueue', dexieTable: 'syncQueue', sqliteTable: 'syncQueue', owner: 'SyncService', primaryKey: 'id', readPermission: null, writePermission: null, deletePermission: null, backupIncluded: false },
@@ -284,6 +297,17 @@ export const DOMAIN_REGISTRY = [
   'institutionSubjectActivations',
   'studentDocumentVerifications',
   'studentIdCardRecords',
+  'admissionCampaigns',
+  'admissionSeatPools',
+  'admissionApplicants',
+  'admissionApplications',
+  'admissionDocumentChecks',
+  'admissionTestPlans',
+  'admissionTestEntries',
+  'admissionSelectionRuns',
+  'admissionOffers',
+  'admissionConversions',
+  'admissionAuditLogs',
 ] as const;
 
 export type DomainName = typeof DOMAIN_REGISTRY[number];

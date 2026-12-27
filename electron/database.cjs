@@ -322,6 +322,19 @@ const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'institutionDesignationActivations', tableName: 'institution_designation_activations', legacyKey: 'institution_designation_activations' },
   { payloadKey: 'institutionSubjectActivations', tableName: 'institution_subject_activations', legacyKey: 'institution_subject_activations' },
 
+  // Universal Admission Studio (SQLite v12)
+  { payloadKey: 'admissionCampaigns', tableName: 'admissionCampaigns' },
+  { payloadKey: 'admissionSeatPools', tableName: 'admissionSeatPools' },
+  { payloadKey: 'admissionApplicants', tableName: 'admissionApplicants' },
+  { payloadKey: 'admissionApplications', tableName: 'admissionApplications' },
+  { payloadKey: 'admissionDocumentChecks', tableName: 'admissionDocumentChecks' },
+  { payloadKey: 'admissionTestPlans', tableName: 'admissionTestPlans' },
+  { payloadKey: 'admissionTestEntries', tableName: 'admissionTestEntries' },
+  { payloadKey: 'admissionSelectionRuns', tableName: 'admissionSelectionRuns' },
+  { payloadKey: 'admissionOffers', tableName: 'admissionOffers' },
+  { payloadKey: 'admissionConversions', tableName: 'admissionConversions' },
+  { payloadKey: 'admissionAuditLogs', tableName: 'admissionAuditLogs' },
+
   // Integrity & Operational Queues + Retired Staging
   { payloadKey: 'quarantineRecords', tableName: 'quarantineRecords' },
   { payloadKey: 'students_v2', tableName: 'students_v2' },
@@ -372,7 +385,10 @@ const ALL_PAYLOAD_DOMAINS = [
   'alumniRecords', 'hostelBuildings', 'hostelRooms', 'hostelAllocations', 'examOperationRecords',
   'policyRegulations', 'institutionProfileMaster', 'designationMaster', 'designationSubjectMappings',
   'institutionDesignationActivations', 'institutionSubjectActivations',
-  'studentDocumentVerifications', 'studentIdCardRecords'
+  'studentDocumentVerifications', 'studentIdCardRecords',
+  'admissionCampaigns', 'admissionSeatPools', 'admissionApplicants', 'admissionApplications',
+  'admissionDocumentChecks', 'admissionTestPlans', 'admissionTestEntries',
+  'admissionSelectionRuns', 'admissionOffers', 'admissionConversions', 'admissionAuditLogs'
 ];
 
 function collectMediaFilesRecursive(rootMediaDir) {
@@ -1852,6 +1868,260 @@ function runMigrations(dbInstance) {
       } catch {}
       throw migErr;
     }
+  }
+
+  if (currentVersion < 12) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+
+      -- Universal Admission Studio Canonical Relational Tables (SQLite v12)
+      CREATE TABLE IF NOT EXISTS admissionCampaigns (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        code TEXT UNIQUE NOT NULL,
+        titleBn TEXT NOT NULL,
+        titleEn TEXT,
+        institutionLevel TEXT NOT NULL,
+        admissionYearId TEXT NOT NULL,
+        sessionId TEXT NOT NULL,
+        classId TEXT NOT NULL,
+        groupId TEXT,
+        sectionId TEXT,
+        shiftId TEXT,
+        selectionMode TEXT NOT NULL,
+        isMandatoryCentralSelection INTEGER NOT NULL DEFAULT 0,
+        policyVersion INTEGER NOT NULL DEFAULT 1,
+        policyStatus TEXT NOT NULL DEFAULT 'draft',
+        revision INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_admCamp_inst_session_class ON admissionCampaigns(institutionId, sessionId, classId);
+
+      CREATE TABLE IF NOT EXISTS admissionSeatPools (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        campaignId TEXT NOT NULL,
+        classId TEXT NOT NULL,
+        groupId TEXT NOT NULL DEFAULT '',
+        sectionId TEXT NOT NULL DEFAULT '',
+        shiftId TEXT NOT NULL DEFAULT '',
+        quotaCode TEXT NOT NULL,
+        totalCapacity INTEGER NOT NULL DEFAULT 0,
+        confirmedCount INTEGER NOT NULL DEFAULT 0,
+        reservedCount INTEGER NOT NULL DEFAULT 0,
+        priorityOrder INTEGER NOT NULL DEFAULT 1,
+        revision INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        UNIQUE(campaignId, classId, groupId, sectionId, shiftId, quotaCode),
+        FOREIGN KEY(campaignId) REFERENCES admissionCampaigns(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_admSeatPool_campaign ON admissionSeatPools(campaignId, quotaCode);
+
+      CREATE TABLE IF NOT EXISTS admissionApplicants (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        name TEXT,
+        nameBn TEXT,
+        birthRegistrationNo TEXT,
+        dateOfBirth TEXT,
+        fatherMobile TEXT,
+        matchedStudentId TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_admApplicant_brn ON admissionApplicants(institutionId, birthRegistrationNo);
+      CREATE INDEX IF NOT EXISTS idx_admApplicant_mobile ON admissionApplicants(institutionId, fatherMobile);
+
+      CREATE TABLE IF NOT EXISTS admissionApplications (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        applicationNo TEXT UNIQUE NOT NULL,
+        campaignId TEXT NOT NULL,
+        applicantId TEXT NOT NULL,
+        seatPoolId TEXT,
+        admissionYearId TEXT NOT NULL,
+        sessionId TEXT NOT NULL,
+        classId TEXT NOT NULL,
+        groupId TEXT,
+        sectionId TEXT,
+        shiftId TEXT,
+        quotaCode TEXT NOT NULL DEFAULT 'GENERAL',
+        status TEXT NOT NULL DEFAULT 'draft',
+        assignedRoute TEXT NOT NULL,
+        applicationDate TEXT NOT NULL,
+        tcVerificationStatus TEXT NOT NULL DEFAULT 'not_applicable',
+        externalApplicantId TEXT,
+        activeOfferId TEXT,
+        conversionId TEXT,
+        finalStudentId TEXT,
+        finalEnrollmentId TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        FOREIGN KEY(campaignId) REFERENCES admissionCampaigns(id) ON DELETE RESTRICT,
+        FOREIGN KEY(applicantId) REFERENCES admissionApplicants(id) ON DELETE RESTRICT
+      );
+      CREATE INDEX IF NOT EXISTS idx_admApp_campaign_status ON admissionApplications(campaignId, status);
+      CREATE INDEX IF NOT EXISTS idx_admApp_applicant ON admissionApplications(applicantId);
+
+      CREATE TABLE IF NOT EXISTS admissionDocumentChecks (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        applicationId TEXT NOT NULL,
+        applicantId TEXT NOT NULL,
+        documentType TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        verifiedBy TEXT,
+        verifiedAt TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        FOREIGN KEY(applicationId) REFERENCES admissionApplications(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_admDocCheck_app ON admissionDocumentChecks(applicationId, documentType);
+
+      CREATE TABLE IF NOT EXISTS admissionTestPlans (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        campaignId TEXT NOT NULL,
+        titleBn TEXT NOT NULL,
+        titleEn TEXT,
+        examDate TEXT NOT NULL,
+        scoringMode TEXT NOT NULL DEFAULT 'raw_total',
+        status TEXT NOT NULL DEFAULT 'draft',
+        revision INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        FOREIGN KEY(campaignId) REFERENCES admissionCampaigns(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_admTestPlan_campaign ON admissionTestPlans(campaignId);
+
+      CREATE TABLE IF NOT EXISTS admissionTestEntries (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        testPlanId TEXT NOT NULL,
+        campaignId TEXT NOT NULL,
+        applicationId TEXT NOT NULL,
+        applicantId TEXT NOT NULL,
+        admissionExamRoll TEXT NOT NULL,
+        roomId TEXT,
+        attendance TEXT NOT NULL DEFAULT 'registered',
+        totalScore REAL,
+        normalizedScore REAL,
+        scoreStatus TEXT NOT NULL DEFAULT 'pending',
+        isPassed INTEGER,
+        meritRank INTEGER,
+        revision INTEGER NOT NULL DEFAULT 1,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        UNIQUE(testPlanId, applicationId),
+        UNIQUE(testPlanId, admissionExamRoll),
+        FOREIGN KEY(testPlanId) REFERENCES admissionTestPlans(id) ON DELETE CASCADE,
+        FOREIGN KEY(applicationId) REFERENCES admissionApplications(id) ON DELETE RESTRICT
+      );
+      CREATE INDEX IF NOT EXISTS idx_admTestEntry_plan ON admissionTestEntries(testPlanId, scoreStatus);
+
+      CREATE TABLE IF NOT EXISTS admissionSelectionRuns (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        campaignId TEXT NOT NULL,
+        testPlanId TEXT,
+        runNo TEXT UNIQUE NOT NULL,
+        runType TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'draft',
+        inputHash TEXT NOT NULL,
+        resultHash TEXT NOT NULL,
+        sourceChecksum TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        FOREIGN KEY(campaignId) REFERENCES admissionCampaigns(id) ON DELETE RESTRICT
+      );
+      CREATE INDEX IF NOT EXISTS idx_admSelRun_campaign ON admissionSelectionRuns(campaignId, status);
+
+      CREATE TABLE IF NOT EXISTS admissionOffers (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        offerNo TEXT UNIQUE NOT NULL,
+        campaignId TEXT NOT NULL,
+        seatPoolId TEXT NOT NULL,
+        applicationId TEXT NOT NULL,
+        applicantId TEXT NOT NULL,
+        selectionRunId TEXT,
+        quotaCode TEXT NOT NULL,
+        classId TEXT NOT NULL,
+        offerType TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'offered',
+        issuedAt TEXT NOT NULL,
+        expiresAt TEXT NOT NULL,
+        idempotencyKey TEXT,
+        revision INTEGER NOT NULL DEFAULT 1,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        FOREIGN KEY(campaignId) REFERENCES admissionCampaigns(id) ON DELETE RESTRICT,
+        FOREIGN KEY(seatPoolId) REFERENCES admissionSeatPools(id) ON DELETE RESTRICT,
+        FOREIGN KEY(applicationId) REFERENCES admissionApplications(id) ON DELETE RESTRICT
+      );
+      CREATE INDEX IF NOT EXISTS idx_admOffer_campaign_status ON admissionOffers(campaignId, status);
+      CREATE INDEX IF NOT EXISTS idx_admOffer_app ON admissionOffers(applicationId, status);
+
+      CREATE TABLE IF NOT EXISTS admissionConversions (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        campaignId TEXT NOT NULL,
+        applicationId TEXT UNIQUE NOT NULL,
+        applicantId TEXT NOT NULL,
+        offerId TEXT NOT NULL,
+        seatPoolId TEXT NOT NULL,
+        studentId TEXT NOT NULL,
+        publicStudentId TEXT NOT NULL,
+        enrollmentId TEXT NOT NULL,
+        sessionId TEXT NOT NULL,
+        classId TEXT NOT NULL,
+        classRoll TEXT NOT NULL,
+        selectionRoute TEXT NOT NULL,
+        invoiceId TEXT,
+        receiptId TEXT,
+        idempotencyKey TEXT UNIQUE NOT NULL,
+        status TEXT NOT NULL DEFAULT 'committed',
+        convertedBy TEXT NOT NULL,
+        convertedAt TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1,
+        rawJson TEXT NOT NULL,
+        FOREIGN KEY(applicationId) REFERENCES admissionApplications(id) ON DELETE RESTRICT,
+        FOREIGN KEY(offerId) REFERENCES admissionOffers(id) ON DELETE RESTRICT,
+        FOREIGN KEY(studentId) REFERENCES students(id) ON DELETE RESTRICT,
+        FOREIGN KEY(enrollmentId) REFERENCES enrollments(id) ON DELETE RESTRICT
+      );
+      CREATE INDEX IF NOT EXISTS idx_admConv_student ON admissionConversions(studentId, sessionId);
+
+      CREATE TABLE IF NOT EXISTS admissionAuditLogs (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        campaignId TEXT,
+        applicationId TEXT,
+        entityType TEXT NOT NULL,
+        entityId TEXT NOT NULL,
+        action TEXT NOT NULL,
+        actorName TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        rawJson TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_admAudit_entity ON admissionAuditLogs(entityType, entityId);
+      CREATE INDEX IF NOT EXISTS idx_admAudit_app ON admissionAuditLogs(applicationId, timestamp);
+
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (12, datetime('now'));
+      COMMIT;
+    `);
   }
 }
 
@@ -3557,7 +3827,15 @@ function initDatabase(mainWindow) {
         'employmentTerms', 'holidays', 'leaveEntitlements',
         'policy_regulations', 'institution_profile_master', 'designation_master',
         'designation_subject_mappings', 'institution_designation_activations',
-        'institution_subject_activations', 'quarantineRecords'
+        'institution_subject_activations', 'quarantineRecords',
+        'admissionCampaigns', 'admissionSeatPools', 'admissionSelectionRuns',
+        'admissionOffers', 'admissionConversions'
+      ]);
+      const ADMISSION_TEACHER_WRITE_DOMAINS = new Set([
+        'admissionTestPlans', 'admissionTestEntries'
+      ]);
+      const ADMISSION_STAFF_WRITE_DOMAINS = new Set([
+        'admissionApplicants', 'admissionApplications', 'admissionDocumentChecks', 'admissionAuditLogs'
       ]);
 
       const assertSqliteDomainWriteAllowed = (targetDomain, targetTable, opAction, opPayload) => {
@@ -3590,6 +3868,26 @@ function initDatabase(mainWindow) {
         if (ADMIN_ONLY_WRITE_DOMAINS.has(targetTable) || ADMIN_ONLY_WRITE_DOMAINS.has(targetDomain)) {
           if (!isPrivileged) {
             throw new Error(`Forbidden: Only admins can modify ${targetDomain}`);
+          }
+          return;
+        }
+
+        if (ADMISSION_TEACHER_WRITE_DOMAINS.has(targetTable)) {
+          if (!isPrivileged && user.role !== 'teacher') {
+            throw new Error(`Forbidden: Admin or teacher role required to modify ${targetDomain}`);
+          }
+          if ((opAction === 'delete' || opAction === 'bulkDelete') && !isPrivileged) {
+            throw new Error(`Forbidden: Only admins can delete records from ${targetDomain}`);
+          }
+          return;
+        }
+
+        if (ADMISSION_STAFF_WRITE_DOMAINS.has(targetTable)) {
+          if (!isPrivileged && user.role !== 'teacher' && user.role !== 'staff') {
+            throw new Error(`Forbidden: Admission write role required to modify ${targetDomain}`);
+          }
+          if ((opAction === 'delete' || opAction === 'bulkDelete') && !isPrivileged) {
+            throw new Error(`Forbidden: Only admins can delete records from ${targetDomain}`);
           }
           return;
         }

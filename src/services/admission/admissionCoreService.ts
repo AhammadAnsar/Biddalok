@@ -1,0 +1,1285 @@
+/**
+ * Canonical Core Service for Biddalok Universal Admission Studio (Phase 1 & 2):
+ * - Admission Cycles, Versioned Policies & Seat Pools
+ * - Applicant Identity, Application Intake, Draft/Submit/Correction & Duplicate Detection
+ * - Document Verification Evidence & Strict Application Lifecycle State Machine
+ *
+ * Strictly routes all persistence through `canonicalDb` with explicit scoped `(tx)` handles.
+ * Never creates Student master or Finance records upon application submission.
+ */
+
+import { canonicalDb as db, CanonicalDbClient } from '../../db/canonicalClient';
+import { useAppStore } from '../../store/useAppStore';
+import { useAuthStore } from '../../store/useAuthStore';
+import { assertPermission } from '../../security/guard';
+import { recordAuditEvent } from '../../security/auditLog';
+import { nextAtomicSequence } from '../withdrawalService';
+import { generateId } from '../../utils/generateId';
+import { normalizeBnDigitsToAscii } from '../../utils/studentFieldRegistry';
+import {
+  AdmissionApplicant,
+  AdmissionApplication,
+  AdmissionApplicationStatus,
+  AdmissionAuditLog,
+  AdmissionCampaign,
+  AdmissionDocumentCheck,
+  AdmissionDocumentCheckStatus,
+  AdmissionDocumentType,
+  AdmissionInstitutionLevel,
+  AdmissionMutationResult,
+  AdmissionPolicyStatus,
+  AdmissionSeatPool,
+  AdmissionSelectionMode,
+  AdmissionTieBreakRule,
+  Student,
+} from '../../types';
+
+export function getAdmissionActor(): { userId?: string; name: string; role?: string } {
+  const auth = useAuthStore.getState();
+  const user = auth.currentUser;
+  return {
+    userId: user?.id,
+    name: user?.name || user?.username || 'System User',
+    role: auth.activeRole || user?.role,
+  };
+}
+
+export function getAdmissionInstitutionId(): string {
+  const inst = useAppStore.getState().institution;
+  return inst?.id || inst?.eiin || 'inst_default';
+}
+
+export function buildAdmissionAuditLog(params: {
+  institutionId: string;
+  campaignId?: string;
+  applicationId?: string;
+  entityType: AdmissionAuditLog['entityType'];
+  entityId: string;
+  action: string;
+  fromStatus?: string;
+  toStatus?: string;
+  reason?: string;
+  metadata?: Record<string, unknown>;
+}): AdmissionAuditLog {
+  const actor = getAdmissionActor();
+  return {
+    id: generateId('admaud_'),
+    institutionId: params.institutionId,
+    campaignId: params.campaignId,
+    applicationId: params.applicationId,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    action: params.action,
+    fromStatus: params.fromStatus,
+    toStatus: params.toStatus,
+    actorUserId: actor.userId,
+    actorName: actor.name,
+    actorRole: actor.role,
+    reason: params.reason,
+    metadataJson: params.metadata ? JSON.stringify(params.metadata) : undefined,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+/**
+ * Strict, testable application lifecycle state machine transitions.
+ */
+export const ALLOWED_ADMISSION_TRANSITIONS: Record<
+  AdmissionApplicationStatus,
+  readonly AdmissionApplicationStatus[]
+> = {
+  draft: ['submitted', 'withdrawn'],
+  submitted: ['under_review', 'withdrawn'],
+  under_review: ['eligible', 'needs_correction', 'ineligible', 'withdrawn'],
+  needs_correction: ['submitted', 'under_review', 'withdrawn'],
+  eligible: ['selected', 'waitlisted', 'not_selected', 'offered', 'withdrawn'],
+  ineligible: ['under_review', 'withdrawn'],
+  withdrawn: [],
+  selected: ['offered', 'withdrawn'],
+  waitlisted: ['offered', 'selected', 'withdrawn'],
+  not_selected: ['waitlisted'],
+  offered: ['accepted', 'admitted', 'eligible', 'waitlisted', 'cancelled'],
+  accepted: ['admitted', 'cancelled'],
+  admitted: ['cancelled'],
+  cancelled: [],
+};
+
+export const DOCUMENT_TYPE_LABELS: Record<AdmissionDocumentType, { bn: string; en: string }> = {
+  birth_certificate: { bn: 'অনলাইন জন্ম নিবন্ধন সনদ', en: 'Online Birth Registration Certificate' },
+  tc: { bn: 'ছাড়পত্র (টিসি)', en: 'Transfer Certificate (TC)' },
+  previous_marksheet: { bn: 'পূর্ববর্তী শ্রেণির নম্বরপত্র / সনদ', en: 'Previous Marksheet / Certificate' },
+  photo: { bn: 'শিক্ষার্থীর পাসপোর্ট ছবি', en: 'Student Passport Photograph' },
+  father_nid: { bn: 'পিতার জাতীয় পরিচয়পত্র (NID)', en: "Father's National ID (NID)" },
+  mother_nid: { bn: 'মাতার জাতীয় পরিচয়পত্র (NID)', en: "Mother's National ID (NID)" },
+  quota_certificate: { bn: 'কোটা প্রমাণক সনদ', en: 'Quota Supporting Certificate' },
+  other: { bn: 'অন্যান্য সংযুক্তি', en: 'Other Supporting Document' },
+};
+
+const HAS_LATIN = /[A-Za-z]/;
+const HAS_BANGLA = /[\u0980-\u09FF]/;
+
+export function validateBilingualApplicantFields(input: Partial<AdmissionApplicant>): string[] {
+  const errors: string[] = [];
+  const nameEn = (input.name || '').trim();
+  const nameBn = (input.nameBn || '').trim();
+  if (!nameEn && !nameBn) {
+    errors.push('শিক্ষার্থীর নাম (বাংলা বা ইংরেজি) অবশ্যই প্রদান করতে হবে। (Student name is required.)');
+  }
+  if (nameEn && HAS_BANGLA.test(nameEn)) {
+    errors.push('ইংরেজি নামের ঘরে বাংলা অক্ষর অনুমোদিত নয়। (Bangla script is not allowed in English name field.)');
+  }
+  if (nameBn && HAS_LATIN.test(nameBn)) {
+    errors.push('বাংলা নামের ঘরে ইংরেজি অক্ষর অনুমোদিত নয়। (English letters are not allowed in Bangla name field.)');
+  }
+  if (input.fatherName && HAS_BANGLA.test(input.fatherName)) {
+    errors.push('পিতার ইংরেজি নামের ঘরে বাংলা অক্ষর অনুমোদিত নয়।');
+  }
+  if (input.fatherNameBn && HAS_LATIN.test(input.fatherNameBn)) {
+    errors.push('পিতার বাংলা নামের ঘরে ইংরেজি অক্ষর অনুমোদিত নয়।');
+  }
+  if (input.motherName && HAS_BANGLA.test(input.motherName)) {
+    errors.push('মাতার ইংরেজি নামের ঘরে বাংলা অক্ষর অনুমোদিত নয়।');
+  }
+  if (input.motherNameBn && HAS_LATIN.test(input.motherNameBn)) {
+    errors.push('মাতার বাংলা নামের ঘরে ইংরেজি অক্ষর অনুমোদিত নয়।');
+  }
+
+  const rawBrn = (input.birthRegistrationNo || '').trim();
+  if (rawBrn) {
+    if (!/^[0-9]{17}$/.test(rawBrn)) {
+      errors.push(
+        'অনলাইন জন্ম নিবন্ধন নম্বর অবশ্যই সঠিক ১৭ ডিজিটের ইংরেজি সংখ্যা হতে হবে। (Birth Registration No must be exactly 17 ASCII digits.)'
+      );
+    }
+  }
+  return errors;
+}
+
+// ============================================================================
+// 1. ADMISSION CAMPAIGNS, VERSIONED POLICIES & SEAT POOLS
+// ============================================================================
+
+export interface CreateAdmissionCampaignInput {
+  code?: string;
+  titleBn: string;
+  titleEn: string;
+  institutionLevel: AdmissionInstitutionLevel;
+  admissionYearId: string;
+  admissionYearLabel: string;
+  sessionId: string;
+  sessionLabel: string;
+  classId: string;
+  classLabel: string;
+  classLabelBn?: string;
+  groupId?: string;
+  groupLabel?: string;
+  sectionId?: string;
+  sectionLabel?: string;
+  shiftId?: string;
+  shiftLabel?: string;
+  selectionMode: AdmissionSelectionMode;
+  allowDirectException?: boolean;
+  allowTcException?: boolean;
+  isMandatoryCentralSelection?: boolean;
+  authorityName?: string;
+  circularRef?: string;
+  sourceUrl?: string;
+  applicationStartDate: string;
+  applicationEndDate: string;
+  admissionDeadline?: string;
+  minAgeYears?: number;
+  maxAgeYears?: number;
+  requiredDocuments?: AdmissionDocumentType[];
+  applicationFeeMinor?: number;
+  admissionFeeMinor?: number;
+  feeHeadId?: string;
+  approvalAuthorityRole?: string;
+  waitlistEnabled?: boolean;
+  offerValidityDays?: number;
+  tieBreakRules?: AdmissionTieBreakRule[];
+  seatPools: Array<{
+    quotaCode: string;
+    quotaLabelBn: string;
+    quotaLabelEn: string;
+    totalCapacity: number;
+    groupId?: string;
+    sectionId?: string;
+    shiftId?: string;
+    allowFallbackToGeneral?: boolean;
+    priorityOrder?: number;
+  }>;
+  autoApprovePolicy?: boolean;
+}
+
+export async function createAdmissionCampaign(
+  input: CreateAdmissionCampaignInput
+): Promise<AdmissionMutationResult<{ campaign: AdmissionCampaign; seatPools: AdmissionSeatPool[] }>> {
+  assertPermission('admission:manage_campaign', 'Create Admission Campaign');
+
+  if (!input.titleBn?.trim()) {
+    throw new Error('ভর্তি কার্যক্রমের বাংলা শিরোনাম আবশ্যক। (Campaign Bangla title is required.)');
+  }
+  if (!input.classId?.trim() || !input.sessionId?.trim() || !input.admissionYearId?.trim()) {
+    throw new Error('ভর্তি সাল, শিক্ষাবর্ষ এবং শ্রেণি আইডি নির্বাচন করা আবশ্যক।');
+  }
+  if (!Array.isArray(input.seatPools) || input.seatPools.length === 0) {
+    throw new Error('অন্তত একটি আসন পুল (Seat Pool) নির্ধারণ করতে হবে।');
+  }
+
+  for (const sp of input.seatPools) {
+    if (!Number.isInteger(sp.totalCapacity) || sp.totalCapacity < 0) {
+      throw new Error(`Invalid seat capacity for quota ${sp.quotaCode}: must be a non-negative integer.`);
+    }
+  }
+
+  // Enforce government mandatory central selection safety
+  const isMandatoryCentral = Boolean(input.isMandatoryCentralSelection);
+  if (isMandatoryCentral && input.selectionMode === 'local_lottery') {
+    throw new Error(
+      'সরকারি/কেন্দ্রীয় নির্বাচন বাধ্যতামূলক হলে স্থানীয় লটারি নির্বাচন পদ্ধতি অনুমোদিত নয়। (Local lottery is forbidden when central government selection is mandatory.)'
+    );
+  }
+
+  const institutionId = getAdmissionInstitutionId();
+  const actor = getAdmissionActor();
+  const year = (input.admissionYearLabel || new Date().getFullYear().toString()).replace(/[^0-9]/g, '') || new Date().getFullYear().toString();
+  const seq = await nextAtomicSequence(`adm_campaign_${institutionId}_${year}`, 'ADM', year);
+  const code = (input.code || `ADM-${year}-${String(seq).padStart(3, '0')}`).trim().toUpperCase();
+  const now = new Date().toISOString();
+
+  const campaignId = generateId('admcmp_');
+  const policyStatus: AdmissionPolicyStatus = input.autoApprovePolicy ? 'approved' : 'draft';
+
+  const campaign: AdmissionCampaign = {
+    id: campaignId,
+    institutionId,
+    code,
+    titleBn: input.titleBn.trim(),
+    titleEn: (input.titleEn || input.titleBn).trim(),
+    institutionLevel: input.institutionLevel,
+    admissionYearId: input.admissionYearId,
+    admissionYearLabel: input.admissionYearLabel,
+    sessionId: input.sessionId,
+    sessionLabel: input.sessionLabel,
+    classId: input.classId,
+    classLabel: input.classLabel,
+    classLabelBn: input.classLabelBn,
+    groupId: input.groupId || '',
+    groupLabel: input.groupLabel || '',
+    sectionId: input.sectionId || '',
+    sectionLabel: input.sectionLabel || '',
+    shiftId: input.shiftId || '',
+    shiftLabel: input.shiftLabel || '',
+    selectionMode: input.selectionMode,
+    allowDirectException: Boolean(input.allowDirectException),
+    allowTcException: Boolean(input.allowTcException),
+    isMandatoryCentralSelection: isMandatoryCentral,
+    policyVersion: 1,
+    policyStatus,
+    authorityName: input.authorityName?.trim() || undefined,
+    circularRef: input.circularRef?.trim() || undefined,
+    sourceUrl: input.sourceUrl?.trim() || undefined,
+    applicationStartDate: input.applicationStartDate || now.slice(0, 10),
+    applicationEndDate: input.applicationEndDate || now.slice(0, 10),
+    admissionDeadline: input.admissionDeadline || undefined,
+    minAgeYears: input.minAgeYears,
+    maxAgeYears: input.maxAgeYears,
+    requiredDocuments:
+      input.requiredDocuments && input.requiredDocuments.length > 0
+        ? Array.from(new Set(input.requiredDocuments))
+        : ['birth_certificate', 'photo'],
+    applicationFeeMinor: input.applicationFeeMinor ?? 0,
+    admissionFeeMinor: input.admissionFeeMinor ?? 0,
+    feeHeadId: input.feeHeadId || undefined,
+    approvalAuthorityRole: input.approvalAuthorityRole || 'admin',
+    waitlistEnabled: input.waitlistEnabled !== false,
+    offerValidityDays: Math.max(1, Number(input.offerValidityDays || 7)),
+    tieBreakRules: input.tieBreakRules || [],
+    approvedBy: policyStatus === 'approved' ? actor.name : undefined,
+    approvedAt: policyStatus === 'approved' ? now : undefined,
+    revision: 1,
+    createdBy: actor.name,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const seatPools: AdmissionSeatPool[] = input.seatPools.map((sp, idx) => ({
+    id: generateId('admsp_'),
+    institutionId,
+    campaignId,
+    classId: input.classId,
+    groupId: sp.groupId ?? input.groupId ?? '',
+    sectionId: sp.sectionId ?? input.sectionId ?? '',
+    shiftId: sp.shiftId ?? input.shiftId ?? '',
+    quotaCode: sp.quotaCode.trim().toUpperCase(),
+    quotaLabelBn: sp.quotaLabelBn.trim(),
+    quotaLabelEn: (sp.quotaLabelEn || sp.quotaLabelBn).trim(),
+    totalCapacity: sp.totalCapacity,
+    confirmedCount: 0,
+    reservedCount: 0,
+    allowFallbackToGeneral: Boolean(sp.allowFallbackToGeneral),
+    priorityOrder: sp.priorityOrder ?? idx + 1,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  await db.transaction(
+    'rw',
+    [db.admissionCampaigns, db.admissionSeatPools, db.admissionAuditLogs],
+    async (tx) => {
+      const dupCode = await tx.admissionCampaigns.where('code').equals(code).first();
+      if (dupCode) {
+        throw new Error(`ভর্তি কার্যক্রম কোড "${code}" ইতিমধ্যে ব্যবহৃত হয়েছে।`);
+      }
+      await tx.admissionCampaigns.add(campaign);
+      await tx.admissionSeatPools.bulkAdd(seatPools);
+      await tx.admissionAuditLogs.add(
+        buildAdmissionAuditLog({
+          institutionId,
+          campaignId,
+          entityType: 'campaign',
+          entityId: campaignId,
+          action: 'CREATE_CAMPAIGN',
+          toStatus: policyStatus,
+          metadata: {
+            code,
+            selectionMode: campaign.selectionMode,
+            totalCapacity: seatPools.reduce((sum, p) => sum + p.totalCapacity, 0),
+          },
+        })
+      );
+    }
+  );
+
+  recordAuditEvent({
+    eventType: 'ADMISSION_CAMPAIGN_CREATED',
+    action: 'CREATE_CAMPAIGN',
+    status: 'SUCCESS',
+    details: { campaignId, code, selectionMode: campaign.selectionMode },
+  });
+
+  return {
+    success: true,
+    data: { campaign, seatPools },
+    entityId: campaignId,
+    revision: campaign.revision,
+  };
+}
+
+export async function updateAdmissionCampaignPolicy(
+  campaignId: string,
+  patch: Partial<
+    Pick<
+      AdmissionCampaign,
+      | 'titleBn'
+      | 'titleEn'
+      | 'selectionMode'
+      | 'allowDirectException'
+      | 'allowTcException'
+      | 'isMandatoryCentralSelection'
+      | 'policyStatus'
+      | 'authorityName'
+      | 'circularRef'
+      | 'sourceUrl'
+      | 'applicationStartDate'
+      | 'applicationEndDate'
+      | 'admissionDeadline'
+      | 'minAgeYears'
+      | 'maxAgeYears'
+      | 'requiredDocuments'
+      | 'applicationFeeMinor'
+      | 'admissionFeeMinor'
+      | 'feeHeadId'
+      | 'waitlistEnabled'
+      | 'offerValidityDays'
+      | 'tieBreakRules'
+    >
+  >,
+  expectedRevision?: number,
+  reason?: string
+): Promise<AdmissionMutationResult<AdmissionCampaign>> {
+  assertPermission('admission:manage_campaign', 'Update Admission Campaign Policy');
+
+  const actor = getAdmissionActor();
+  const updated = await db.transaction(
+    'rw',
+    [db.admissionCampaigns, db.admissionAuditLogs],
+    async (tx) => {
+      const existing = await tx.admissionCampaigns.get(campaignId);
+      if (!existing) {
+        throw new Error(`Admission campaign not found: ${campaignId}`);
+      }
+      if (expectedRevision !== undefined && existing.revision !== expectedRevision) {
+        throw new Error(
+          `CONFLICT: Campaign ${campaignId} revision mismatch (expected ${expectedRevision}, found ${existing.revision}).`
+        );
+      }
+      if (existing.policyStatus === 'closed') {
+        throw new Error('বন্ধ হয়ে যাওয়া ভর্তি কার্যক্রমের নীতিমালা পরিবর্তন করা যাবে না।');
+      }
+      if (
+        existing.policyStatus === 'frozen' &&
+        patch.selectionMode &&
+        patch.selectionMode !== existing.selectionMode
+      ) {
+        throw new Error(
+          'নির্বাচন চলাকালে (Frozen Policy) নির্বাচন পদ্ধতি পরিবর্তন করা নিষিদ্ধ। (Cannot change selection mode while policy is frozen.)'
+        );
+      }
+
+      const nextMandatory =
+        patch.isMandatoryCentralSelection !== undefined
+          ? patch.isMandatoryCentralSelection
+          : existing.isMandatoryCentralSelection;
+      const nextMode = patch.selectionMode || existing.selectionMode;
+      if (nextMandatory && nextMode === 'local_lottery') {
+        throw new Error(
+          'সরকারি বাধ্যতামূলক নির্বাচনে স্থানীয় লটারি চালু করা যাবে না।'
+        );
+      }
+
+      const now = new Date().toISOString();
+      const nextStatus = patch.policyStatus || existing.policyStatus;
+      const next: AdmissionCampaign = {
+        ...existing,
+        ...patch,
+        policyVersion:
+          patch.selectionMode || patch.requiredDocuments || patch.tieBreakRules
+            ? existing.policyVersion + 1
+            : existing.policyVersion,
+        policyStatus: nextStatus,
+        approvedBy: nextStatus === 'approved' ? existing.approvedBy || actor.name : existing.approvedBy,
+        approvedAt: nextStatus === 'approved' ? existing.approvedAt || now : existing.approvedAt,
+        frozenAt: nextStatus === 'frozen' ? existing.frozenAt || now : existing.frozenAt,
+        revision: existing.revision + 1,
+        updatedAt: now,
+      };
+
+      await tx.admissionCampaigns.put(next);
+      await tx.admissionAuditLogs.add(
+        buildAdmissionAuditLog({
+          institutionId: existing.institutionId,
+          campaignId,
+          entityType: 'campaign',
+          entityId: campaignId,
+          action: 'UPDATE_CAMPAIGN_POLICY',
+          fromStatus: existing.policyStatus,
+          toStatus: next.policyStatus,
+          reason,
+        })
+      );
+      return next;
+    }
+  );
+
+  return {
+    success: true,
+    data: updated,
+    entityId: updated.id,
+    revision: updated.revision,
+  };
+}
+
+export async function updateSeatPoolCapacity(
+  seatPoolId: string,
+  newTotalCapacity: number,
+  expectedRevision?: number,
+  reason?: string
+): Promise<AdmissionMutationResult<AdmissionSeatPool>> {
+  assertPermission('admission:manage_campaign', 'Update Admission Seat Pool Capacity');
+
+  if (!Number.isInteger(newTotalCapacity) || newTotalCapacity < 0) {
+    throw new Error('আসন সংখ্যা অবশ্যই অঋণাত্মক পূর্ণসংখ্যা হতে হবে।');
+  }
+
+  const updated = await db.transaction(
+    'rw',
+    [db.admissionSeatPools, db.admissionAuditLogs],
+    async (tx) => {
+      const pool = await tx.admissionSeatPools.get(seatPoolId);
+      if (!pool) throw new Error(`Seat pool not found: ${seatPoolId}`);
+      if (expectedRevision !== undefined && pool.revision !== expectedRevision) {
+        throw new Error(
+          `CONFLICT: Seat pool revision mismatch (expected ${expectedRevision}, found ${pool.revision}).`
+        );
+      }
+      const committedOrReserved = pool.confirmedCount + pool.reservedCount;
+      if (newTotalCapacity < committedOrReserved) {
+        throw new Error(
+          `আসন সংখ্যা ${committedOrReserved}-এর কম করা যাবে না কারণ ${pool.confirmedCount} জন চূড়ান্ত ভর্তি এবং ${pool.reservedCount}টি সক্রিয় অফার সংরক্ষিত আছে।`
+        );
+      }
+      const next: AdmissionSeatPool = {
+        ...pool,
+        totalCapacity: newTotalCapacity,
+        revision: pool.revision + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      await tx.admissionSeatPools.put(next);
+      await tx.admissionAuditLogs.add(
+        buildAdmissionAuditLog({
+          institutionId: pool.institutionId,
+          campaignId: pool.campaignId,
+          entityType: 'seat_pool',
+          entityId: seatPoolId,
+          action: 'UPDATE_SEAT_CAPACITY',
+          reason,
+          metadata: {
+            previousCapacity: pool.totalCapacity,
+            newTotalCapacity,
+            confirmedCount: pool.confirmedCount,
+            reservedCount: pool.reservedCount,
+          },
+        })
+      );
+      return next;
+    }
+  );
+
+  return {
+    success: true,
+    data: updated,
+    entityId: updated.id,
+    revision: updated.revision,
+  };
+}
+
+export function computeFreeSeats(pool: Pick<AdmissionSeatPool, 'totalCapacity' | 'confirmedCount' | 'reservedCount'>): number {
+  return Math.max(0, pool.totalCapacity - pool.confirmedCount - pool.reservedCount);
+}
+
+// ============================================================================
+// 2. DUPLICATE DETECTION & APPLICATION INTAKE (NO STUDENT CREATED YET)
+// ============================================================================
+
+export interface DuplicateMatchResult {
+  matchedApplicantIds: string[];
+  matchedStudentIds: string[];
+  reasons: string[];
+}
+
+export async function detectDuplicateApplicantInTx(
+  tx: CanonicalDbClient,
+  institutionId: string,
+  candidate: Partial<AdmissionApplicant>,
+  excludeApplicantId?: string
+): Promise<DuplicateMatchResult> {
+  const matchedApplicantIds = new Set<string>();
+  const matchedStudentIds = new Set<string>();
+  const reasons: string[] = [];
+
+  const brn = (candidate.birthRegistrationNo || '').trim();
+  const normName = (candidate.name || candidate.nameBn || '').trim().toLowerCase();
+  const dob = (candidate.dateOfBirth || '').trim();
+  const mobile = normalizeBnDigitsToAscii(candidate.fatherMobile || candidate.guardianMobile || '').replace(/\D/g, '');
+
+  const [existingApplicants, existingStudents] = await Promise.all([
+    tx.admissionApplicants.toArray(),
+    tx.students.toArray(),
+  ]);
+
+  for (const app of existingApplicants) {
+    if (!app || app.id === excludeApplicantId || app.institutionId !== institutionId) continue;
+    if (brn && app.birthRegistrationNo && app.birthRegistrationNo.trim() === brn) {
+      matchedApplicantIds.add(app.id);
+      reasons.push(`Duplicate BRN (${brn}) matches applicant ${app.nameBn || app.name}`);
+      continue;
+    }
+    const otherName = (app.name || app.nameBn || '').trim().toLowerCase();
+    const otherMobile = normalizeBnDigitsToAscii(app.fatherMobile || app.guardianMobile || '').replace(/\D/g, '');
+    if (normName && dob && otherName === normName && app.dateOfBirth === dob && mobile && otherMobile === mobile) {
+      matchedApplicantIds.add(app.id);
+      reasons.push(`Potential duplicate applicant (same name, DOB & guardian mobile): ${app.nameBn || app.name}`);
+    }
+  }
+
+  for (const st of existingStudents as Student[]) {
+    if (!st) continue;
+    if (brn && st.birthRegistrationNo && st.birthRegistrationNo.trim() === brn) {
+      matchedStudentIds.add(st.id);
+      reasons.push(`Matches existing student BRN (${brn}): ${st.nameBn || st.name} (ID: ${st.studentId})`);
+      continue;
+    }
+    const stName = (st.name || st.nameBn || '').trim().toLowerCase();
+    const stMobile = normalizeBnDigitsToAscii(st.fatherMobile || st.guardianMobile || '').replace(/\D/g, '');
+    if (normName && dob && stName === normName && st.dateOfBirth === dob && mobile && stMobile === mobile) {
+      matchedStudentIds.add(st.id);
+      reasons.push(`Potential match with existing student: ${st.nameBn || st.name} (ID: ${st.studentId})`);
+    }
+  }
+
+  return {
+    matchedApplicantIds: Array.from(matchedApplicantIds),
+    matchedStudentIds: Array.from(matchedStudentIds),
+    reasons,
+  };
+}
+
+export interface SaveAdmissionApplicationInput {
+  applicationId?: string;
+  applicantId?: string;
+  campaignId: string;
+  quotaCode?: string;
+  groupId?: string;
+  sectionId?: string;
+  shiftId?: string;
+  mode: 'draft' | 'submit';
+  applicantData: Partial<AdmissionApplicant>;
+  applicationFeePaid?: boolean;
+  applicationFeeAmountMinor?: number;
+  applicationFeeReceiptNo?: string;
+  applicationPaymentMethod?: string;
+  externalApplicantId?: string;
+  externalAuthority?: string;
+  /** Optional explicit exception route requested (e.g. TC) — ONLY validated by office policy */
+  requestedRoute?: AdmissionSelectionMode;
+}
+
+/**
+ * Creates or updates an AdmissionApplicant + AdmissionApplication + DocumentChecks atomically.
+ * Strictly NEVER creates a Student master or financial ledger entry on application submission!
+ */
+export async function saveAdmissionApplication(
+  input: SaveAdmissionApplicationInput
+): Promise<
+  AdmissionMutationResult<{
+    applicant: AdmissionApplicant;
+    application: AdmissionApplication;
+    documentChecks: AdmissionDocumentCheck[];
+    duplicates: DuplicateMatchResult;
+  }>
+> {
+  assertPermission('admission:application_write', 'Save Admission Application');
+
+  const validationErrors = validateBilingualApplicantFields(input.applicantData);
+  if (validationErrors.length > 0) {
+    throw new Error(validationErrors[0]);
+  }
+
+  const institutionId = getAdmissionInstitutionId();
+  const actor = getAdmissionActor();
+
+  // Pre-allocate canonical applicationNo if creating a brand-new application
+  let preAllocatedAppNo: string | undefined;
+  if (!input.applicationId) {
+    const campaignPreview = await db.admissionCampaigns.get(input.campaignId);
+    if (!campaignPreview) {
+      throw new Error(`Admission campaign not found: ${input.campaignId}`);
+    }
+    const yr = (campaignPreview.admissionYearLabel || new Date().getFullYear().toString()).replace(/[^0-9]/g, '') || new Date().getFullYear().toString();
+    const seq = await nextAtomicSequence(`adm_app_${institutionId}_${yr}`, 'APP', yr);
+    preAllocatedAppNo = `A-${yr.slice(-2)}-${String(seq).padStart(4, '0')}`;
+  }
+
+  const result = await db.transaction(
+    'rw',
+    [
+      db.admissionCampaigns,
+      db.admissionSeatPools,
+      db.admissionApplicants,
+      db.admissionApplications,
+      db.admissionDocumentChecks,
+      db.students,
+      db.admissionAuditLogs,
+    ],
+    async (tx) => {
+      const campaign = await tx.admissionCampaigns.get(input.campaignId);
+      if (!campaign) {
+        throw new Error(`Admission campaign not found: ${input.campaignId}`);
+      }
+      if (campaign.policyStatus === 'closed') {
+        throw new Error('এই ভর্তি কার্যক্রম বন্ধ রয়েছে; নতুন আবেদন গ্রহণ করা যাবে না।');
+      }
+
+      const pools = await tx.admissionSeatPools.where('campaignId').equals(campaign.id).toArray();
+      const targetQuota = (input.quotaCode || 'GENERAL').trim().toUpperCase();
+      const matchedPool =
+        pools.find((p) => p.quotaCode === targetQuota) ||
+        pools.find((p) => p.quotaCode === 'GENERAL') ||
+        pools[0];
+
+      const existingApp = input.applicationId
+        ? await tx.admissionApplications.get(input.applicationId)
+        : undefined;
+      if (existingApp && ['admitted', 'withdrawn', 'cancelled'].includes(existingApp.status)) {
+        throw new Error(`Cannot edit application in terminal status "${existingApp.status}".`);
+      }
+
+      const existingApplicant = existingApp
+        ? await tx.admissionApplicants.get(existingApp.applicantId)
+        : input.applicantId
+          ? await tx.admissionApplicants.get(input.applicantId)
+          : undefined;
+
+      const now = new Date().toISOString();
+      const applicantId = existingApplicant?.id || generateId('admpl_');
+
+      // Sanitize blood group: never fabricate a default blood group
+      const cleanBloodGroup = (input.applicantData.bloodGroup || '').trim();
+      const cleanBrn = (input.applicantData.birthRegistrationNo || '').trim();
+
+      const duplicates = await detectDuplicateApplicantInTx(
+        tx,
+        institutionId,
+        { ...input.applicantData, birthRegistrationNo: cleanBrn },
+        applicantId
+      );
+
+      const hasDuplicateFlags =
+        duplicates.matchedApplicantIds.length > 0 || duplicates.matchedStudentIds.length > 0;
+
+      const applicant: AdmissionApplicant = {
+        ...(existingApplicant || {}),
+        ...input.applicantData,
+        id: applicantId,
+        institutionId,
+        name: (input.applicantData.name ?? existingApplicant?.name ?? '').trim(),
+        nameBn: (input.applicantData.nameBn ?? existingApplicant?.nameBn ?? '').trim(),
+        birthRegistrationNo: cleanBrn || undefined,
+        bloodGroup: cleanBloodGroup,
+        duplicateCandidateIds: hasDuplicateFlags
+          ? [...duplicates.matchedApplicantIds, ...duplicates.matchedStudentIds]
+          : existingApplicant?.duplicateCandidateIds,
+        revision: (existingApplicant?.revision || 0) + 1,
+        createdAt: existingApplicant?.createdAt || now,
+        updatedAt: now,
+      };
+
+      // Policy route determination: applicant CANNOT bypass mandatory campaign selection policy.
+      // Only default to campaign.selectionMode unless TC exception is explicitly allowed by policy & TC info exists.
+      let assignedRoute: AdmissionSelectionMode = campaign.selectionMode;
+      if (
+        input.requestedRoute === 'tc_transfer' &&
+        (campaign.selectionMode === 'tc_transfer' || campaign.allowTcException)
+      ) {
+        assignedRoute = 'tc_transfer';
+      } else if (
+        input.requestedRoute === 'direct' &&
+        !campaign.isMandatoryCentralSelection &&
+        (campaign.selectionMode === 'direct' || campaign.allowDirectException)
+      ) {
+        assignedRoute = 'direct';
+      }
+
+      const nextStatus: AdmissionApplicationStatus =
+        input.mode === 'submit'
+          ? existingApp?.status === 'needs_correction'
+            ? 'submitted'
+            : 'submitted'
+          : existingApp?.status && existingApp.status !== 'draft'
+            ? existingApp.status
+            : 'draft';
+
+      // Prevent duplicate active application by the same applicant in the same campaign
+      if (!existingApp) {
+        const sameCampaignApps = await tx.admissionApplications
+          .where('campaignId')
+          .equals(campaign.id)
+          .toArray();
+        const alreadyApplied = sameCampaignApps.find(
+          (a) =>
+            !['withdrawn', 'cancelled'].includes(a.status) &&
+            (a.applicantId === applicantId ||
+              (cleanBrn &&
+                duplicates.matchedApplicantIds.includes(a.applicantId)))
+        );
+        if (alreadyApplied) {
+          throw new Error(
+            `এই আবেদনকারীর নামে এই ভর্তি কার্যক্রমে ইতিমধ্যে একটি সক্রিয় আবেদন (${alreadyApplied.applicationNo}) রয়েছে।`
+          );
+        }
+      }
+
+      const applicationId = existingApp?.id || generateId('admapp_');
+      const applicationNo = existingApp?.applicationNo || preAllocatedAppNo!;
+
+      const hasTcDetails = Boolean(applicant.prevTcNo || applicant.documentTc || assignedRoute === 'tc_transfer');
+      const application: AdmissionApplication = {
+        ...(existingApp || {}),
+        id: applicationId,
+        institutionId,
+        applicationNo,
+        campaignId: campaign.id,
+        applicantId,
+        seatPoolId: matchedPool?.id,
+        admissionYearId: campaign.admissionYearId,
+        sessionId: campaign.sessionId,
+        classId: campaign.classId,
+        groupId: input.groupId ?? existingApp?.groupId ?? campaign.groupId ?? '',
+        sectionId: input.sectionId ?? existingApp?.sectionId ?? campaign.sectionId ?? '',
+        shiftId: input.shiftId ?? existingApp?.shiftId ?? campaign.shiftId ?? '',
+        quotaCode: matchedPool?.quotaCode || targetQuota,
+        status: nextStatus,
+        assignedRoute,
+        applicationDate: existingApp?.applicationDate || now.slice(0, 10),
+        tcVerificationStatus: hasTcDetails
+          ? existingApp?.tcVerificationStatus && existingApp.tcVerificationStatus !== 'not_applicable'
+            ? existingApp.tcVerificationStatus
+            : 'pending'
+          : 'not_applicable',
+        duplicateReviewStatus:
+          existingApp?.duplicateReviewStatus && existingApp.duplicateReviewStatus !== 'none'
+            ? existingApp.duplicateReviewStatus
+            : hasDuplicateFlags
+              ? 'flagged'
+              : 'none',
+        duplicateConflictIds: hasDuplicateFlags
+          ? [...duplicates.matchedApplicantIds, ...duplicates.matchedStudentIds]
+          : existingApp?.duplicateConflictIds,
+        applicationFeePaid: input.applicationFeePaid ?? existingApp?.applicationFeePaid ?? false,
+        applicationFeeAmountMinor:
+          input.applicationFeeAmountMinor ?? existingApp?.applicationFeeAmountMinor ?? campaign.applicationFeeMinor ?? 0,
+        applicationFeeReceiptNo: input.applicationFeeReceiptNo ?? existingApp?.applicationFeeReceiptNo,
+        applicationPaymentMethod: input.applicationPaymentMethod ?? existingApp?.applicationPaymentMethod,
+        externalApplicantId: input.externalApplicantId?.trim() || existingApp?.externalApplicantId,
+        externalAuthority: input.externalAuthority?.trim() || existingApp?.externalAuthority,
+        revision: (existingApp?.revision || 0) + 1,
+        createdBy: existingApp?.createdBy || actor.name,
+        createdAt: existingApp?.createdAt || now,
+        updatedAt: now,
+      };
+
+      await tx.admissionApplicants.put(applicant);
+      await tx.admissionApplications.put(application);
+
+      // Ensure required document check rows exist for verification workflow
+      const existingChecks = await tx.admissionDocumentChecks
+        .where('applicationId')
+        .equals(applicationId)
+        .toArray();
+      const checkByType = new Map<AdmissionDocumentType, AdmissionDocumentCheck>(
+        existingChecks.map((c) => [c.documentType, c])
+      );
+
+      const requiredDocs = new Set<AdmissionDocumentType>(campaign.requiredDocuments || ['birth_certificate', 'photo']);
+      if (assignedRoute === 'tc_transfer') requiredDocs.add('tc');
+      if (application.quotaCode !== 'GENERAL') requiredDocs.add('quota_certificate');
+
+      const docRefMap: Partial<Record<AdmissionDocumentType, string | undefined>> = {
+        birth_certificate: applicant.documentBirthCertificate,
+        tc: applicant.documentTc,
+        photo: applicant.photo || applicant.photoUrl,
+        father_nid: applicant.documentFatherNid,
+        mother_nid: applicant.documentMotherNid,
+        previous_marksheet: applicant.documentRegistrationCard,
+      };
+
+      const savedChecks: AdmissionDocumentCheck[] = [];
+      for (const docType of requiredDocs) {
+        const prevCheck = checkByType.get(docType);
+        const ref = docRefMap[docType];
+        if (prevCheck) {
+          if (ref && prevCheck.documentRef !== ref) {
+            const updatedCheck: AdmissionDocumentCheck = {
+              ...prevCheck,
+              documentRef: ref,
+              revision: prevCheck.revision + 1,
+              updatedAt: now,
+            };
+            await tx.admissionDocumentChecks.put(updatedCheck);
+            savedChecks.push(updatedCheck);
+          } else {
+            savedChecks.push(prevCheck);
+          }
+        } else {
+          const labels = DOCUMENT_TYPE_LABELS[docType] || { bn: docType, en: docType };
+          const check: AdmissionDocumentCheck = {
+            id: generateId('admdoc_'),
+            institutionId,
+            applicationId,
+            applicantId,
+            documentType: docType,
+            labelBn: labels.bn,
+            labelEn: labels.en,
+            documentRef: ref,
+            status: 'pending',
+            revision: 1,
+            updatedAt: now,
+          };
+          await tx.admissionDocumentChecks.add(check);
+          savedChecks.push(check);
+        }
+      }
+
+      await tx.admissionAuditLogs.add(
+        buildAdmissionAuditLog({
+          institutionId,
+          campaignId: campaign.id,
+          applicationId,
+          entityType: 'application',
+          entityId: applicationId,
+          action: existingApp ? 'UPDATE_APPLICATION' : 'CREATE_APPLICATION',
+          fromStatus: existingApp?.status,
+          toStatus: application.status,
+          metadata: {
+            applicationNo,
+            assignedRoute,
+            duplicateFlagged: hasDuplicateFlags,
+          },
+        })
+      );
+
+      return { applicant, application, documentChecks: savedChecks, duplicates };
+    }
+  );
+
+  return {
+    success: true,
+    data: result,
+    entityId: result.application.id,
+    revision: result.application.revision,
+  };
+}
+
+// ============================================================================
+// 3. VERIFICATION, DOCUMENT CHECKS, TC VERIFICATION & STATE TRANSITION GUARD
+// ============================================================================
+
+export async function verifyAdmissionDocument(
+  checkId: string,
+  status: AdmissionDocumentCheckStatus,
+  note?: string
+): Promise<AdmissionMutationResult<AdmissionDocumentCheck>> {
+  assertPermission('admission:verify', 'Verify Admission Document');
+
+  const actor = getAdmissionActor();
+  const updated = await db.transaction(
+    'rw',
+    [db.admissionDocumentChecks, db.admissionApplications, db.admissionAuditLogs],
+    async (tx) => {
+      const existing = await tx.admissionDocumentChecks.get(checkId);
+      if (!existing) throw new Error(`Document check not found: ${checkId}`);
+
+      const now = new Date().toISOString();
+      const next: AdmissionDocumentCheck = {
+        ...existing,
+        status,
+        note: note?.trim() || existing.note,
+        verifiedBy: actor.name,
+        verifiedAt: now,
+        revision: existing.revision + 1,
+        updatedAt: now,
+      };
+      await tx.admissionDocumentChecks.put(next);
+
+      // Sync TC verification status onto parent application when verifying 'tc' document
+      const app = await tx.admissionApplications.get(existing.applicationId);
+      if (app && existing.documentType === 'tc') {
+        const nextTcStatus =
+          status === 'verified'
+            ? 'verified'
+            : status === 'rejected' || status === 'mismatch'
+              ? 'rejected'
+              : 'pending';
+        await tx.admissionApplications.put({
+          ...app,
+          tcVerificationStatus: nextTcStatus,
+          tcVerificationNote: note?.trim() || app.tcVerificationNote,
+          revision: app.revision + 1,
+          updatedAt: now,
+        });
+      }
+
+      await tx.admissionAuditLogs.add(
+        buildAdmissionAuditLog({
+          institutionId: existing.institutionId,
+          campaignId: app?.campaignId,
+          applicationId: existing.applicationId,
+          entityType: 'document_check',
+          entityId: checkId,
+          action: 'VERIFY_DOCUMENT',
+          fromStatus: existing.status,
+          toStatus: status,
+          reason: note,
+          metadata: { documentType: existing.documentType },
+        })
+      );
+
+      return next;
+    }
+  );
+
+  return {
+    success: true,
+    data: updated,
+    entityId: updated.id,
+    revision: updated.revision,
+  };
+}
+
+export async function resolveDuplicateApplicantReview(
+  applicationId: string,
+  decision: 'resolved_new' | 'resolved_existing',
+  matchedStudentId?: string,
+  reason?: string
+): Promise<AdmissionMutationResult<AdmissionApplication>> {
+  assertPermission('admission:verify', 'Resolve Duplicate Applicant Review');
+
+  if (decision === 'resolved_existing' && !matchedStudentId?.trim()) {
+    throw new Error('বিদ্যমান শিক্ষার্থীর সাথে মিল নিশ্চিত করতে Student ID আবশ্যক।');
+  }
+
+  const updated = await db.transaction(
+    'rw',
+    [db.admissionApplications, db.admissionApplicants, db.students, db.admissionAuditLogs],
+    async (tx) => {
+      const app = await tx.admissionApplications.get(applicationId);
+      if (!app) throw new Error(`Application not found: ${applicationId}`);
+
+      const applicant = await tx.admissionApplicants.get(app.applicantId);
+      if (!applicant) throw new Error(`Applicant not found: ${app.applicantId}`);
+
+      if (decision === 'resolved_existing' && matchedStudentId) {
+        const student = await tx.students.get(matchedStudentId);
+        if (!student) {
+          throw new Error(`Verified student record not found: ${matchedStudentId}`);
+        }
+        await tx.admissionApplicants.put({
+          ...applicant,
+          matchedStudentId: student.id,
+          revision: applicant.revision + 1,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+
+      const nextApp: AdmissionApplication = {
+        ...app,
+        duplicateReviewStatus: decision,
+        revision: app.revision + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      await tx.admissionApplications.put(nextApp);
+      await tx.admissionAuditLogs.add(
+        buildAdmissionAuditLog({
+          institutionId: app.institutionId,
+          campaignId: app.campaignId,
+          applicationId: app.id,
+          entityType: 'application',
+          entityId: app.id,
+          action: 'RESOLVE_DUPLICATE_REVIEW',
+          reason,
+          metadata: { decision, matchedStudentId },
+        })
+      );
+      return nextApp;
+    }
+  );
+
+  return {
+    success: true,
+    data: updated,
+    entityId: updated.id,
+    revision: updated.revision,
+  };
+}
+
+export interface TransitionApplicationInput {
+  applicationId: string;
+  toStatus: AdmissionApplicationStatus;
+  expectedRevision?: number;
+  reason?: string;
+  /** Authorized office routing override (validated against campaign policy) */
+  assignedRoute?: AdmissionSelectionMode;
+  tcVerificationStatus?: 'not_applicable' | 'pending' | 'verified' | 'rejected';
+  tcVerificationNote?: string;
+}
+
+/**
+ * Authoritative State Machine Guard for Admission Applications.
+ * Enforces RBAC, expectedRevision OCC, allowed transitions, duplicate resolution, and policy routing.
+ */
+export async function transitionApplicationStatus(
+  input: TransitionApplicationInput
+): Promise<AdmissionMutationResult<AdmissionApplication>> {
+  const needsVerifyPerm = [
+    'under_review',
+    'eligible',
+    'needs_correction',
+    'ineligible',
+  ].includes(input.toStatus);
+  const needsApprovalPerm = ['selected', 'waitlisted', 'not_selected', 'cancelled'].includes(
+    input.toStatus
+  );
+
+  if (needsApprovalPerm) {
+    assertPermission('admission:approve_results', `Transition application to ${input.toStatus}`);
+  } else if (needsVerifyPerm) {
+    assertPermission('admission:verify', `Transition application to ${input.toStatus}`);
+  } else {
+    assertPermission('admission:application_write', `Transition application to ${input.toStatus}`);
+  }
+
+  const actor = getAdmissionActor();
+
+  const updated = await db.transaction(
+    'rw',
+    [db.admissionCampaigns, db.admissionApplications, db.admissionApplicants, db.admissionAuditLogs],
+    async (tx) => {
+      const app = await tx.admissionApplications.get(input.applicationId);
+      if (!app) {
+        throw new Error(`Application not found: ${input.applicationId}`);
+      }
+      if (input.expectedRevision !== undefined && app.revision !== input.expectedRevision) {
+        throw new Error(
+          `CONFLICT: Application ${app.applicationNo} was modified concurrently (expected rev ${input.expectedRevision}, found ${app.revision}).`
+        );
+      }
+
+      const allowedTargets = ALLOWED_ADMISSION_TRANSITIONS[app.status] || [];
+      if (!allowedTargets.includes(input.toStatus)) {
+        throw new Error(
+          `অবৈধ অবস্থা পরিবর্তন: "${app.status}" থেকে "${input.toStatus}"-এ যাওয়া অনুমোদিত নয়। (Invalid state transition)`
+        );
+      }
+
+      const campaign = await tx.admissionCampaigns.get(app.campaignId);
+      if (!campaign) {
+        throw new Error(`Campaign not found: ${app.campaignId}`);
+      }
+
+      // Validate authorized selection routing against campaign policy
+      let nextRoute = app.assignedRoute;
+      if (input.assignedRoute && input.assignedRoute !== app.assignedRoute) {
+        if (campaign.isMandatoryCentralSelection && input.assignedRoute === 'local_lottery') {
+          throw new Error('সরকারি বাধ্যতামূলক নির্বাচনে স্থানীয় লটারি রুট অনুমোদিত নয়।');
+        }
+        if (
+          input.assignedRoute === 'direct' &&
+          campaign.selectionMode !== 'direct' &&
+          !campaign.allowDirectException
+        ) {
+          throw new Error('এই ভর্তি কার্যক্রমের নীতিমালায় সরাসরি ভর্তি অনুমোদিত নয়।');
+        }
+        if (
+          input.assignedRoute === 'tc_transfer' &&
+          campaign.selectionMode !== 'tc_transfer' &&
+          !campaign.allowTcException
+        ) {
+          throw new Error('এই ভর্তি কার্যক্রমের নীতিমালায় টিসি ভর্তি ব্যতিক্রম অনুমোদিত নয়।');
+        }
+        nextRoute = input.assignedRoute;
+      }
+
+      const nextTcStatus = input.tcVerificationStatus || app.tcVerificationStatus;
+
+      // Guardrails before marking ELIGIBLE
+      if (input.toStatus === 'eligible') {
+        if (app.duplicateReviewStatus === 'flagged') {
+          throw new Error(
+            'সম্ভাব্য ডুপ্লিকেট আবেদনকারী চিহ্নিত রয়েছে; যোগ্য ঘোষণার আগে ডুপ্লিকেট পর্যালোচনা সম্পন্ন করুন।'
+          );
+        }
+        if (nextRoute === 'tc_transfer' && nextTcStatus === 'rejected') {
+          throw new Error('ভুয়া বা বাতিলকৃত টিসি (TC)-সহ আবেদনকারীকে যোগ্য ঘোষণা করা যাবে না।');
+        }
+        if (campaign.minAgeYears || campaign.maxAgeYears) {
+          const applicant = await tx.admissionApplicants.get(app.applicantId);
+          if (applicant?.dateOfBirth) {
+            const dobDate = new Date(applicant.dateOfBirth);
+            if (!Number.isNaN(dobDate.getTime())) {
+              const refYear = parseInt(campaign.admissionYearLabel.replace(/[^0-9]/g, ''), 10) || new Date().getFullYear();
+              const ageYears = (new Date(`${refYear}-01-01`).getTime() - dobDate.getTime()) / (365.25 * 24 * 3600 * 1000);
+              if (campaign.minAgeYears && ageYears < campaign.minAgeYears) {
+                throw new Error(
+                  `বয়সসীমা পূরণ হয়নি: ন্যূনতম ${campaign.minAgeYears} বছর প্রয়োজন (বর্তমান বয়স: ${ageYears.toFixed(1)} বছর)।`
+                );
+              }
+              if (campaign.maxAgeYears && ageYears > campaign.maxAgeYears) {
+                throw new Error(
+                  `বয়সসীমা অতিক্রম করেছে: সর্বোচ্চ ${campaign.maxAgeYears} বছর অনুমোদিত (বর্তমান বয়স: ${ageYears.toFixed(1)} বছর)।`
+                );
+              }
+            }
+          }
+        }
+      }
+
+      if (input.toStatus === 'needs_correction' && !input.reason?.trim()) {
+        throw new Error('সংশোধনের জন্য ফেরত পাঠাতে কারণ উল্লেখ করা আবশ্যক।');
+      }
+      if (input.toStatus === 'ineligible' && !input.reason?.trim()) {
+        throw new Error('অযোগ্য ঘোষণার কারণ উল্লেখ করা আবশ্যক।');
+      }
+
+      const now = new Date().toISOString();
+      const next: AdmissionApplication = {
+        ...app,
+        status: input.toStatus,
+        assignedRoute: nextRoute,
+        tcVerificationStatus: nextTcStatus,
+        tcVerificationNote: input.tcVerificationNote ?? app.tcVerificationNote,
+        verifiedBy: input.toStatus === 'eligible' || input.toStatus === 'ineligible' ? actor.name : app.verifiedBy,
+        verifiedAt: input.toStatus === 'eligible' || input.toStatus === 'ineligible' ? now : app.verifiedAt,
+        correctionNote: input.toStatus === 'needs_correction' ? input.reason?.trim() : app.correctionNote,
+        ineligibleReason: input.toStatus === 'ineligible' ? input.reason?.trim() : app.ineligibleReason,
+        revision: app.revision + 1,
+        updatedAt: now,
+      };
+
+      await tx.admissionApplications.put(next);
+      await tx.admissionAuditLogs.add(
+        buildAdmissionAuditLog({
+          institutionId: app.institutionId,
+          campaignId: app.campaignId,
+          applicationId: app.id,
+          entityType: 'application',
+          entityId: app.id,
+          action: `TRANSITION_${input.toStatus.toUpperCase()}`,
+          fromStatus: app.status,
+          toStatus: input.toStatus,
+          reason: input.reason,
+          metadata: { assignedRoute: nextRoute, tcVerificationStatus: nextTcStatus },
+        })
+      );
+
+      return next;
+    }
+  );
+
+  return {
+    success: true,
+    data: updated,
+    entityId: updated.id,
+    revision: updated.revision,
+  };
+}
+
+export async function getAdmissionWorkspaceSnapshot(campaignId?: string): Promise<{
+  campaigns: AdmissionCampaign[];
+  seatPools: AdmissionSeatPool[];
+  applicants: AdmissionApplicant[];
+  applications: AdmissionApplication[];
+  documentChecks: AdmissionDocumentCheck[];
+  auditLogs: AdmissionAuditLog[];
+}> {
+  assertPermission('admission:view', 'Read Admission Workspace');
+
+  const [campaigns, seatPools, applicants, applications, documentChecks, auditLogs] = await Promise.all([
+    db.admissionCampaigns.toArray(),
+    db.admissionSeatPools.toArray(),
+    db.admissionApplicants.toArray(),
+    db.admissionApplications.toArray(),
+    db.admissionDocumentChecks.toArray(),
+    db.admissionAuditLogs.toArray(),
+  ]);
+
+  if (!campaignId) {
+    return { campaigns, seatPools, applicants, applications, documentChecks, auditLogs };
+  }
+
+  const filteredApps = applications.filter((a) => a.campaignId === campaignId);
+  const appIds = new Set(filteredApps.map((a) => a.id));
+  const applicantIds = new Set(filteredApps.map((a) => a.applicantId));
+
+  return {
+    campaigns,
+    seatPools: seatPools.filter((p) => p.campaignId === campaignId),
+    applicants: applicants.filter((ap) => applicantIds.has(ap.id)),
+    applications: filteredApps,
+    documentChecks: documentChecks.filter((d) => appIds.has(d.applicationId)),
+    auditLogs: auditLogs
+      .filter((l) => l.campaignId === campaignId || (l.applicationId && appIds.has(l.applicationId)))
+      .sort((a, b) => (b.timestamp > a.timestamp ? 1 : -1)),
+  };
+}

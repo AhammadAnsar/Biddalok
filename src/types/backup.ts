@@ -81,6 +81,7 @@ export interface BackupManifest {
     hasCca?: boolean;
     hasStipends?: boolean;
     hasWithdrawals?: boolean;
+    hasAdmissions?: boolean;
   };
   verification: {
     isVerified: boolean;
@@ -190,6 +191,17 @@ export interface BackupPayload {
   hostelRooms?: any[];
   hostelAllocations?: any[];
   examOperationRecords?: any[];
+  admissionCampaigns?: any[];
+  admissionSeatPools?: any[];
+  admissionApplicants?: any[];
+  admissionApplications?: any[];
+  admissionDocumentChecks?: any[];
+  admissionTestPlans?: any[];
+  admissionTestEntries?: any[];
+  admissionSelectionRuns?: any[];
+  admissionOffers?: any[];
+  admissionConversions?: any[];
+  admissionAuditLogs?: any[];
   documents?: BackupDocumentRecord[];
   mediaFiles?: Record<string, string>;
   communicationDrafts: any[];

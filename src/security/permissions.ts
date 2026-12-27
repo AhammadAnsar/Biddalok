@@ -42,6 +42,18 @@ export type ActionPermission =
   | 'withdrawal:export_register'
   | 'withdrawal:revoke_correct'
   | 'withdrawal:manage_settings'
+  | 'admission:view'
+  | 'admission:manage_campaign'
+  | 'admission:application_write'
+  | 'admission:verify'
+  | 'admission:exam_manage'
+  | 'admission:marks_entry'
+  | 'admission:approve_results'
+  | 'admission:run_lottery'
+  | 'admission:import_official'
+  | 'admission:publish'
+  | 'admission:finalize'
+  | 'admission:export'
   | 'academic:manage'
   | 'examination:marks_entry'
   | 'examination:admit_card'
@@ -139,6 +151,18 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'withdrawal:export_register',
     'withdrawal:revoke_correct',
     'withdrawal:manage_settings',
+    'admission:view',
+    'admission:manage_campaign',
+    'admission:application_write',
+    'admission:verify',
+    'admission:exam_manage',
+    'admission:marks_entry',
+    'admission:approve_results',
+    'admission:run_lottery',
+    'admission:import_official',
+    'admission:publish',
+    'admission:finalize',
+    'admission:export',
     'academic:manage',
     'examination:marks_entry',
     'examination:admit_card',
@@ -224,6 +248,18 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'withdrawal:export_register',
     'withdrawal:revoke_correct',
     'withdrawal:manage_settings',
+    'admission:view',
+    'admission:manage_campaign',
+    'admission:application_write',
+    'admission:verify',
+    'admission:exam_manage',
+    'admission:marks_entry',
+    'admission:approve_results',
+    'admission:run_lottery',
+    'admission:import_official',
+    'admission:publish',
+    'admission:finalize',
+    'admission:export',
     'academic:manage',
     'examination:marks_entry',
     'examination:admit_card',
@@ -280,12 +316,17 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:activities',
     'view:reports',
     'view:support',
-    // Teacher specific actions (can draft/prepare HSP & TC applications, NOT approve/issue)
+    // Teacher specific actions (can draft/verify applications & enter admission test marks; NOT approve/lottery/publish/finalize)
     'students:discipline',
     'students:alumni',
     'withdrawal:view',
     'withdrawal:create',
     'withdrawal:review',
+    'admission:view',
+    'admission:application_write',
+    'admission:verify',
+    'admission:exam_manage',
+    'admission:marks_entry',
     'scholarships:manage',
     'examination:marks_entry',
     'examination:admit_card',
@@ -309,11 +350,13 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'view:hr',
     'view:reports',
     'view:support',
-    // Accountant actions (can verify financial clearance & export register, NOT approve/issue)
+    // Accountant actions (can verify financial clearance & export registers; NOT approve/finalize admission)
     'withdrawal:view',
     'withdrawal:review',
     'withdrawal:financial_clear',
     'withdrawal:export_register',
+    'admission:view',
+    'admission:export',
     'finance:create',
     'finance:edit',
     'finance:view_reports',
@@ -329,6 +372,8 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'withdrawal:view',
     'withdrawal:create',
     'withdrawal:deliver',
+    'admission:view',
+    'admission:application_write',
     'cca:register_participants',
     'cca:manage_assembly',
     'hr:attendance',
@@ -398,7 +443,7 @@ export function hasRolePermission(
     const prefix = permission.split(':')[0];
     if (prefix && prefix !== 'support') {
       const mappedModule = prefix === 'examination' ? 'examination'
-        : prefix === 'withdrawal' ? 'students'
+        : prefix === 'withdrawal' || prefix === 'admission' ? 'students'
         : prefix === 'backup' || prefix === 'database' || prefix === 'security' || prefix === 'users' ? 'system'
         : prefix;
 

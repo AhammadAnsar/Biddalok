@@ -155,6 +155,18 @@ const DEXIE_TABLE_ENTRIES: ReadonlyArray<{ payloadKey: string; dexieTable: strin
   // Gap #3: Student document verification & issued ID card records (Dexie v21)
   { payloadKey: 'studentDocumentVerifications', dexieTable: 'studentDocumentVerifications' },
   { payloadKey: 'studentIdCardRecords', dexieTable: 'studentIdCardRecords' },
+  // Universal Admission Studio (Dexie v22)
+  { payloadKey: 'admissionCampaigns', dexieTable: 'admissionCampaigns' },
+  { payloadKey: 'admissionSeatPools', dexieTable: 'admissionSeatPools' },
+  { payloadKey: 'admissionApplicants', dexieTable: 'admissionApplicants' },
+  { payloadKey: 'admissionApplications', dexieTable: 'admissionApplications' },
+  { payloadKey: 'admissionDocumentChecks', dexieTable: 'admissionDocumentChecks' },
+  { payloadKey: 'admissionTestPlans', dexieTable: 'admissionTestPlans' },
+  { payloadKey: 'admissionTestEntries', dexieTable: 'admissionTestEntries' },
+  { payloadKey: 'admissionSelectionRuns', dexieTable: 'admissionSelectionRuns' },
+  { payloadKey: 'admissionOffers', dexieTable: 'admissionOffers' },
+  { payloadKey: 'admissionConversions', dexieTable: 'admissionConversions' },
+  { payloadKey: 'admissionAuditLogs', dexieTable: 'admissionAuditLogs' },
 ];
 
 /**
@@ -191,6 +203,16 @@ const DEXIE_UNIQUE_COMPOSITE_KEYS: Record<string, ReadonlyArray<ReadonlyArray<st
   documentSequences: [['scopeKey']],
   disciplineRecords: [['caseNo']],
   hostelRooms: [['buildingId', 'roomNumber']],
+  admissionCampaigns: [['code']],
+  admissionSeatPools: [['campaignId', 'classId', 'groupId', 'sectionId', 'shiftId', 'quotaCode']],
+  admissionApplications: [['applicationNo']],
+  admissionTestEntries: [
+    ['testPlanId', 'applicationId'],
+    ['testPlanId', 'admissionExamRoll'],
+  ],
+  admissionSelectionRuns: [['runNo']],
+  admissionOffers: [['offerNo']],
+  admissionConversions: [['applicationId'], ['idempotencyKey']],
 };
 
 /**
@@ -832,6 +854,9 @@ export async function createFullInstitutionBackup(password: string): Promise<{
       hasWithdrawals:
         (tableCounts.tcApplications || 0) > 0 ||
         (tableCounts.transferCertificates || 0) > 0,
+      hasAdmissions:
+        (tableCounts.admissionCampaigns || 0) > 0 ||
+        (tableCounts.admissionApplications || 0) > 0,
     },
   };
 

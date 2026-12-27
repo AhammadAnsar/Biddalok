@@ -2320,6 +2320,7 @@ export interface AuthorityLogoItem {
 
 export * from './website';
 export * from './institutionalOperations';
+export * from './admission';
 
 
 
