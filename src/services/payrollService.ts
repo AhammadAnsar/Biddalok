@@ -13,14 +13,14 @@ export async function createPayrollRun(
   policyId: string,
   staffIds: string[]
 ): Promise<PayrollRun> {
-  return db.transaction('rw', [db.payrollRuns, db.payrollSlips, db.payPolicies, db.employmentTerms, db.staff, db.staffAttendance], async () => {
+  return db.transaction('rw', [db.payrollRuns, db.payrollSlips, db.payPolicies, db.employmentTerms, db.staff, db.staffAttendance], async (tx) => {
     // Prevent duplicate active runs
-    const existing = await db.payrollRuns.where('[month+runScope]').equals([month, runScope]).toArray();
+    const existing = await tx.payrollRuns.where('[month+runScope]').equals([month, runScope]).toArray();
     if (existing.some(r => r.state !== 'reversed')) {
       throw new Error(`An active payroll run already exists for ${month} (${runScope})`);
     }
 
-    const policy = await db.payPolicies.get(policyId);
+    const policy = await tx.payPolicies.get(policyId);
     if (!policy) throw new Error('Policy not found');
 
     const runId = generateId('run_');
@@ -31,7 +31,7 @@ export async function createPayrollRun(
     const monthEnd = `${month}-${lastDay}`;
 
     for (const staffId of staffIds) {
-      const terms = await db.employmentTerms.where('staffId').equals(staffId).toArray();
+      const terms = await tx.employmentTerms.where('staffId').equals(staffId).toArray();
       const activeTerm = terms.find(t => {
         if (t.startDate > monthEnd) return false;
         if (t.endDate && t.endDate < monthStart) return false;
@@ -40,8 +40,8 @@ export async function createPayrollRun(
 
       if (!activeTerm) continue; // Skip non-eligible staff
 
-      // Fetch attendance
-      const attendance = await getStaffAttendance(staffId, monthStart, monthEnd);
+      // Fetch attendance inside transaction scope
+      const attendance = await getStaffAttendance(staffId, monthStart, monthEnd, tx);
       const workedDays = attendance.filter(a => a.status === 'present').length;
       const leaveDays = attendance.filter(a => a.status === 'leave').length;
       const absentDays = attendance.filter(a => a.status === 'absent').length;
@@ -50,7 +50,7 @@ export async function createPayrollRun(
       // Simplistic Proration
       const prorationFactor = Math.max(0, (totalDays - absentDays) / totalDays);
 
-      const staffDoc = await db.staff.get(staffId);
+      const staffDoc = await tx.staff.get(staffId);
       const basicSalaryMinor =
         staffDoc?.basicSalary && Number(staffDoc.basicSalary) > 0
           ? Math.round(Number(staffDoc.basicSalary) * 100)
@@ -116,24 +116,24 @@ export async function createPayrollRun(
       createdAt: new Date().toISOString()
     };
 
-    await db.payrollRuns.add(run);
-    await db.payrollSlips.bulkAdd(slipsToPut);
+    await tx.payrollRuns.add(run);
+    await tx.payrollSlips.bulkAdd(slipsToPut);
 
     return run;
   });
 }
 
 export async function approveAndAccruePayroll(runId: string, approvedBy: string): Promise<void> {
-  return db.transaction('rw', db.payrollRuns, db.payrollSlips, db.journals, db.journalLines, async () => {
-    const run = await db.payrollRuns.get(runId);
+  return db.transaction('rw', db.payrollRuns, db.payrollSlips, db.journals, db.journalLines, async (tx) => {
+    const run = await tx.payrollRuns.get(runId);
     if (!run || run.state !== 'draft') throw new Error('Invalid run state for approval');
 
-    const slips = await db.payrollSlips.where('runId').equals(runId).toArray();
+    const slips = await tx.payrollSlips.where('runId').equals(runId).toArray();
     const totalNetMinor = slips.reduce((sum, s) => sum + s.netSalaryMinor, 0);
 
     // Create Accrual Journal (Debit Expense, Credit Payable)
     const journalId = generateId('jrn_');
-    await db.journals.add({
+    await tx.journals.add({
       id: journalId,
       voucherNo: `JV-PAY-${run.month}`,
       periodId: run.periodId,
@@ -142,7 +142,7 @@ export async function approveAndAccruePayroll(runId: string, approvedBy: string)
       status: 'posted'
     });
 
-    await db.journalLines.bulkAdd([
+    await tx.journalLines.bulkAdd([
       { id: generateId('jrnl_'), journalId, accountId: 'acc_salary_expense', debitMinor: totalNetMinor, creditMinor: 0 },
       { id: generateId('jrnl_'), journalId, accountId: 'acc_salary_payable', debitMinor: 0, creditMinor: totalNetMinor }
     ]);
@@ -152,13 +152,13 @@ export async function approveAndAccruePayroll(runId: string, approvedBy: string)
     run.approvedBy = approvedBy;
     run.journalId = journalId;
 
-    await db.payrollRuns.put(run);
+    await tx.payrollRuns.put(run);
     
     // Update slips to payment pending
     for (const slip of slips) {
       slip.state = 'payment_pending';
     }
-    await db.payrollSlips.bulkPut(slips);
+    await tx.payrollSlips.bulkPut(slips);
   });
 }
 
@@ -180,9 +180,9 @@ export async function disburseSalary(
   return db.transaction(
     'rw',
     [db.accounts, db.fiscalPeriods, db.payrollSlips, db.payrollDisbursements, db.journals, db.journalLines, db.payrollRuns],
-    async () => {
+    async (tx) => {
       // Idempotency check with strict intent verification
-      const existing = await db.payrollDisbursements.where('idempotencyKey').equals(idempotencyKey).first();
+      const existing = await tx.payrollDisbursements.where('idempotencyKey').equals(idempotencyKey).first();
       if (existing) {
         if (
           existing.slipId !== slipId ||
@@ -196,7 +196,7 @@ export async function disburseSalary(
         return existing; // Safe retry for identical intent
       }
 
-      const slip = await db.payrollSlips.get(slipId);
+      const slip = await tx.payrollSlips.get(slipId);
       if (!slip || (slip.state !== 'payment_pending' && slip.state !== 'partly_paid')) {
         throw new Error('Slip is not eligible for disbursement');
       }
@@ -208,17 +208,17 @@ export async function disburseSalary(
         );
       }
 
-      const run = await db.payrollRuns.get(slip.runId);
+      const run = await tx.payrollRuns.get(slip.runId);
       if (!run || !run.periodId) {
         throw new Error(`Parent payroll run (${slip.runId}) or fiscal period not found.`);
       }
 
       // C-07: Validate disbursement account and open fiscal period
-      const account = await db.accounts.get(accountId);
+      const account = await tx.accounts.get(accountId);
       if (!account) {
         throw new Error(`Invalid disbursement account reference: "${accountId}" does not exist.`);
       }
-      const period = await db.fiscalPeriods.get(run.periodId);
+      const period = await tx.fiscalPeriods.get(run.periodId);
       if (
         period &&
         (period.isClosed === true ||
@@ -242,7 +242,7 @@ export async function disburseSalary(
 
     // Journal Entry (Debit Payable, Credit Bank) using authoritative source run fiscal period
     const journalId = generateId('jrn_');
-    await db.journals.add({
+    await tx.journals.add({
       id: journalId,
       voucherNo: `JV-DISB-${disbursement.id}`,
       periodId: run.periodId,
@@ -251,13 +251,13 @@ export async function disburseSalary(
       status: 'posted'
     });
 
-    await db.journalLines.bulkAdd([
+    await tx.journalLines.bulkAdd([
       { id: generateId('jrnl_'), journalId, accountId: 'acc_salary_payable', debitMinor: amountMinor, creditMinor: 0 },
       { id: generateId('jrnl_'), journalId, accountId, debitMinor: 0, creditMinor: amountMinor }
     ]);
 
     disbursement.journalId = journalId;
-    await db.payrollDisbursements.add(disbursement);
+    await tx.payrollDisbursements.add(disbursement);
 
     slip.paidAmountMinor += amountMinor;
     if (slip.paidAmountMinor >= slip.netSalaryMinor) {
@@ -265,14 +265,14 @@ export async function disburseSalary(
     } else {
       slip.state = 'partly_paid';
     }
-    await db.payrollSlips.put(slip);
+    await tx.payrollSlips.put(slip);
 
     // Check if run is fully paid
-    const allSlips = await db.payrollSlips.where('runId').equals(slip.runId).toArray();
+    const allSlips = await tx.payrollSlips.where('runId').equals(slip.runId).toArray();
     if (allSlips.every(s => s.state === 'paid')) {
-      await db.payrollRuns.update(slip.runId, { state: 'paid' });
+      await tx.payrollRuns.update(slip.runId, { state: 'paid' });
     } else {
-      await db.payrollRuns.update(slip.runId, { state: 'partly_paid' });
+      await tx.payrollRuns.update(slip.runId, { state: 'partly_paid' });
     }
 
     return disbursement;

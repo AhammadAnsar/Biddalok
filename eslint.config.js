@@ -73,6 +73,18 @@ export default [
           message:
             'Direct desktopApi.db.invoke calls are forbidden outside src/store/commandBridge.ts. Use DatabaseProvider.',
         },
+        {
+          selector:
+            "CallExpression[callee.property.name='transaction'] > ArrowFunctionExpression[params.length=0]",
+          message:
+            'Legacy zero-argument .transaction() callbacks are forbidden. Accept an explicit scoped (tx) handle and perform all transactional reads/writes through tx.',
+        },
+        {
+          selector:
+            "CallExpression[callee.property.name='transaction'] > FunctionExpression[params.length=0]",
+          message:
+            'Legacy zero-argument .transaction() callbacks are forbidden. Accept an explicit scoped (tx) handle and perform all transactional reads/writes through tx.',
+        },
       ],
     },
   },

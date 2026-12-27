@@ -3889,7 +3889,10 @@ function initDatabase(mainWindow) {
 
       if (action === 'transaction') {
         const operations = Array.isArray(payload?.operations) ? payload.operations : [];
-        if (operations.length === 0) return { success: true, data: { success: true, count: 0 } };
+        const preconditions = Array.isArray(payload?.preconditions) ? payload.preconditions : [];
+        if (operations.length === 0 && preconditions.length === 0) {
+          return { success: true, data: { success: true, count: 0 } };
+        }
 
         // Pre-validate every operation's target table and RBAC permissions BEFORE mutating SQLite
         const resolvedOps = operations.map((op) => {
@@ -3904,8 +3907,32 @@ function initDatabase(mainWindow) {
           return { ...op, targetTable };
         });
 
+        const resolvedPreconditions = preconditions.map((pre) => {
+          const targetTable = resolveSqliteTableForDomain(pre.domain);
+          if (!targetTable) throw new Error(`Invalid precondition domain in transaction: ${pre.domain}`);
+          return { ...pre, targetTable };
+        });
+
         const tableInfoCache = new Map();
-        const runBatch = db.transaction((ops) => {
+        const runBatch = db.transaction((ops, pres) => {
+          // Authoritative OCC conflict detection BEFORE applying any mutation
+          for (const pre of pres) {
+            let currentJson;
+            if (pre.targetTable === 'system_settings') {
+              const row = db.prepare('SELECT key, value FROM system_settings WHERE key = ?').get(pre.id);
+              currentJson = row ? JSON.stringify(row) : null;
+            } else {
+              const row = db.prepare(`SELECT * FROM "${pre.targetTable}" WHERE id = ?`).get(pre.id);
+              const entity = row ? parseSqliteRowToEntity(row) : null;
+              currentJson = entity ? JSON.stringify(entity) : null;
+            }
+            if (currentJson !== pre.expectedJson) {
+              throw new Error(
+                `CONFLICT: Concurrent modification detected on ${pre.domain}:${pre.id}. Transaction aborted to prevent lost update.`
+              );
+            }
+          }
+
           for (const op of ops) {
             if (op.targetTable === 'system_settings') {
               if (op.type === 'put' && op.payload?.key) {
@@ -3933,7 +3960,7 @@ function initDatabase(mainWindow) {
             }
           }
         });
-        runBatch(resolvedOps);
+        runBatch(resolvedOps, resolvedPreconditions);
         try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
 
         db.prepare('UPDATE audit_logs SET outcome = ? WHERE command = ? AND resource = ? AND actor = ? AND outcome = ?')

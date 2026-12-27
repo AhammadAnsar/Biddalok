@@ -1,6 +1,6 @@
 import type { Table } from 'dexie';
 import type { BiddalokDB } from './database';
-import { DatabaseProvider, DbTransactionOp } from './DatabaseProvider';
+import { DatabaseProvider, DbTransactionOp, DbTransactionPrecondition } from './DatabaseProvider';
 import { resolveCanonicalDomainSpec } from '../store/domainRegistry';
 
 interface TxContext {
@@ -9,24 +9,25 @@ interface TxContext {
   overlays: Map<string, Map<string, any | null>>;
   /** Domains cleared inside this transaction before subsequent puts */
   clearedDomains: Set<string>;
+  /**
+   * Read-set baseline snapshots (domain -> id -> canonical JSON string or null if absent)
+   * recorded from the authoritative store on first read inside this transaction.
+   * Validated atomically at commit time by the authoritative SQLite/Dexie adapter to prevent lost updates.
+   */
+  readSet: Map<string, Map<string, string | null>>;
+  /** Record keys mutated inside this transaction (domain -> Set<id>) */
+  writtenKeys: Map<string, Set<string>>;
   /** Parent context ONLY for explicit nested savepoints via tx.transaction(...) */
   parent: TxContext | null;
 }
-
-/**
- * Ambient context used EXCLUSIVELY by top-level zero-arg legacy callbacks (`async () => { await db.foo.put(...); }`).
- * Serialized through `ambientTxTail` FIFO mutex so independent ambient transactions NEVER overlap,
- * NEVER get treated as nested, and NEVER share uncommitted overlays.
- * Explicit scoped transactions (`async (tx) => { ... }`) NEVER touch this variable and run truly concurrently.
- */
-let ambientTxContext: TxContext | null = null;
-let ambientTxTail: Promise<void> = Promise.resolve();
 
 function createTxContext(parent: TxContext | null): TxContext {
   return {
     ops: [],
     overlays: new Map(),
     clearedDomains: new Set(),
+    readSet: new Map(),
+    writtenKeys: new Map(),
     parent,
   };
 }
@@ -34,6 +35,34 @@ function createTxContext(parent: TxContext | null): TxContext {
 function canonicalDomain(domainOrTable: string): string {
   const spec = resolveCanonicalDomainSpec(domainOrTable);
   return spec ? spec.domain : domainOrTable;
+}
+
+function recordReadBaseline(tx: TxContext, domain: string, id: string, row: any | null | undefined): void {
+  if (!id) return;
+  const key = String(id);
+  // If any ancestor already captured the first-read baseline for this key, keep that earliest baseline
+  let cursor: TxContext | null = tx;
+  while (cursor) {
+    const existing = cursor.readSet.get(domain);
+    if (existing && existing.has(key)) return;
+    cursor = cursor.parent;
+  }
+  let domainReads = tx.readSet.get(domain);
+  if (!domainReads) {
+    domainReads = new Map();
+    tx.readSet.set(domain, domainReads);
+  }
+  domainReads.set(key, row !== undefined && row !== null ? JSON.stringify(row) : null);
+}
+
+function markWrittenKey(tx: TxContext, domain: string, id: string): void {
+  if (!id) return;
+  let set = tx.writtenKeys.get(domain);
+  if (!set) {
+    set = new Set();
+    tx.writtenKeys.set(domain, set);
+  }
+  set.add(String(id));
 }
 
 function recordOverlayPut(tx: TxContext, domain: string, item: any): void {
@@ -44,6 +73,7 @@ function recordOverlayPut(tx: TxContext, domain: string, item: any): void {
     tx.overlays.set(domain, map);
   }
   map.set(String(item.id), item);
+  markWrittenKey(tx, domain, String(item.id));
 }
 
 function recordOverlayDelete(tx: TxContext, domain: string, id: string): void {
@@ -54,6 +84,7 @@ function recordOverlayDelete(tx: TxContext, domain: string, id: string): void {
     tx.overlays.set(domain, map);
   }
   map.set(String(id), null);
+  markWrittenKey(tx, domain, String(id));
 }
 
 function mergeChildContextIntoParent(child: TxContext, parent: TxContext): void {
@@ -74,6 +105,39 @@ function mergeChildContextIntoParent(child: TxContext, parent: TxContext): void 
       parentDomainMap!.set(key, val);
     });
   });
+  child.readSet.forEach((childReads, domain) => {
+    let parentReads = parent.readSet.get(domain);
+    if (!parentReads) {
+      parentReads = new Map();
+      parent.readSet.set(domain, parentReads);
+    }
+    childReads.forEach((snapshot, key) => {
+      if (!parentReads!.has(key)) {
+        parentReads!.set(key, snapshot);
+      }
+    });
+  });
+  child.writtenKeys.forEach((ids, domain) => {
+    ids.forEach((id) => markWrittenKey(parent, domain, id));
+  });
+}
+
+function buildOccPreconditions(ctx: TxContext): DbTransactionPrecondition[] {
+  const preconditions: DbTransactionPrecondition[] = [];
+  ctx.writtenKeys.forEach((ids, domain) => {
+    const domainReads = ctx.readSet.get(domain);
+    if (!domainReads) return;
+    ids.forEach((id) => {
+      if (domainReads.has(id)) {
+        preconditions.push({
+          domain,
+          id,
+          expectedJson: domainReads.get(id) ?? null,
+        });
+      }
+    });
+  });
+  return preconditions;
 }
 
 /** Collect ancestor-to-descendant chain [outermost, ..., tx] for read-your-own-writes resolution */
@@ -239,16 +303,23 @@ export interface CanonicalTableClient<T extends Record<string, any> = any> {
   };
 }
 
-function createCanonicalTableWithResolver<T extends Record<string, any> = any>(
+function createCanonicalTableForContext<T extends Record<string, any> = any>(
   domainOrTable: string,
-  resolveTx: () => TxContext | null
+  boundCtx: TxContext | null
 ): CanonicalTableClient<T> {
   const domain = canonicalDomain(domainOrTable);
 
   const loadAll = async (): Promise<T[]> => {
-    const tx = resolveTx();
     const rows = await DatabaseProvider.getAll<T>(domain);
-    return applyContextChainToRows(tx, domain, Array.isArray(rows) ? rows : []);
+    const safeRows = Array.isArray(rows) ? rows : [];
+    if (boundCtx) {
+      for (const r of safeRows) {
+        if (r && r.id !== undefined) {
+          recordReadBaseline(boundCtx, domain, String(r.id), r);
+        }
+      }
+    }
+    return applyContextChainToRows(boundCtx, domain, safeRows);
   };
 
   return {
@@ -265,12 +336,16 @@ function createCanonicalTableWithResolver<T extends Record<string, any> = any>(
 
     async get(id: string): Promise<T | undefined> {
       if (!id) return undefined;
-      const tx = resolveTx();
-      const overlayHit = lookupIdInContextChain(tx, domain, id);
-      if (overlayHit.found) {
-        return overlayHit.value as T | undefined;
+      if (boundCtx) {
+        const overlayHit = lookupIdInContextChain(boundCtx, domain, id);
+        if (overlayHit.found) {
+          return overlayHit.value as T | undefined;
+        }
       }
       const row = await DatabaseProvider.getById<T>(domain, id);
+      if (boundCtx) {
+        recordReadBaseline(boundCtx, domain, id, row ?? null);
+      }
       return row ?? undefined;
     },
 
@@ -281,14 +356,20 @@ function createCanonicalTableWithResolver<T extends Record<string, any> = any>(
       for (const r of rows) {
         if (r?.id) byId.set(String(r.id), r);
       }
+      if (boundCtx) {
+        for (const id of ids) {
+          if (id && !byId.has(String(id))) {
+            recordReadBaseline(boundCtx, domain, String(id), null);
+          }
+        }
+      }
       return ids.map((id) => byId.get(String(id)));
     },
 
     async put(item: T): Promise<string> {
-      const tx = resolveTx();
-      if (tx) {
-        tx.ops.push({ type: 'put', domain, payload: item });
-        recordOverlayPut(tx, domain, item);
+      if (boundCtx) {
+        boundCtx.ops.push({ type: 'put', domain, payload: item });
+        recordOverlayPut(boundCtx, domain, item);
       } else {
         await DatabaseProvider.insertOrReplace(domain, item);
       }
@@ -296,6 +377,9 @@ function createCanonicalTableWithResolver<T extends Record<string, any> = any>(
     },
 
     async add(item: T): Promise<string> {
+      if (boundCtx && item?.id) {
+        recordReadBaseline(boundCtx, domain, String(item.id), null);
+      }
       return this.put(item);
     },
 
@@ -309,25 +393,28 @@ function createCanonicalTableWithResolver<T extends Record<string, any> = any>(
 
     async bulkPut(items: T[]): Promise<void> {
       if (!Array.isArray(items) || items.length === 0) return;
-      const tx = resolveTx();
-      if (tx) {
-        tx.ops.push({ type: 'bulkPut', domain, payload: items });
-        for (const item of items) recordOverlayPut(tx, domain, item);
+      if (boundCtx) {
+        boundCtx.ops.push({ type: 'bulkPut', domain, payload: items });
+        for (const item of items) recordOverlayPut(boundCtx, domain, item);
       } else {
         await DatabaseProvider.bulkInsertOrReplace(domain, items);
       }
     },
 
     async bulkAdd(items: T[]): Promise<void> {
+      if (boundCtx && Array.isArray(items)) {
+        for (const item of items) {
+          if (item?.id) recordReadBaseline(boundCtx, domain, String(item.id), null);
+        }
+      }
       return this.bulkPut(items);
     },
 
     async delete(id: string): Promise<void> {
       if (!id) return;
-      const tx = resolveTx();
-      if (tx) {
-        tx.ops.push({ type: 'delete', domain, id });
-        recordOverlayDelete(tx, domain, id);
+      if (boundCtx) {
+        boundCtx.ops.push({ type: 'delete', domain, id });
+        recordOverlayDelete(boundCtx, domain, id);
       } else {
         await DatabaseProvider.delete(domain, id);
       }
@@ -335,21 +422,19 @@ function createCanonicalTableWithResolver<T extends Record<string, any> = any>(
 
     async bulkDelete(ids: string[]): Promise<void> {
       if (!Array.isArray(ids) || ids.length === 0) return;
-      const tx = resolveTx();
-      if (tx) {
-        tx.ops.push({ type: 'bulkDelete', domain, ids });
-        for (const id of ids) recordOverlayDelete(tx, domain, id);
+      if (boundCtx) {
+        boundCtx.ops.push({ type: 'bulkDelete', domain, ids });
+        for (const id of ids) recordOverlayDelete(boundCtx, domain, id);
       } else {
         await DatabaseProvider.bulkDelete(domain, ids);
       }
     },
 
     async clear(): Promise<void> {
-      const tx = resolveTx();
-      if (tx) {
-        tx.ops.push({ type: 'replaceAll', domain, payload: [] });
-        tx.clearedDomains.add(domain);
-        tx.overlays.set(domain, new Map());
+      if (boundCtx) {
+        boundCtx.ops.push({ type: 'replaceAll', domain, payload: [] });
+        boundCtx.clearedDomains.add(domain);
+        boundCtx.overlays.set(domain, new Map());
       } else {
         await DatabaseProvider.replaceAll(domain, []);
       }
@@ -427,10 +512,11 @@ function createCanonicalTableWithResolver<T extends Record<string, any> = any>(
   };
 }
 
+/** Creates an unscoped standalone table client (never joins any active transaction) */
 export function createCanonicalTable<T extends Record<string, any> = any>(
   domainOrTable: string
 ): CanonicalTableClient<T> {
-  return createCanonicalTableWithResolver<T>(domainOrTable, () => ambientTxContext);
+  return createCanonicalTableForContext<T>(domainOrTable, null);
 }
 
 type CanonicalTablesOf<DB> = {
@@ -450,13 +536,12 @@ export type CanonicalDbClient = CanonicalTablesOf<BiddalokDB> & {
 
 function createScopedClient(boundCtx: TxContext | null): CanonicalDbClient {
   const localTableCache = new Map<string, CanonicalTableClient<any>>();
-  const resolveTx = () => (boundCtx !== null ? boundCtx : ambientTxContext);
 
   const getScopedTable = (name: string): CanonicalTableClient<any> => {
     const key = canonicalDomain(name);
     let tbl = localTableCache.get(key);
     if (!tbl) {
-      tbl = createCanonicalTableWithResolver(key, resolveTx);
+      tbl = createCanonicalTableForContext(key, boundCtx);
       localTableCache.set(key, tbl);
     }
     return tbl;
@@ -466,6 +551,11 @@ function createScopedClient(boundCtx: TxContext | null): CanonicalDbClient {
     const fn: (tx: CanonicalDbClient) => Promise<R> | R = args[args.length - 1];
     if (typeof fn !== 'function') {
       throw new Error('canonicalDb.transaction requires a callback function as its final argument.');
+    }
+    if (fn.length === 0) {
+      throw new Error(
+        'Legacy zero-argument transaction callbacks are forbidden. Accept an explicit scoped (tx) handle and perform all transactional reads/writes via tx.'
+      );
     }
 
     // 1. Explicit nested savepoint via `tx.transaction(...)` on an already-scoped transaction client
@@ -478,41 +568,16 @@ function createScopedClient(boundCtx: TxContext | null): CanonicalDbClient {
       return result;
     }
 
-    // 2. Top-level explicit scoped transaction (`async (tx) => { ... }`):
-    // Completely isolated from ambient state and other concurrent transactions!
-    if (fn.length > 0) {
-      const isolatedCtx = createTxContext(null);
-      const txClient = createScopedClient(isolatedCtx);
-      const result = await fn(txClient);
-      if (isolatedCtx.ops.length > 0) {
-        await DatabaseProvider.transaction(isolatedCtx.ops);
-      }
-      return result;
+    // 2. Top-level isolated transaction (`canonicalDb.transaction(..., async (tx) => { ... })`):
+    // Zero global/ambient state; validated OCC preconditions enforce conflict detection atomically on commit.
+    const isolatedCtx = createTxContext(null);
+    const txClient = createScopedClient(isolatedCtx);
+    const result = await fn(txClient);
+    if (isolatedCtx.ops.length > 0) {
+      const preconditions = buildOccPreconditions(isolatedCtx);
+      await DatabaseProvider.transaction(isolatedCtx.ops, { preconditions });
     }
-
-    // 3. Top-level zero-arg ambient transaction (`async () => { await canonicalDb.foo.put(...); }`):
-    // Strictly serialized via FIFO mutex so independent ambient transactions NEVER overlap,
-    // NEVER treat each other as nested, and NEVER share uncommitted overlays.
-    let releaseMutex!: () => void;
-    const prevTail = ambientTxTail;
-    ambientTxTail = new Promise<void>((resolve) => {
-      releaseMutex = resolve;
-    });
-
-    await prevTail;
-    const ambientCtx = createTxContext(null);
-    const txClient = createScopedClient(ambientCtx);
-    ambientTxContext = ambientCtx;
-    try {
-      const result = await fn(txClient);
-      if (ambientCtx.ops.length > 0) {
-        await DatabaseProvider.transaction(ambientCtx.ops);
-      }
-      return result;
-    } finally {
-      ambientTxContext = null;
-      releaseMutex();
-    }
+    return result;
   }
 
   return new Proxy(
@@ -533,4 +598,9 @@ function createScopedClient(boundCtx: TxContext | null): CanonicalDbClient {
   );
 }
 
+/**
+ * Unscoped root canonical database client.
+ * Standalone reads/writes on `canonicalDb` NEVER join an active transaction.
+ * All transactional operations MUST accept and use the explicit scoped `(tx)` handle.
+ */
 export const canonicalDb: CanonicalDbClient = createScopedClient(null);

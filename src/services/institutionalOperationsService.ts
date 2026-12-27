@@ -555,12 +555,12 @@ export async function executePromotionBatch(
     db.promotionBatches,
     db.enrollments,
     db.alumniRecords,
-    async () => {
-      await db.promotionBatches.put(batchRecord);
+    async (tx) => {
+      await tx.promotionBatches.put(batchRecord);
 
       for (const item of input.items) {
         const prevSessionKey = item.previousSessionId || item.previousSession || 'ses_prev';
-        const existingPrevEnrollment = await db.enrollments
+        const existingPrevEnrollment = await tx.enrollments
           .where('[studentId+sessionId]')
           .equals([item.studentId, prevSessionKey])
           .first();
@@ -573,12 +573,12 @@ export async function executePromotionBatch(
             : 'active';
 
         if (existingPrevEnrollment) {
-          await db.enrollments.update(existingPrevEnrollment.id, {
+          await tx.enrollments.update(existingPrevEnrollment.id, {
             status: prevStatus,
             updatedAt: now,
           });
         } else if (item.previousClassId) {
-          await db.enrollments.put({
+          await tx.enrollments.put({
             id: generateId('enr_'),
             institutionId,
             studentId: item.studentId,
@@ -596,7 +596,7 @@ export async function executePromotionBatch(
         if (item.outcome === 'promoted' || item.outcome === 'retained') {
           const nextSessionKey = item.newSessionId || item.newSession;
           if (nextSessionKey && nextSessionKey !== prevSessionKey) {
-            const existingNext = await db.enrollments
+            const existingNext = await tx.enrollments
               .where('[studentId+sessionId]')
               .equals([item.studentId, nextSessionKey])
               .first();
@@ -605,7 +605,7 @@ export async function executePromotionBatch(
                 ? item.newClassId || batchRecord.toClassId
                 : item.previousClassId || batchRecord.fromClassId;
             if (existingNext) {
-              await db.enrollments.update(existingNext.id, {
+              await tx.enrollments.update(existingNext.id, {
                 classId: nextClassId,
                 sectionId: item.newSectionId,
                 groupId: item.newGroupId,
@@ -614,7 +614,7 @@ export async function executePromotionBatch(
                 updatedAt: now,
               });
             } else {
-              await db.enrollments.put({
+              await tx.enrollments.put({
                 id: generateId('enr_'),
                 institutionId,
                 studentId: item.studentId,
@@ -634,7 +634,7 @@ export async function executePromotionBatch(
         if (item.outcome === 'graduated') {
           const st = studentMap.get(item.studentId);
           if (st) {
-            const existingAlumnus = await db.alumniRecords
+            const existingAlumnus = await tx.alumniRecords
               .where('studentId')
               .equals(st.id)
               .first();
@@ -665,7 +665,7 @@ export async function executePromotionBatch(
                 createdAt: now,
                 updatedAt: now,
               };
-              await db.alumniRecords.put(alumnus);
+              await tx.alumniRecords.put(alumnus);
             }
           }
         }
@@ -733,8 +733,8 @@ export async function rollbackPromotionBatch(batchId: string): Promise<Promotion
     db.promotionBatches,
     db.enrollments,
     db.alumniRecords,
-    async () => {
-      await db.promotionBatches.update(batchId, {
+    async (tx) => {
+      await tx.promotionBatches.update(batchId, {
         isRolledBack: true,
         rolledBackAt: now,
         rolledBackBy: actor,
@@ -743,12 +743,12 @@ export async function rollbackPromotionBatch(batchId: string): Promise<Promotion
       for (const item of batch.items) {
         const prevSessionKey = item.previousSessionId || item.previousSession;
         if (prevSessionKey) {
-          const prevEnr = await db.enrollments
+          const prevEnr = await tx.enrollments
             .where('[studentId+sessionId]')
             .equals([item.studentId, prevSessionKey])
             .first();
           if (prevEnr) {
-            await db.enrollments.update(prevEnr.id, {
+            await tx.enrollments.update(prevEnr.id, {
               status: 'active',
               updatedAt: now,
             });
@@ -756,21 +756,21 @@ export async function rollbackPromotionBatch(batchId: string): Promise<Promotion
         }
         const nextSessionKey = item.newSessionId || item.newSession;
         if (nextSessionKey && nextSessionKey !== prevSessionKey) {
-          const nextEnr = await db.enrollments
+          const nextEnr = await tx.enrollments
             .where('[studentId+sessionId]')
             .equals([item.studentId, nextSessionKey])
             .first();
           if (nextEnr) {
-            await db.enrollments.delete(nextEnr.id);
+            await tx.enrollments.delete(nextEnr.id);
           }
         }
         if (item.outcome === 'graduated') {
-          const autoAlumnus = await db.alumniRecords
+          const autoAlumnus = await tx.alumniRecords
             .where('studentId')
             .equals(item.studentId)
             .first();
           if (autoAlumnus && autoAlumnus.createdAt === autoAlumnus.updatedAt) {
-            await db.alumniRecords.delete(autoAlumnus.id);
+            await tx.alumniRecords.delete(autoAlumnus.id);
           }
         }
       }
@@ -925,21 +925,21 @@ export async function executeInternalTransfer(
     });
   }
 
-  await db.transaction('rw', db.internalTransfers, db.enrollments, async () => {
+  await db.transaction('rw', db.internalTransfers, db.enrollments, async (tx) => {
     if (transferRecords.length > 0) {
-      await db.internalTransfers.bulkPut(transferRecords);
+      await tx.internalTransfers.bulkPut(transferRecords);
     }
 
     for (const rec of transferRecords) {
       const sesObj = findSession(rec.toSession, sessions);
       const sesKey = sesObj?.id || rec.toSession;
       if (sesKey && rec.toClassId) {
-        const existingEnr = await db.enrollments
+        const existingEnr = await tx.enrollments
           .where('[studentId+sessionId]')
           .equals([rec.studentId, sesKey])
           .first();
         if (existingEnr) {
-          await db.enrollments.update(existingEnr.id, {
+          await tx.enrollments.update(existingEnr.id, {
             classId: rec.toClassId,
             sectionId: rec.toSectionId,
             groupId: rec.toGroupId,
@@ -947,7 +947,7 @@ export async function executeInternalTransfer(
             updatedAt: now,
           });
         } else {
-          await db.enrollments.put({
+          await tx.enrollments.put({
             id: generateId('enr_'),
             institutionId,
             studentId: rec.studentId,
@@ -1574,10 +1574,10 @@ export async function allocateHostelSeat(
     updatedAt: now,
   };
 
-  await db.transaction('rw', db.hostelAllocations, db.hostelRooms, async () => {
-    await db.hostelAllocations.add(allocation);
+  await db.transaction('rw', db.hostelAllocations, db.hostelRooms, async (tx) => {
+    await tx.hostelAllocations.add(allocation);
     const nextOccupied = activeInRoom.length + 1;
-    await db.hostelRooms.update(room.id, {
+    await tx.hostelRooms.update(room.id, {
       status: nextOccupied >= room.capacity ? 'full' : 'available',
       updatedAt: now,
     });
@@ -1610,16 +1610,16 @@ export async function vacateHostelSeat(
     updatedAt: now,
   };
 
-  await db.transaction('rw', db.hostelAllocations, db.hostelRooms, async () => {
-    await db.hostelAllocations.put(updated);
-    const room = await db.hostelRooms.get(existing.roomId);
+  await db.transaction('rw', db.hostelAllocations, db.hostelRooms, async (tx) => {
+    await tx.hostelAllocations.put(updated);
+    const room = await tx.hostelRooms.get(existing.roomId);
     if (room && room.status !== 'maintenance') {
-      const remaining = await db.hostelAllocations
+      const remaining = await tx.hostelAllocations
         .where('roomId')
         .equals(room.id)
         .filter((a) => a.status === 'active' && a.id !== allocationId)
         .count();
-      await db.hostelRooms.update(room.id, {
+      await tx.hostelRooms.update(room.id, {
         status: remaining >= room.capacity ? 'full' : 'available',
         updatedAt: now,
       });

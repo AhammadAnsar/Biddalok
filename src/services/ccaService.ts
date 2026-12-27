@@ -2075,12 +2075,12 @@ class CcaService {
     const nowIso = new Date().toISOString();
     const savedRecords: CcaJerseyAssignment[] = [];
 
-    await db.transaction('rw', db.ccaJerseyAssignments, async () => {
+    await db.transaction('rw', db.ccaJerseyAssignments, async (tx) => {
       for (const item of input.assignments) {
         const existing = item.id
-          ? await db.ccaJerseyAssignments.get(item.id)
+          ? await tx.ccaJerseyAssignments.get(item.id)
           : (
-              await db.ccaJerseyAssignments
+              await tx.ccaJerseyAssignments
                 .where('participantId')
                 .equals(item.participantId)
                 .first()
@@ -2118,7 +2118,7 @@ class CcaService {
           updatedAt: nowIso,
         };
 
-        await db.ccaJerseyAssignments.put(record);
+        await tx.ccaJerseyAssignments.put(record);
         savedRecords.push(record);
       }
     });
@@ -2147,9 +2147,9 @@ class CcaService {
     const today = nowIso.slice(0, 10);
     let updatedCount = 0;
 
-    await db.transaction('rw', db.ccaJerseyAssignments, async () => {
+    await db.transaction('rw', db.ccaJerseyAssignments, async (tx) => {
       for (const id of input.assignmentIds) {
-        const record = await db.ccaJerseyAssignments.get(id);
+        const record = await tx.ccaJerseyAssignments.get(id);
         if (!record) continue;
 
         record.distributionStatus = input.distributionStatus;
@@ -2171,7 +2171,7 @@ class CcaService {
         }
         record.updatedAt = nowIso;
 
-        await db.ccaJerseyAssignments.put(record);
+        await tx.ccaJerseyAssignments.put(record);
         updatedCount++;
       }
     });

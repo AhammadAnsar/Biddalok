@@ -107,20 +107,28 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
     vi.restoreAllMocks();
   });
 
-  describe('A. Dexie (Browser/PWA) Adapter — Concurrent Isolation & Atomicity', () => {
+  describe('A. Dexie (Browser/PWA) Adapter — Strict Scoped Isolation, OCC & Atomicity', () => {
+    it('0. rejects legacy zero-argument transaction callbacks immediately at runtime', async () => {
+      await expect(
+        (canonicalDb.transaction as any)('rw', [canonicalDb.accounts], async () => {
+          await canonicalDb.accounts.put({ id: 'acc_legacy', code: 'L1', name: 'Legacy', type: 'asset' });
+        })
+      ).rejects.toThrow(/Legacy zero-argument transaction callbacks are forbidden/i);
+
+      expect(await dexieDb.accounts.get('acc_legacy')).toBeUndefined();
+    });
+
     it('1. overlapping independent transactions (failing txA + succeeding txB) do NOT lose txB writes or commit txA writes', async () => {
-      // Reproduces the global activeTxStack bug:
-      // Previously txB joined txA as a "nested" tx, so when txA threw, txB's writes were silently lost!
-      const txA = canonicalDb.transaction('rw', [canonicalDb.accounts], async () => {
-        await canonicalDb.accounts.put({ id: 'acc_a', code: 'A1', name: 'Tx A', type: 'asset' });
+      const txA = canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
+        await tx.accounts.put({ id: 'acc_a', code: 'A1', name: 'Tx A', type: 'asset' });
         await delay(30);
         throw new Error('txA intentional rollback');
       });
 
       const txB = (async () => {
         await delay(5); // Starts while txA is suspended mid-flight
-        return canonicalDb.transaction('rw', [canonicalDb.accounts], async () => {
-          await canonicalDb.accounts.put({ id: 'acc_b', code: 'B1', name: 'Tx B', type: 'income' });
+        return canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
+          await tx.accounts.put({ id: 'acc_b', code: 'B1', name: 'Tx B', type: 'income' });
           await delay(5);
           return 'B_OK';
         });
@@ -137,18 +145,16 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
     });
 
     it('2. succeeding txA + failing txB: txB partial writes MUST NOT leak into txA commit', async () => {
-      // Reproduces the reverse global activeTxStack bug:
-      // Previously txB pushed ops into txA's ctx.ops before throwing, so txA committed txB's aborted write!
-      const txA = canonicalDb.transaction('rw', [canonicalDb.accounts], async () => {
-        await canonicalDb.accounts.put({ id: 'acc_ok', code: 'OK1', name: 'Good Tx', type: 'asset' });
+      const txA = canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
+        await tx.accounts.put({ id: 'acc_ok', code: 'OK1', name: 'Good Tx', type: 'asset' });
         await delay(35);
         return 'A_OK';
       });
 
       const txB = (async () => {
         await delay(5);
-        return canonicalDb.transaction('rw', [canonicalDb.accounts], async () => {
-          await canonicalDb.accounts.put({ id: 'acc_bad', code: 'BAD1', name: 'Aborted Tx', type: 'expense' });
+        return canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
+          await tx.accounts.put({ id: 'acc_bad', code: 'BAD1', name: 'Aborted Tx', type: 'expense' });
           throw new Error('txB failed after partial write');
         });
       })();
@@ -157,12 +163,44 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
       expect(resA.status).toBe('fulfilled');
       expect(resB.status).toBe('rejected');
 
-      // txA MUST commit; txB's aborted partial write MUST NOT exist in Dexie!
       expect(await dexieDb.accounts.get('acc_ok')).toMatchObject({ id: 'acc_ok', code: 'OK1' });
       expect(await dexieDb.accounts.get('acc_bad')).toBeUndefined();
     });
 
-    it('3. explicit scoped tx handles run truly concurrently with strict cross-transaction isolation and read-your-own-writes', async () => {
+    it('3. unscoped standalone canonicalDb reads and writes NEVER join an active transaction', async () => {
+      let releaseTx!: () => void;
+      const holdTx = new Promise<void>((r) => {
+        releaseTx = r;
+      });
+      let txWrote!: () => void;
+      const txWroteReady = new Promise<void>((r) => {
+        txWrote = r;
+      });
+
+      const failingTx = canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
+        await tx.accounts.put({ id: 'acc_in_tx', code: 'TX1', name: 'In Tx', type: 'asset' });
+        txWrote();
+        await holdTx;
+        throw new Error('Rollback tx after standalone write');
+      });
+
+      await txWroteReady;
+
+      // Standalone read must NOT see uncommitted tx write
+      expect(await canonicalDb.accounts.get('acc_in_tx')).toBeUndefined();
+
+      // Standalone write must commit immediately and independently (never absorbed or rolled back by failingTx)
+      await canonicalDb.accounts.put({ id: 'acc_standalone', code: 'ST1', name: 'Standalone', type: 'income' });
+      expect((await dexieDb.accounts.get('acc_standalone'))?.code).toBe('ST1');
+
+      releaseTx();
+      await expect(failingTx).rejects.toThrow('Rollback tx after standalone write');
+
+      expect(await dexieDb.accounts.get('acc_in_tx')).toBeUndefined();
+      expect((await dexieDb.accounts.get('acc_standalone'))?.code).toBe('ST1');
+    });
+
+    it('4. explicit scoped tx handles run truly concurrently with strict cross-transaction isolation and read-your-own-writes', async () => {
       let txASawOwnWrite: any = null;
       let txBSawTxAUncommitted: any = 'NOT_CHECKED';
       let txASawTxBUncommitted: any = 'NOT_CHECKED';
@@ -188,7 +226,6 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
 
       const txB = (async () => {
         await aWroteReady;
-        // Independent read outside both transactions must not see uncommitted txA write
         outsideSawUncommitted = await canonicalDb.accounts.get('acc_iso_a');
 
         return canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
@@ -209,12 +246,82 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
       expect(txBSawTxAUncommitted).toBeUndefined();
       expect(txASawTxBUncommitted).toBeUndefined();
 
-      // Both committed durably after completion
       expect((await dexieDb.accounts.get('acc_iso_a'))?.code).toBe('ISO-A');
       expect((await dexieDb.accounts.get('acc_iso_b'))?.code).toBe('ISO-B');
     });
 
-    it('4. concurrent writes across 10 overlapping independent transactions commit all 10 records with zero lost updates', async () => {
+    it('5. same-record concurrent RMW transactions detect conflict at authoritative Dexie boundary (zero lost updates)', async () => {
+      await canonicalDb.accounts.put({ id: 'acc_rmw', code: 'BAL-100', name: 'Cash', type: 'asset' });
+
+      let bothRead!: () => void;
+      let readCount = 0;
+      const allReadPromise = new Promise<void>((r) => {
+        bothRead = r;
+      });
+
+      const tx1 = canonicalDb.transaction('rw', [canonicalDb.accounts, canonicalDb.journals], async (tx) => {
+        const current = await tx.accounts.get('acc_rmw');
+        readCount++;
+        if (readCount === 2) bothRead();
+        await allReadPromise;
+        await tx.accounts.put({ ...current!, code: 'BAL-150' });
+        await tx.journals.put({ id: 'jrn_rmw_1', voucherNo: 'JV-RMW-1', status: 'posted' });
+        return 'TX1_COMMITTED';
+      });
+
+      const tx2 = canonicalDb.transaction('rw', [canonicalDb.accounts, canonicalDb.journals], async (tx) => {
+        const current = await tx.accounts.get('acc_rmw');
+        readCount++;
+        if (readCount === 2) bothRead();
+        await allReadPromise;
+        await delay(10); // Ensure tx1 commits first
+        await tx.accounts.put({ ...current!, code: 'BAL-200' });
+        await tx.journals.put({ id: 'jrn_rmw_2', voucherNo: 'JV-RMW-2', status: 'posted' });
+        return 'TX2_COMMITTED';
+      });
+
+      const [r1, r2] = await Promise.allSettled([tx1, tx2]);
+      expect(r1.status).toBe('fulfilled');
+      expect(r2.status).toBe('rejected');
+      if (r2.status === 'rejected') {
+        expect(String(r2.reason?.message || r2.reason)).toMatch(/CONFLICT:/i);
+      }
+
+      // tx1's update is preserved; tx2's conflicting update AND its side-effect journal are atomically rolled back!
+      expect((await dexieDb.accounts.get('acc_rmw'))?.code).toBe('BAL-150');
+      expect(await dexieDb.journals.get('jrn_rmw_1')).toBeDefined();
+      expect(await dexieDb.journals.get('jrn_rmw_2')).toBeUndefined();
+    });
+
+    it('6. standalone write racing with an in-flight RMW transaction triggers OCC conflict and preserves standalone write', async () => {
+      await canonicalDb.accounts.put({ id: 'acc_race', code: 'V1', name: 'Race', type: 'asset' });
+
+      let txReadDone!: () => void;
+      const txReadReady = new Promise<void>((r) => {
+        txReadDone = r;
+      });
+      let resumeTx!: () => void;
+      const waitResume = new Promise<void>((r) => {
+        resumeTx = r;
+      });
+
+      const rmwTx = canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
+        const row = await tx.accounts.get('acc_race');
+        txReadDone();
+        await waitResume;
+        await tx.accounts.put({ ...row!, code: 'V2-TX' });
+      });
+
+      await txReadReady;
+      // Standalone update commits while rmwTx is in-flight
+      await canonicalDb.accounts.put({ id: 'acc_race', code: 'V2-STANDALONE', name: 'Race', type: 'asset' });
+      resumeTx();
+
+      await expect(rmwTx).rejects.toThrow(/CONFLICT:/i);
+      expect((await dexieDb.accounts.get('acc_race'))?.code).toBe('V2-STANDALONE');
+    });
+
+    it('7. concurrent writes across 10 overlapping independent transactions commit all 10 records with zero lost updates', async () => {
       const results = await Promise.all(
         Array.from({ length: 10 }, (_, idx) =>
           canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
@@ -235,14 +342,14 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
       expect(all).toHaveLength(10);
     });
 
-    it('5. legitimate nested transaction supports savepoint rollback without corrupting parent writes', async () => {
+    it('8. legitimate nested savepoint supports rollback without corrupting parent writes AND preserves OCC baseline', async () => {
+      await canonicalDb.accounts.put({ id: 'acc_nested_occ', code: 'BASE', name: 'Nested OCC', type: 'asset' });
+
       await canonicalDb.transaction('rw', [canonicalDb.accounts, canonicalDb.journals], async (tx) => {
         await tx.accounts.put({ id: 'acc_parent', code: 'P1', name: 'Parent', type: 'asset' });
 
-        // Nested savepoint fails and is caught by parent
         await expect(
           tx.transaction('rw', [canonicalDb.accounts, canonicalDb.journals], async (nestedTx) => {
-            // Nested tx sees parent's uncommitted write
             expect((await nestedTx.accounts.get('acc_parent'))?.code).toBe('P1');
             await nestedTx.journals.put({ id: 'jrn_nested_fail', voucherNo: 'JV-FAIL', status: 'draft' });
             expect((await nestedTx.journals.get('jrn_nested_fail'))?.voucherNo).toBe('JV-FAIL');
@@ -250,11 +357,9 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
           })
         ).rejects.toThrow('Nested savepoint aborted');
 
-        // Parent MUST NOT see rolled-back nested write, and MUST still see its own write
         expect(await tx.journals.get('jrn_nested_fail')).toBeUndefined();
         expect((await tx.accounts.get('acc_parent'))?.code).toBe('P1');
 
-        // Second nested savepoint succeeds and merges into parent
         await tx.transaction('rw', [canonicalDb.journals], async (nestedOk) => {
           await nestedOk.journals.put({ id: 'jrn_nested_ok', voucherNo: 'JV-OK', status: 'posted' });
         });
@@ -264,9 +369,50 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
       expect((await dexieDb.accounts.get('acc_parent'))?.code).toBe('P1');
       expect(await dexieDb.journals.get('jrn_nested_fail')).toBeUndefined();
       expect((await dexieDb.journals.get('jrn_nested_ok'))?.voucherNo).toBe('JV-OK');
+
+      // Nested savepoint read baseline must also trigger OCC if modified concurrently
+      await expect(
+        canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
+          await tx.transaction('rw', [canonicalDb.accounts], async (nestedTx) => {
+            const row = await nestedTx.accounts.get('acc_nested_occ');
+            // Concurrent standalone modification
+            await canonicalDb.accounts.put({ ...row!, code: 'EXTERNAL' });
+            await nestedTx.accounts.put({ ...row!, code: 'NESTED_STALE' });
+          });
+        })
+      ).rejects.toThrow(/CONFLICT:/i);
+
+      expect((await dexieDb.accounts.get('acc_nested_occ'))?.code).toBe('EXTERNAL');
     });
 
-    it('6. commit failure rejects loudly and leaves database clean for subsequent transactions', async () => {
+    it('9. enforces RBAC authorization at authoritative boundary inside transactions', async () => {
+      // Switch to student role (no finance:manage permission)
+      useAuthStore.setState({
+        isAuthenticated: true,
+        activeRole: 'student',
+        currentUser: {
+          id: 'usr_student',
+          username: 'student1',
+          name: 'Student',
+          role: 'student',
+          isActive: true,
+          passHash: '',
+          salt: '',
+          mustChangePassword: false,
+        },
+        sessionExpiresAt: Date.now() + 3600_000,
+      });
+
+      await expect(
+        canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
+          await tx.accounts.put({ id: 'acc_unauth', code: 'NO', name: 'Denied', type: 'asset' });
+        })
+      ).rejects.toThrow(/denied|unauthorized|permission/i);
+
+      expect(await dexieDb.accounts.get('acc_unauth')).toBeUndefined();
+    });
+
+    it('10. commit failure rejects loudly and leaves database clean for subsequent transactions', async () => {
       const txSpy = vi.spyOn(DatabaseProvider, 'transaction').mockRejectedValueOnce(new Error('Disk I/O commit failure'));
 
       await expect(
@@ -280,7 +426,6 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
 
       txSpy.mockRestore();
 
-      // Next transaction succeeds cleanly
       await canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
         await tx.accounts.put({ id: 'acc_after_fail', code: 'AF1', name: 'Recovered', type: 'asset' });
       });
@@ -288,15 +433,15 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
     });
   });
 
-  describe('B. Desktop SQLite (electron/database.cjs) Adapter — Concurrent Transactions, Legacy Upgrade & Backup/Restore', () => {
-    it('7. runs overlapping independent canonicalDb transactions against real better-sqlite3 via IPC with strict isolation, legacy v10->v11 upgrade, and backup/restore parity', async () => {
+  describe('B. Desktop SQLite (electron/database.cjs) Adapter — Concurrent Isolation, OCC, RBAC, Legacy Upgrade & Backup/Restore', () => {
+    it('11. verifies overlapping transactions, standalone isolation, same-record OCC lost-update prevention, nested savepoints, RBAC, legacy v10->v11 upgrade, and backup/restore on real better-sqlite3', async () => {
       const env = loadRealElectronSqliteEnv();
       try {
         const dbDir = path.join(env.tmpDir, 'Database');
         fs.mkdirSync(dbDir, { recursive: true });
         const dbPath = path.join(dbDir, 'biddalok_offline.sqlite');
 
-        // Seed legacy v10 SQLite database with Bengali academic class & student data
+        // Seed legacy v10 SQLite database with Bengali academic class
         const seedDb = new Database(dbPath);
         seedDb.exec(`
           CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -328,7 +473,6 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
         expect(setup.success).toBe(true);
         const token = setup.token;
 
-        // Wire window.desktopApi.db.invoke to real Electron IPC handler backed by better-sqlite3
         const storageMap = new Map<string, string>([['sessionToken', token]]);
         (globalThis as any).localStorage = {
           getItem: (k: string) => storageMap.get(k) ?? null,
@@ -345,12 +489,12 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
           },
         };
 
-        // Verify legacy v10 academicClasses migrated cleanly into v11 SQLite table
+        // 1. Verify legacy v10 academicClasses migrated cleanly into v11 SQLite table
         const classes = await canonicalDb.classes.toArray();
         expect(classes).toHaveLength(1);
         expect(classes[0].nameBn).toBe('নবম শ্রেণি');
 
-        // Run overlapping independent transactions on real SQLite: txFail rolls back, txWin commits
+        // 2. Overlapping independent transactions on real SQLite: txFail rolls back, txWin commits
         const txFail = canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
           await tx.accounts.put({ id: 'sq_acc_fail', code: 'SF1', name: 'SQLite Fail', type: 'expense' });
           await delay(25);
@@ -370,20 +514,81 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
         expect(rFail.status).toBe('rejected');
         expect(rWin.status).toBe('fulfilled');
 
-        // Authoritative SQLite has ONLY txWin's rows; Dexie has ZERO shadow writes!
         expect(await canonicalDb.accounts.get('sq_acc_fail')).toBeUndefined();
         expect((await canonicalDb.accounts.get('sq_acc_win'))?.code).toBe('SW1');
         expect((await canonicalDb.journals.get('sq_jrn_win'))?.voucherNo).toBe('JV-SQ-1');
+
+        // 3. Same-record concurrent RMW conflict detection on real SQLite (prevents lost updates!)
+        await canonicalDb.accounts.put({ id: 'sq_rmw', code: 'SQ-100', name: 'SQLite RMW', type: 'asset' });
+        let sqReads = 0;
+        let releaseSq!: () => void;
+        const waitSqReads = new Promise<void>((r) => {
+          releaseSq = r;
+        });
+
+        const sqTx1 = canonicalDb.transaction('rw', [canonicalDb.accounts, canonicalDb.journals], async (tx) => {
+          const row = await tx.accounts.get('sq_rmw');
+          sqReads++;
+          if (sqReads === 2) releaseSq();
+          await waitSqReads;
+          await tx.accounts.put({ ...row!, code: 'SQ-150' });
+          await tx.journals.put({ id: 'sq_jrn_rmw_1', voucherNo: 'JV-SQRMW-1', status: 'posted' });
+        });
+
+        const sqTx2 = canonicalDb.transaction('rw', [canonicalDb.accounts, canonicalDb.journals], async (tx) => {
+          const row = await tx.accounts.get('sq_rmw');
+          sqReads++;
+          if (sqReads === 2) releaseSq();
+          await waitSqReads;
+          await delay(10);
+          await tx.accounts.put({ ...row!, code: 'SQ-200' });
+          await tx.journals.put({ id: 'sq_jrn_rmw_2', voucherNo: 'JV-SQRMW-2', status: 'posted' });
+        });
+
+        const [sr1, sr2] = await Promise.allSettled([sqTx1, sqTx2]);
+        expect(sr1.status).toBe('fulfilled');
+        expect(sr2.status).toBe('rejected');
+        if (sr2.status === 'rejected') {
+          expect(String(sr2.reason?.message || sr2.reason)).toMatch(/CONFLICT:/i);
+        }
+        expect((await canonicalDb.accounts.get('sq_rmw'))?.code).toBe('SQ-150');
+        expect(await canonicalDb.journals.get('sq_jrn_rmw_1')).toBeDefined();
+        expect(await canonicalDb.journals.get('sq_jrn_rmw_2')).toBeUndefined();
+
+        // 4. Nested savepoint rollback on real SQLite
+        await canonicalDb.transaction('rw', [canonicalDb.accounts, canonicalDb.journals], async (tx) => {
+          await tx.accounts.put({ id: 'sq_parent', code: 'SQP', name: 'Parent', type: 'asset' });
+          await expect(
+            tx.transaction('rw', [canonicalDb.journals], async (nested) => {
+              await nested.journals.put({ id: 'sq_nested_aborted', voucherNo: 'JV-NO', status: 'draft' });
+              throw new Error('SQLite nested rollback');
+            })
+          ).rejects.toThrow('SQLite nested rollback');
+        });
+        expect((await canonicalDb.accounts.get('sq_parent'))?.code).toBe('SQP');
+        expect(await canonicalDb.journals.get('sq_nested_aborted')).toBeUndefined();
+
+        // 5. Authorization enforcement on real SQLite (invalid/missing session token rejected)
+        storageMap.set('sessionToken', 'invalid_token_xyz');
+        await expect(
+          canonicalDb.transaction('rw', [canonicalDb.accounts], async (tx) => {
+            await tx.accounts.put({ id: 'sq_unauth', code: 'UA', name: 'Unauth', type: 'asset' });
+          })
+        ).rejects.toThrow(/Unauthorized|session|denied/i);
+        storageMap.set('sessionToken', token);
+        expect(await canonicalDb.accounts.get('sq_unauth')).toBeUndefined();
+
+        // Zero Dexie shadow writes on Desktop!
         expect(await dexieDb.accounts.count()).toBe(0);
 
-        // Backup & restore round-trip on real SQLite preserves migrated v11 classes + committed tx rows
+        // 6. Backup & restore round-trip on real SQLite preserves migrated v11 classes + committed tx rows
         const backup = await env.handlers.get('db:backup')!(env.mockEvent, token);
         expect(backup.success).toBe(true);
         expect(backup.payload.academicClasses).toHaveLength(1);
         expect(backup.payload.accounts.some((a: any) => a.id === 'sq_acc_win')).toBe(true);
+        expect(backup.payload.accounts.some((a: any) => a.id === 'sq_rmw' && a.code === 'SQ-150')).toBe(true);
         expect(backup.payload.accounts.some((a: any) => a.id === 'sq_acc_fail')).toBe(false);
 
-        // Reset + Restore from backup verifies full recoverability
         const resetRes = await env.handlers.get('db:reset')!(env.mockEvent, token);
         expect(resetRes.success).toBe(true);
         expect(await canonicalDb.accounts.count()).toBe(0);
@@ -397,6 +602,7 @@ describe('Canonical Transaction Concurrency, Isolation & Atomicity Regression Su
         );
         expect(restoreRes.success).toBe(true);
         expect((await canonicalDb.accounts.get('sq_acc_win'))?.code).toBe('SW1');
+        expect((await canonicalDb.accounts.get('sq_rmw'))?.code).toBe('SQ-150');
         expect((await canonicalDb.classes.toArray())[0]?.nameBn).toBe('নবম শ্রেণি');
       } finally {
         env.cleanup();

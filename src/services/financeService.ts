@@ -41,16 +41,16 @@ export async function createInvoice(
   return db.transaction(
     'rw',
     [db.students, db.feeHeads, db.accounts, db.fiscalPeriods, db.invoices, db.invoiceLines, db.journals, db.journalLines],
-    async () => {
+    async (tx) => {
       // C-07: Strict referential integrity & open fiscal period validation inside transaction
       const student =
-        (await db.students.get(studentId)) ||
-        (await db.students.where('studentId').equals(studentId).first());
+        (await tx.students.get(studentId)) ||
+        (await tx.students.where('studentId').equals(studentId).first());
       if (!student) {
         throw new Error(`Invalid student reference: student "${studentId}" does not exist.`);
       }
 
-      const period = await db.fiscalPeriods.get(periodId);
+      const period = await tx.fiscalPeriods.get(periodId);
       if (!period) {
         throw new Error(`Invalid fiscal period reference: "${periodId}" does not exist.`);
       }
@@ -62,17 +62,17 @@ export async function createInvoice(
         throw new Error(`Fiscal period "${periodId}" is closed; new invoices cannot be posted.`);
       }
 
-      const arAccount = await db.accounts.get(receivableAccountId);
+      const arAccount = await tx.accounts.get(receivableAccountId);
       if (!arAccount) {
         throw new Error(`Invalid receivable account reference: "${receivableAccountId}" does not exist.`);
       }
 
       for (const l of lines) {
-        const fh = await db.feeHeads.get(l.feeHeadId);
+        const fh = await tx.feeHeads.get(l.feeHeadId);
         if (!fh) {
           throw new Error(`Invalid fee head reference: "${l.feeHeadId}" does not exist.`);
         }
-        const incAcc = await db.accounts.get(l.incomeAccountId);
+        const incAcc = await tx.accounts.get(l.incomeAccountId);
         if (!incAcc) {
           throw new Error(`Invalid income account reference: "${l.incomeAccountId}" does not exist.`);
         }
@@ -93,7 +93,7 @@ export async function createInvoice(
         totalAmountMinor,
         status: 'posted'
       };
-      await db.invoices.add(invoice);
+      await tx.invoices.add(invoice);
 
     // 2. Create Invoice Lines
     const invoiceLines: InvoiceLine[] = lines.map(l => ({
@@ -102,7 +102,7 @@ export async function createInvoice(
       feeHeadId: l.feeHeadId,
       amountMinor: l.amountMinor
     }));
-    await db.invoiceLines.bulkAdd(invoiceLines);
+    await tx.invoiceLines.bulkAdd(invoiceLines);
 
     // 3. Post Journal (Debit AR, Credit Incomes)
     const journalId = generateId('jrn_');
@@ -124,8 +124,8 @@ export async function createInvoice(
       referenceId: invoiceId,
       status: 'posted'
     };
-    await db.journals.add(journal);
-    await db.journalLines.bulkAdd(journalLines.map(l => ({ ...l, id: generateId('jrnl_'), journalId } as JournalLine)));
+    await tx.journals.add(journal);
+    await tx.journalLines.bulkAdd(journalLines.map(l => ({ ...l, id: generateId('jrnl_'), journalId } as JournalLine)));
 
     return invoice;
   });
@@ -153,7 +153,7 @@ export async function postReceipt(
     assertPositiveMinorInteger(a.amountMinor, 'Allocation amountMinor');
   }
 
-  return db.transaction('rw', db.receipts, db.receiptAllocations, db.journals, db.journalLines, db.invoices, async () => {
+  return db.transaction('rw', db.receipts, db.receiptAllocations, db.journals, db.journalLines, db.invoices, async (tx) => {
     const allocatedAmount = allocations.reduce((sum, a) => sum + a.amountMinor, 0);
     if (allocatedAmount > amountMinor) {
       throw new Error('Cannot allocate more than receipt amount');
@@ -170,7 +170,7 @@ export async function postReceipt(
     }
 
     for (const [invId, reqAmt] of requestedByInvoice.entries()) {
-      const inv = await db.invoices.get(invId);
+      const inv = await tx.invoices.get(invId);
       if (!inv) {
         throw new Error(`Target invoice ${invId} does not exist.`);
       }
@@ -181,11 +181,11 @@ export async function postReceipt(
         throw new Error(`Target invoice ${invId} does not belong to student ${studentId}.`);
       }
 
-      const existingAllocs = await db.receiptAllocations.where('invoiceId').equals(invId).toArray();
+      const existingAllocs = await tx.receiptAllocations.where('invoiceId').equals(invId).toArray();
       let alreadyPaid = 0;
       if (existingAllocs.length > 0) {
         const recIds = Array.from(new Set(existingAllocs.map((x) => x.receiptId)));
-        const postedRecs = await db.receipts.where('id').anyOf(recIds).filter((r) => r.status === 'posted').toArray();
+        const postedRecs = await tx.receipts.where('id').anyOf(recIds).filter((r) => r.status === 'posted').toArray();
         const postedRecSet = new Set(postedRecs.map((r) => r.id));
         alreadyPaid = existingAllocs
           .filter((x) => postedRecSet.has(x.receiptId))
@@ -212,11 +212,11 @@ export async function postReceipt(
       accountId: cashAccountId,
       status: 'posted'
     };
-    await db.receipts.add(receipt);
+    await tx.receipts.add(receipt);
 
     // 2. Create Allocations
     if (allocations.length > 0) {
-      await db.receiptAllocations.bulkAdd(allocations.map(a => ({
+      await tx.receiptAllocations.bulkAdd(allocations.map(a => ({
         id: generateId('reca_'),
         receiptId,
         invoiceId: a.invoiceId,
@@ -256,8 +256,8 @@ export async function postReceipt(
       referenceId: receiptId,
       status: 'posted'
     };
-    await db.journals.add(journal);
-    await db.journalLines.bulkAdd(journalLines.map(l => ({ ...l, id: generateId('jrnl_'), journalId } as JournalLine)));
+    await tx.journals.add(journal);
+    await tx.journalLines.bulkAdd(journalLines.map(l => ({ ...l, id: generateId('jrnl_'), journalId } as JournalLine)));
 
     return receipt;
   });
@@ -269,15 +269,15 @@ export async function reverseReceipt(
   reversedById: string,
   reversalReason: string
 ): Promise<void> {
-  return db.transaction('rw', db.receipts, db.journals, db.journalLines, async () => {
-    const receipt = await db.receipts.get(receiptId);
+  return db.transaction('rw', db.receipts, db.journals, db.journalLines, async (tx) => {
+    const receipt = await tx.receipts.get(receiptId);
     if (!receipt || receipt.status !== 'posted') throw new Error('Invalid or already reversed receipt');
 
     // Find original journal
-    const origJournal = await db.journals.where('referenceId').equals(receiptId).first();
+    const origJournal = await tx.journals.where('referenceId').equals(receiptId).first();
     if (!origJournal) throw new Error('Original journal not found');
 
-    const origLines = await db.journalLines.where('journalId').equals(origJournal.id).toArray();
+    const origLines = await tx.journalLines.where('journalId').equals(origJournal.id).toArray();
 
     // Create reversing journal (flip debits and credits)
     const revJournalId = generateId('jrn_');
@@ -288,7 +288,7 @@ export async function reverseReceipt(
     }));
     validateJournalBalance(revLines);
 
-    await db.journals.add({
+    await tx.journals.add({
       id: revJournalId,
       voucherNo: `REV-${revJournalId.replace(/^jrn_/, '').toUpperCase()}`,
       date: new Date().toISOString().split('T')[0],
@@ -298,10 +298,10 @@ export async function reverseReceipt(
       referenceId: receiptId,
       status: 'posted'
     });
-    await db.journalLines.bulkAdd(revLines.map(l => ({ ...l, id: generateId('jrnl_'), journalId: revJournalId } as JournalLine)));
+    await tx.journalLines.bulkAdd(revLines.map(l => ({ ...l, id: generateId('jrnl_'), journalId: revJournalId } as JournalLine)));
 
     // Mark receipt as reversed
-    await db.receipts.update(receiptId, { status: 'reversed', reversedById, reversalReason });
+    await tx.receipts.update(receiptId, { status: 'reversed', reversedById, reversalReason });
   });
 }
 

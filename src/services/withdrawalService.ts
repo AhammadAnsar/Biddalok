@@ -97,8 +97,11 @@ function makeAuditEntry(
   };
 }
 
+const sequenceLocks = new Map<string, Promise<unknown>>();
+
 /**
- * Concurrency-safe atomic sequence counter inside Dexie transaction.
+ * Concurrency-safe atomic sequence counter inside a canonical transaction
+ * with per-scope serialization and OCC conflict retry.
  * Never uses record count + 1.
  */
 export async function nextAtomicSequence(
@@ -106,27 +109,57 @@ export async function nextAtomicSequence(
   prefix: string,
   year: string
 ): Promise<number> {
-  return db.transaction('rw', db.documentSequences, async () => {
-    const existing = await db.documentSequences.where('scopeKey').equals(scopeKey).first();
-    const now = new Date().toISOString();
-    if (existing) {
-      const nextVal = existing.currentValue + 1;
-      await db.documentSequences.update(existing.id, {
-        currentValue: nextVal,
-        updatedAt: now,
-      });
-      return nextVal;
-    }
-    await db.documentSequences.add({
-      id: `seq_${scopeKey}`,
-      scopeKey,
-      prefix,
-      year,
-      currentValue: 1,
-      updatedAt: now,
-    });
-    return 1;
+  const prev = sequenceLocks.get(scopeKey) || Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
   });
+  const chained = prev.then(() => gate);
+  sequenceLocks.set(scopeKey, chained);
+
+  await prev;
+  try {
+    const maxAttempts = 8;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        return await db.transaction('rw', db.documentSequences, async (tx) => {
+          const seqId = `seq_${scopeKey}`;
+          const existing =
+            (await tx.documentSequences.get(seqId)) ||
+            (await tx.documentSequences.where('scopeKey').equals(scopeKey).first());
+          const now = new Date().toISOString();
+          if (existing) {
+            const nextVal = existing.currentValue + 1;
+            await tx.documentSequences.update(existing.id, {
+              currentValue: nextVal,
+              updatedAt: now,
+            });
+            return nextVal;
+          }
+          await tx.documentSequences.add({
+            id: seqId,
+            scopeKey,
+            prefix,
+            year,
+            currentValue: 1,
+            updatedAt: now,
+          });
+          return 1;
+        });
+      } catch (err: any) {
+        if (attempt < maxAttempts && /CONFLICT:/i.test(String(err?.message || ''))) {
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error(`Failed to allocate atomic sequence for ${scopeKey} after ${maxAttempts} attempts.`);
+  } finally {
+    release();
+    if (sequenceLocks.get(scopeKey) === chained) {
+      sequenceLocks.delete(scopeKey);
+    }
+  }
 }
 
 function buildStudentAcademicContext(student: Student, selectedExamTermId?: string, sessionId?: string) {
@@ -941,27 +974,27 @@ export async function issueTransferCertificate(
     db.documentSequences,
     db.transferCertificates,
     db.tcApplications,
-    async () => {
+    async (tx) => {
       // Re-check inside transaction for strict concurrency safety
-      const freshApp = await db.tcApplications.get(applicationId);
+      const freshApp = await tx.tcApplications.get(applicationId);
       if (!freshApp) throw new Error('আবেদনটি পাওয়া যায়নি।');
       if (freshApp.certificateId && !options.replacesCertificateId) {
-        const existingCert = await db.transferCertificates.get(freshApp.certificateId);
+        const existingCert = await tx.transferCertificates.get(freshApp.certificateId);
         if (existingCert && existingCert.status !== 'revoked' && existingCert.status !== 'superseded') {
           return existingCert;
         }
       }
 
       const scopeKey = `tc_cert_${instId}_${year}`;
-      const existingSeq = await db.documentSequences.where('scopeKey').equals(scopeKey).first();
+      const existingSeq = await tx.documentSequences.where('scopeKey').equals(scopeKey).first();
       const seqNum = existingSeq ? existingSeq.currentValue + 1 : 1;
       if (existingSeq) {
-        await db.documentSequences.update(existingSeq.id, {
+        await tx.documentSequences.update(existingSeq.id, {
           currentValue: seqNum,
           updatedAt: now,
         });
       } else {
-        await db.documentSequences.add({
+        await tx.documentSequences.add({
           id: `seq_${scopeKey}`,
           scopeKey,
           prefix: settings.tcNumberPrefix || 'TC',
@@ -985,10 +1018,10 @@ export async function issueTransferCertificate(
 
       let version = 1;
       if (options.replacesCertificateId) {
-        const prev = await db.transferCertificates.get(options.replacesCertificateId);
+        const prev = await tx.transferCertificates.get(options.replacesCertificateId);
         if (prev) {
           version = (prev.version || 1) + 1;
-          await db.transferCertificates.update(prev.id, {
+          await tx.transferCertificates.update(prev.id, {
             status: 'superseded',
             updatedAt: now,
           });
@@ -1021,8 +1054,8 @@ export async function issueTransferCertificate(
         updatedAt: now,
       };
 
-      await db.transferCertificates.add(record);
-      await db.tcApplications.update(freshApp.id, {
+      await tx.transferCertificates.add(record);
+      await tx.tcApplications.update(freshApp.id, {
         status: 'issued',
         certificateId: record.id,
         auditTrail: [
@@ -1258,11 +1291,11 @@ export async function revokeTransferCertificate(
     db.transferCertificates,
     db.tcApplications,
     db.transferDeliveries,
-    async () => {
-      await db.transferCertificates.put(updated);
-      const app = await db.tcApplications.get(cert.applicationId);
+    async (tx) => {
+      await tx.transferCertificates.put(updated);
+      const app = await tx.tcApplications.get(cert.applicationId);
       if (app) {
-        await db.tcApplications.update(app.id, {
+        await tx.tcApplications.update(app.id, {
           status: 'revoked',
           decisionReason: reason.trim(),
           auditTrail: [
@@ -1273,12 +1306,12 @@ export async function revokeTransferCertificate(
         });
       }
       // Void any linked delivery record so revoked certificates do not appear as valid distributions
-      const delivery = await db.transferDeliveries
+      const delivery = await tx.transferDeliveries
         .where('certificateId')
         .equals(cert.id)
         .first();
       if (delivery) {
-        await db.transferDeliveries.update(delivery.id, {
+        await tx.transferDeliveries.update(delivery.id, {
           confirmationStatus: 'voided',
           remarks: `${delivery.remarks ? delivery.remarks + ' | ' : ''}সনদ বাতিল: ${reason.trim()}`,
           updatedAt: now,
@@ -1472,16 +1505,16 @@ export async function confirmCertificateDelivery(
     db.transferDeliveries,
     db.transferCertificates,
     db.tcApplications,
-    async () => {
+    async (tx) => {
       if (existingDelivery) {
-        await db.transferDeliveries.delete(existingDelivery.id);
+        await tx.transferDeliveries.delete(existingDelivery.id);
       }
-      await db.transferDeliveries.add(deliveryRecord);
-      await db.transferCertificates.update(cert.id, {
+      await tx.transferDeliveries.add(deliveryRecord);
+      await tx.transferCertificates.update(cert.id, {
         status: 'delivered',
         updatedAt: now,
       });
-      await db.tcApplications.update(app.id, {
+      await tx.tcApplications.update(app.id, {
         status: 'delivered',
         deliveryId: deliveryRecord.id,
         auditTrail: [

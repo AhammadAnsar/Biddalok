@@ -7,6 +7,13 @@ export type DbTransactionOp =
   | { type: 'delete'; domain: string; id: string }
   | { type: 'bulkDelete'; domain: string; ids: string[] };
 
+export interface DbTransactionPrecondition {
+  domain: string;
+  id: string;
+  /** JSON snapshot of the record at transaction read time, or null if it did not exist */
+  expectedJson: string | null;
+}
+
 type DomainChangeListener = (domains: string[]) => void;
 const domainChangeListeners = new Set<DomainChangeListener>();
 
@@ -90,12 +97,19 @@ export const DatabaseProvider = {
     emitDomainChange([tableName]);
   },
 
-  async transaction(operations: DbTransactionOp[]): Promise<{ success: true; count: number }> {
-    if (!Array.isArray(operations) || operations.length === 0) {
+  async transaction(
+    operations: DbTransactionOp[],
+    options?: { preconditions?: DbTransactionPrecondition[] }
+  ): Promise<{ success: true; count: number }> {
+    const preconditions = Array.isArray(options?.preconditions) ? options.preconditions : [];
+    if ((!Array.isArray(operations) || operations.length === 0) && preconditions.length === 0) {
       return { success: true, count: 0 };
     }
-    const res = await executeCommand<{ success: true; count: number }>('transaction', 'system_settings', { operations });
-    emitDomainChange(Array.from(new Set(operations.map((op) => op.domain))));
+    const res = await executeCommand<{ success: true; count: number }>('transaction', 'system_settings', {
+      operations: operations || [],
+      preconditions,
+    });
+    emitDomainChange(Array.from(new Set((operations || []).map((op) => op.domain))));
     return res;
   },
 

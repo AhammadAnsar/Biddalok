@@ -177,6 +177,32 @@ describe('Biddalok Permanent Database Architecture Enforcement & Regression Suit
       }
       expect(violations).toEqual([]);
     });
+
+    it('guarantees canonicalClient.ts contains zero ambient/global transaction context state', () => {
+      const clientSrc = fs.readFileSync(path.join(ROOT, 'src/db/canonicalClient.ts'), 'utf8');
+      expect(clientSrc).not.toMatch(/\bambientTxContext\b/);
+      expect(clientSrc).not.toMatch(/\bambientTxTail\b/);
+      expect(clientSrc).not.toMatch(/\bactiveTxStack\b/);
+    });
+
+    it('rejects legacy zero-argument .transaction(..., () => ...) callbacks across all services, stores, pages, and components', () => {
+      const files = walkSrc(path.join(ROOT, 'src'));
+      const violations: string[] = [];
+      const zeroArgTxPattern =
+        /\.transaction\s*\([\s\S]{0,300}?,\s*(?:async\s*)?(?:\(\s*\)\s*=>|function\s*\(\s*\))/g;
+
+      for (const f of files) {
+        const rel = path.relative(ROOT, f).replace(/\\/g, '/');
+        if (rel.startsWith('src/db/') || APPROVED_INFRA_FILES.has(rel)) continue;
+        const content = fs.readFileSync(f, 'utf8');
+        if (zeroArgTxPattern.test(content)) {
+          violations.push(`${rel}: contains legacy zero-argument .transaction() callback`);
+        }
+        zeroArgTxPattern.lastIndex = 0;
+      }
+
+      expect(violations).toEqual([]);
+    });
   });
 
   describe('2. Schema, Domain Registry, SQLite, Dexie & Backup Parity (Issue 5)', () => {
@@ -336,10 +362,10 @@ describe('Biddalok Permanent Database Architecture Enforcement & Regression Suit
       setAuthActor('super_admin');
 
       await expect(
-        canonicalDb.transaction('rw', [canonicalDb.accounts, canonicalDb.journals], async () => {
-          await canonicalDb.accounts.put({ id: 'acc_tx_1', code: '9001', name: 'Temp', type: 'asset' });
+        canonicalDb.transaction('rw', [canonicalDb.accounts, canonicalDb.journals], async (tx) => {
+          await tx.accounts.put({ id: 'acc_tx_1', code: '9001', name: 'Temp', type: 'asset' });
           // Verify read-your-own-writes overlay works inside the transaction
-          const inside = await canonicalDb.accounts.get('acc_tx_1');
+          const inside = await tx.accounts.get('acc_tx_1');
           expect(inside?.code).toBe('9001');
           throw new Error('Simulated mid-transaction failure');
         })

@@ -1,4 +1,4 @@
-import { canonicalDb as db } from '../db/canonicalClient';
+import { canonicalDb as db, type CanonicalDbClient } from '../db/canonicalClient';
 import { generateId } from '../utils/generateId';
 import { StaffAttendanceRecord, AttendanceStatus, EmploymentTerm, LeaveRequest, LeaveEntitlement, Holiday } from '../types/staffHr';
 
@@ -13,12 +13,12 @@ export async function markAttendance(
   updatedBy: string,
   correctionReason: string = ''
 ): Promise<StaffAttendanceRecord> {
-  return db.transaction('rw', db.staffAttendance, db.employmentTerms, async () => {
+  return db.transaction('rw', db.staffAttendance, db.employmentTerms, async (tx) => {
     // Generate unique ID based on staffId and date to enforce uniqueness
     const recordId = staffId + '_' + date;
     
     // Check if employment is valid for this date
-    const terms = await db.employmentTerms.where('staffId').equals(staffId).toArray();
+    const terms = await tx.employmentTerms.where('staffId').equals(staffId).toArray();
     const activeTerm = terms.find(t => {
       if (t.startDate > date) return false;
       if (t.endDate && t.endDate < date) return false;
@@ -43,7 +43,7 @@ export async function markAttendance(
       updatedAt: new Date().toISOString()
     };
 
-    await db.staffAttendance.put(record);
+    await tx.staffAttendance.put(record);
     return record;
   });
 }
@@ -54,7 +54,7 @@ export async function bulkMarkAttendance(
   date: string,
   updatedBy: string
 ): Promise<void> {
-  return db.transaction('rw', db.staffAttendance, async () => {
+  return db.transaction('rw', db.staffAttendance, async (tx) => {
     const toPut = records.map(r => ({
       id: r.staffId + '_' + date,
       staffId: r.staffId,
@@ -67,7 +67,7 @@ export async function bulkMarkAttendance(
       correctionReason: r.reason || '',
       updatedAt: new Date().toISOString()
     }));
-    await db.staffAttendance.bulkPut(toPut);
+    await tx.staffAttendance.bulkPut(toPut);
   });
 }
 
@@ -77,8 +77,13 @@ export async function getAttendanceByDate(date: string): Promise<StaffAttendance
 }
 
 // Get Attendance for a staff across a date range
-export async function getStaffAttendance(staffId: string, startDate: string, endDate: string): Promise<StaffAttendanceRecord[]> {
-  return db.staffAttendance
+export async function getStaffAttendance(
+  staffId: string,
+  startDate: string,
+  endDate: string,
+  client: CanonicalDbClient = db
+): Promise<StaffAttendanceRecord[]> {
+  return client.staffAttendance
     .where('[staffId+date]')
     .between([staffId, startDate], [staffId, endDate], true, true)
     .toArray();

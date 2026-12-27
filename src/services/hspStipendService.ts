@@ -1,4 +1,4 @@
-import { canonicalDb as db } from '../db/canonicalClient';
+import { canonicalDb as db, type CanonicalDbClient } from '../db/canonicalClient';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { DocumentService, fileToUint8Array } from './documentService';
 import { assertPermission } from '../security/guard';
@@ -165,12 +165,13 @@ async function enqueueIdempotentSyncOp(
   action: 'upsert' | 'delete',
   entityId: string,
   revision: number,
-  payload: unknown
+  payload: unknown,
+  client: CanonicalDbClient = db
 ): Promise<void> {
   try {
     const actor = getCurrentActorInfo();
     const operationId = `sync_${domain}_${entityId}_${action}_r${revision}`;
-    await db.syncQueue.put({
+    await client.syncQueue.put({
       id: operationId,
       operationId,
       deviceId: getOrCreateLocalDeviceId(),
@@ -345,11 +346,11 @@ export const HspStipendService = {
       application.guardianSelection
     );
 
-    const saved = await db.transaction('rw', [db.hspStipendApplications, db.syncQueue], async () => {
+    const saved = await db.transaction('rw', [db.hspStipendApplications, db.syncQueue], async (tx) => {
       // Check existing by ID or composite key to prevent duplicates
-      let existing = await db.hspStipendApplications.get(application.id);
+      let existing = await tx.hspStipendApplications.get(application.id);
       if (!existing && application.admissionSession) {
-        existing = await db.hspStipendApplications
+        existing = await tx.hspStipendApplications
           .where('[institutionId+studentId+admissionSession]')
           .equals([
             application.institutionId,
@@ -399,14 +400,15 @@ export const HspStipendService = {
         updatedByUserId: actor.userId,
       };
 
-      await db.hspStipendApplications.put(recordToPersist);
+      await tx.hspStipendApplications.put(recordToPersist);
       await enqueueIdempotentSyncOp(
         recordToPersist.institutionId,
         'hspStipendApplications',
         'upsert',
         recordToPersist.id,
         recordToPersist.revision,
-        recordToPersist
+        recordToPersist,
+        tx
       );
       return recordToPersist;
     });
@@ -501,8 +503,8 @@ export const HspStipendService = {
     const finalized = await db.transaction(
       'rw',
       [db.hspStipendApplications, db.syncQueue],
-      async () => {
-        const existing = await db.hspStipendApplications.get(candidate.id);
+      async (tx) => {
+        const existing = await tx.hspStipendApplications.get(candidate.id);
         if (existing) {
           if (existing.institutionId !== candidate.institutionId) {
             throw new Error('অন্য প্রতিষ্ঠানের আবেদন চূড়ান্ত করা অনুমোদিত নয়।');
@@ -536,14 +538,15 @@ export const HspStipendService = {
           updatedByUserId: actor.userId,
         };
 
-        await db.hspStipendApplications.put(persisted);
+        await tx.hspStipendApplications.put(persisted);
         await enqueueIdempotentSyncOp(
           persisted.institutionId,
           'hspStipendApplications',
           'upsert',
           persisted.id,
           persisted.revision,
-          persisted
+          persisted,
+          tx
         );
         return persisted;
       }
@@ -596,8 +599,8 @@ export const HspStipendService = {
     const updated = await db.transaction(
       'rw',
       [db.hspStipendApplications, db.syncQueue],
-      async () => {
-        const existing = await db.hspStipendApplications.get(params.applicationId);
+      async (tx) => {
+        const existing = await tx.hspStipendApplications.get(params.applicationId);
         if (!existing) {
           throw new Error('সংশ্লিষ্ট উপবৃত্তির আবেদন পাওয়া যায়নি।');
         }
@@ -664,14 +667,15 @@ export const HspStipendService = {
           updatedByUserId: actor.userId,
         };
 
-        await db.hspStipendApplications.put(nextRecord);
+        await tx.hspStipendApplications.put(nextRecord);
         await enqueueIdempotentSyncOp(
           nextRecord.institutionId,
           'hspStipendApplications',
           'upsert',
           nextRecord.id,
           nextRecord.revision,
-          nextRecord
+          nextRecord,
+          tx
         );
         return nextRecord;
       }
@@ -711,8 +715,8 @@ export const HspStipendService = {
     const actor = getCurrentActorInfo();
     const now = new Date().toISOString();
 
-    const updated = await db.transaction('rw', [db.hspStipendApplications, db.syncQueue], async () => {
-      const existing = await db.hspStipendApplications.get(applicationId);
+    const updated = await db.transaction('rw', [db.hspStipendApplications, db.syncQueue], async (tx) => {
+      const existing = await tx.hspStipendApplications.get(applicationId);
       if (!existing || existing.institutionId !== institutionId) {
         throw new Error('আবেদন পাওয়া যায়নি।');
       }
@@ -735,14 +739,15 @@ export const HspStipendService = {
         updatedAt: now,
         updatedByUserId: actor.userId,
       };
-      await db.hspStipendApplications.put(next);
+      await tx.hspStipendApplications.put(next);
       await enqueueIdempotentSyncOp(
         next.institutionId,
         'hspStipendApplications',
         'upsert',
         next.id,
         next.revision,
-        next
+        next,
+        tx
       );
       return next;
     });
@@ -908,9 +913,9 @@ export const HspStipendService = {
     const actor = getCurrentActorInfo();
     const now = new Date().toISOString();
 
-    return await db.transaction('rw', [db.hspStipendEvidences, db.syncQueue], async () => {
+    return await db.transaction('rw', [db.hspStipendEvidences, db.syncQueue], async (tx) => {
       // Deduplicate identical SHA-256 proof for same application & evidenceType
-      const existingSameType = await db.hspStipendEvidences
+      const existingSameType = await tx.hspStipendEvidences
         .where('[applicationId+evidenceType]')
         .equals([params.applicationId, params.evidenceType])
         .toArray();
@@ -938,14 +943,15 @@ export const HspStipendService = {
         uploadedByUserId: actor.userId,
       };
 
-      await db.hspStipendEvidences.put(attachment);
+      await tx.hspStipendEvidences.put(attachment);
       await enqueueIdempotentSyncOp(
         params.institutionId,
         'hspStipendEvidences',
         'upsert',
         attachment.id,
         1,
-        attachment
+        attachment,
+        tx
       );
       return attachment;
     });
@@ -1097,14 +1103,14 @@ export const HspStipendService = {
       await db.transaction(
         'rw',
         [db.hspStipendApplications, db.hspStipendEvidences, db.syncQueue],
-        async () => {
-          await db.hspStipendApplications.bulkDelete(eligibleIds);
-          const evs = await db.hspStipendEvidences
+        async (tx) => {
+          await tx.hspStipendApplications.bulkDelete(eligibleIds);
+          const evs = await tx.hspStipendEvidences
             .where('applicationId')
             .anyOf(eligibleIds)
             .toArray();
           if (evs.length > 0) {
-            await db.hspStipendEvidences.bulkDelete(evs.map((e) => e.id));
+            await tx.hspStipendEvidences.bulkDelete(evs.map((e) => e.id));
           }
           for (const target of eligibleTargets) {
             await enqueueIdempotentSyncOp(
@@ -1113,7 +1119,8 @@ export const HspStipendService = {
               'delete',
               target.id,
               target.revision + 1,
-              { id: target.id }
+              { id: target.id },
+              tx
             );
           }
         }
@@ -1126,14 +1133,14 @@ export const HspStipendService = {
           await db.transaction(
             'rw',
             [db.hspStipendApplications, db.hspStipendEvidences, db.syncQueue],
-            async () => {
-              await db.hspStipendApplications.delete(target.id);
-              const evs = await db.hspStipendEvidences
+            async (tx) => {
+              await tx.hspStipendApplications.delete(target.id);
+              const evs = await tx.hspStipendEvidences
                 .where('applicationId')
                 .equals(target.id)
                 .toArray();
               if (evs.length > 0) {
-                await db.hspStipendEvidences.bulkDelete(evs.map((e) => e.id));
+                await tx.hspStipendEvidences.bulkDelete(evs.map((e) => e.id));
               }
               await enqueueIdempotentSyncOp(
                 institutionId,
@@ -1141,7 +1148,8 @@ export const HspStipendService = {
                 'delete',
                 target.id,
                 target.revision + 1,
-                { id: target.id }
+                { id: target.id },
+                tx
               );
             }
           );
@@ -1385,8 +1393,8 @@ export const HspStipendService = {
     }
 
     if (created.length > 0) {
-      await db.transaction('rw', [db.hspStipendApplications, db.syncQueue], async () => {
-        await db.hspStipendApplications.bulkPut(created);
+      await db.transaction('rw', [db.hspStipendApplications, db.syncQueue], async (tx) => {
+        await tx.hspStipendApplications.bulkPut(created);
         for (const app of created) {
           await enqueueIdempotentSyncOp(
             app.institutionId,
@@ -1394,7 +1402,8 @@ export const HspStipendService = {
             'upsert',
             app.id,
             app.revision,
-            app
+            app,
+            tx
           );
         }
       });

@@ -594,7 +594,13 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
       id?: string;
       ids?: string[];
     }> = Array.isArray(payload?.operations) ? payload.operations : [];
-    if (operations.length === 0) {
+    const preconditions: Array<{
+      domain: string;
+      id: string;
+      expectedJson: string | null;
+    }> = Array.isArray(payload?.preconditions) ? payload.preconditions : [];
+
+    if (operations.length === 0 && preconditions.length === 0) {
       return { success: true, count: 0 } as unknown as T;
     }
 
@@ -614,14 +620,31 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
     }
 
     const tables = Array.from(
-      new Set(
-        operations.map((op) =>
+      new Set([
+        ...operations.map((op) =>
           op.domain === 'system_settings' ? dexieDb.systemSettings : getDexieTableOrThrow(op.domain).table
-        )
-      )
+        ),
+        ...preconditions.map((pre) =>
+          pre.domain === 'system_settings' ? dexieDb.systemSettings : getDexieTableOrThrow(pre.domain).table
+        ),
+      ])
     );
 
     await dexieDb.transaction('rw', tables, async () => {
+      // Authoritative OCC conflict detection BEFORE applying any mutation
+      for (const pre of preconditions) {
+        const currentRow =
+          pre.domain === 'system_settings'
+            ? await dexieDb.systemSettings.get(pre.id)
+            : await getDexieTableOrThrow(pre.domain).table.get(pre.id);
+        const currentJson = currentRow !== undefined && currentRow !== null ? JSON.stringify(currentRow) : null;
+        if (currentJson !== pre.expectedJson) {
+          throw new Error(
+            `CONFLICT: Concurrent modification detected on ${pre.domain}:${pre.id}. Transaction aborted to prevent lost update.`
+          );
+        }
+      }
+
       for (const op of operations) {
         if (op.domain === 'system_settings') {
           if (op.type === 'put' && op.payload?.key) {
