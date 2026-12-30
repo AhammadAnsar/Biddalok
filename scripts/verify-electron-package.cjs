@@ -31,12 +31,39 @@ function verifyAppAsar(asarPath) {
     'electron/preload.cjs',
     'electron/database.cjs',
     'electron/ipcMedia.cjs',
+    'electron/zktecoAdapter.cjs',
+    'electron/attendanceDerivation.cjs',
+    'electron/attendanceDeviceManager.cjs',
+    'src/services/attendance/sharedAttendanceRules.cjs',
   ];
 
   const missingCore = requiredFiles.filter((file) => !entrySet.has(file));
   if (missingCore.length > 0) {
     throw new Error(
-      `FATAL: app.asar is incomplete and would cause a blank screen at runtime! Missing required files: ${missingCore.join(', ')}`
+      `FATAL: app.asar is incomplete and would crash at runtime! Missing required files: ${missingCore.join(', ')}`
+    );
+  }
+
+  // Verify every local relative require('./...' or '../...') in packaged electron/*.cjs resolves inside app.asar
+  const missingLocalRequires = [];
+  const electronScripts = Array.from(entrySet).filter((e) => /^electron\/[^/]+\.cjs$/.test(e));
+  const reqRegex = /require\(\s*['"](\.\.?\/[^'"]+)['"]\s*\)/g;
+  for (const scriptEntry of electronScripts) {
+    const src = asar.extractFile(asarPath, scriptEntry).toString('utf8');
+    let m;
+    while ((m = reqRegex.exec(src)) !== null) {
+      const relTarget = m[1];
+      const baseDir = path.posix.dirname(scriptEntry);
+      const resolved = path.posix.normalize(path.posix.join(baseDir, relTarget));
+      const candidates = [resolved, `${resolved}.cjs`, `${resolved}.js`, `${resolved}.json`, `${resolved}/index.cjs`, `${resolved}/index.js`];
+      if (!candidates.some((c) => entrySet.has(c))) {
+        missingLocalRequires.push(`${scriptEntry} -> ${relTarget} (resolved: ${resolved})`);
+      }
+    }
+  }
+  if (missingLocalRequires.length > 0) {
+    throw new Error(
+      `FATAL: app.asar has unresolved local require() references in Electron main process: ${missingLocalRequires.join('; ')}`
     );
   }
 
@@ -71,6 +98,7 @@ function verifyAppAsar(asarPath) {
     totalEntries: entrySet.size,
     referencedAssets: assetRefs.length,
     distAssetCount,
+    verifiedElectronScripts: electronScripts.length,
   };
 }
 

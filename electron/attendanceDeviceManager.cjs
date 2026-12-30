@@ -248,6 +248,9 @@ class DeviceSupervisor {
     this.state = 'disconnected';
     this._queue = Promise.resolve();
     this._queueAls = new AsyncLocalStorage();
+    this._needsCatchupRecovery = false;
+    this._lastKnownLogCount = null;
+    this._lastSuccessfulCatchupMs = 0;
     this._deps = {
       getDeviceRow: deps.getDeviceRow || getDeviceRow,
       updateDeviceInDb: deps.updateDeviceInDb || updateDeviceInDb,
@@ -265,6 +268,7 @@ class DeviceSupervisor {
         }),
       emitToRenderer: deps.emitToRenderer || emitToRenderer,
       keepaliveIntervalMs: deps.keepaliveIntervalMs ?? KEEPALIVE_INTERVAL_MS,
+      periodicRecoveryIntervalMs: deps.periodicRecoveryIntervalMs ?? 5 * 60_000,
       backoffBaseMs: deps.backoffBaseMs ?? 3000,
       backoffMaxMs: deps.backoffMaxMs ?? 60_000,
     };
@@ -392,13 +396,23 @@ class DeviceSupervisor {
           lastErrorBn: '',
         }) || device;
 
-      // Automatic missed-log catch-up on startup and every reconnect — directly on the connected adapter
-      // (zero re-entrant enqueue, zero second TCP round-trip, never blocks live capture on non-fatal sync error)
-      if (syncCatchUp) {
+      if (typeof info.totalLogsOnDevice === 'number') {
+        this._lastKnownLogCount = info.totalLogsOnDevice;
+      }
+
+      // Automatic missed-log catch-up on startup, every reconnect, every interrupted temporary op,
+      // or whenever a prior sync/persistence failure set _needsCatchupRecovery.
+      if (syncCatchUp || this._needsCatchupRecovery) {
         try {
-          await this._deps.syncDeviceLogs(adapter, updated);
+          const syncRes = await this._deps.syncDeviceLogs(adapter, updated);
+          this._needsCatchupRecovery = false;
+          this._lastSuccessfulCatchupMs = Date.now();
+          if (syncRes && typeof syncRes.totalOnDevice === 'number') {
+            this._lastKnownLogCount = syncRes.totalOnDevice;
+          }
         } catch (syncErr) {
-          console.warn(`[DeviceSupervisor] Post-connect catch-up sync note (${this.deviceId}):`, syncErr?.message);
+          this._needsCatchupRecovery = true;
+          console.warn(`[DeviceSupervisor] Post-connect catch-up sync failed (will retry on keepalive) (${this.deviceId}):`, syncErr?.message);
         }
         if (myEpoch !== this.epoch || this.manualDisconnect) {
           await adapter.disconnect().catch(() => {});
@@ -412,6 +426,9 @@ class DeviceSupervisor {
           try {
             const res = this._deps.persistLiveEvent(updated, ev);
             const eventNow = new Date().toISOString();
+            if (typeof this._lastKnownLogCount === 'number' && res && res.newEvents && res.newEvents.length > 0) {
+              this._lastKnownLogCount += res.newEvents.length;
+            }
             // CRITICAL: Advance lastLiveEventAt ONLY — NEVER advance lastCatchupSyncAt from live events!
             this._deps.updateDeviceInDb(this.deviceId, {
               lastLiveEventAt: eventNow,
@@ -425,7 +442,9 @@ class DeviceSupervisor {
               });
             }
           } catch (err) {
-            console.error('[DeviceSupervisor] Atomic live persist/derive error:', err);
+            // Mark for automatic catch-up recovery on next keepalive tick so punch is never lost!
+            this._needsCatchupRecovery = true;
+            console.error('[DeviceSupervisor] Atomic live persist/derive error (queued for catch-up recovery):', err);
           }
         },
         (closeErr) => {
@@ -434,7 +453,7 @@ class DeviceSupervisor {
         }
       );
 
-      // Start keepalive health probe in a fresh async context (detached from current queued task)
+      // Start keepalive health probe & punch-loss recovery check in a fresh async context
       this._queueAls.exit(() => {
         this.keepaliveTimer = setInterval(() => {
           if (myEpoch !== this.epoch || this.manualDisconnect || !this.adapter) return;
@@ -448,6 +467,23 @@ class DeviceSupervisor {
                 totalFingersOnDevice: sizes.fingers,
                 totalLogsOnDevice: sizes.records,
               });
+
+              const logCountChanged =
+                typeof this._lastKnownLogCount === 'number' &&
+                typeof sizes.records === 'number' &&
+                sizes.records !== this._lastKnownLogCount;
+              const periodicDue =
+                this._deps.periodicRecoveryIntervalMs > 0 &&
+                Date.now() - this._lastSuccessfulCatchupMs >= this._deps.periodicRecoveryIntervalMs;
+
+              // Close any punch-loss gap (missed during sync->live handoff, failed live persist, or periodic safety net)
+              if (this._needsCatchupRecovery || logCountChanged || periodicDue) {
+                try {
+                  await this._connectLiveInternal({ syncCatchUp: true });
+                } catch {
+                  // _connectLiveInternal already scheduled backoff retry
+                }
+              }
             } catch (probeErr) {
               if (myEpoch === this.epoch && !this.manualDisconnect) {
                 this._handleConnectionLost(probeErr);
@@ -460,6 +496,7 @@ class DeviceSupervisor {
       return updated;
     } catch (err) {
       await adapter.disconnect().catch(() => {});
+      this._needsCatchupRecovery = true;
       const fmtErr = formatActionableError(err);
       this.state = 'error';
       this._deps.updateDeviceInDb(this.deviceId, {
@@ -476,6 +513,7 @@ class DeviceSupervisor {
 
   _handleConnectionLost(err) {
     if (this.manualDisconnect) return;
+    this._needsCatchupRecovery = true;
     this._clearTimers();
     this.epoch++;
     const old = this.adapter;
@@ -523,9 +561,10 @@ class DeviceSupervisor {
 
   /**
    * Executes a transient hardware command (user upload/delete, log sync, clock sync, enroll)
-   * strictly serialized inside this device's supervisor queue, cleanly pausing and restoring live capture.
+   * strictly serialized inside this device's supervisor queue, cleanly pausing and restoring live capture
+   * with automatic idempotent post-op catch-up so punches occurring during the op are never lost.
    */
-  async runSerializedOp(fn) {
+  async runSerializedOp(fn, options = {}) {
     return this.enqueue(async () => {
       const wasConnectedOrReconnecting =
         !this.manualDisconnect && (this.state === 'connected' || this.state === 'reconnecting');
@@ -547,8 +586,9 @@ class DeviceSupervisor {
       } finally {
         await adapter.disconnect().catch(() => {});
         if (wasConnectedOrReconnecting && !this.manualDisconnect) {
-          // Strictly awaited inside this serialized queue task so no concurrent session can race!
-          await this._connectLiveInternal({ syncCatchUp: false }).catch(() => {});
+          // Run automatic idempotent catch-up after every interrupted session (unless op itself just synced logs)
+          const needCatchUp = !options.skipPostOpCatchUp || this._needsCatchupRecovery;
+          await this._connectLiveInternal({ syncCatchUp: needCatchUp }).catch(() => {});
         }
       }
     });
@@ -743,7 +783,23 @@ function initAttendanceDeviceIpc(mainWindow) {
   ipcMain.handle('attendance:device-sync-logs', async (event, token, deviceId) => {
     requireAdminAuth(event, token);
     const sup = getOrCreateSupervisor(deviceId);
-    return sup.runSerializedOp((adapter, dev) => syncDeviceLogsInternal(adapter, dev));
+    return sup.runSerializedOp(
+      async (adapter, dev) => {
+        try {
+          const res = await syncDeviceLogsInternal(adapter, dev);
+          sup._needsCatchupRecovery = false;
+          sup._lastSuccessfulCatchupMs = Date.now();
+          if (typeof res.totalOnDevice === 'number') {
+            sup._lastKnownLogCount = res.totalOnDevice;
+          }
+          return res;
+        } catch (err) {
+          sup._needsCatchupRecovery = true;
+          throw err;
+        }
+      },
+      { skipPostOpCatchUp: true }
+    );
   });
 
   // 6. Optional Authorized Clock Sync

@@ -733,19 +733,20 @@ describe('Biddalok Attendance Studio — Rules, Ingestion, Security, SMS Outbox 
 
       await waitUntil(() => sup.state === 'connected' && catchupSyncCalls === 1);
 
-      // 3. Prove queue is NOT deadlocked by executing a serialized op immediately with a strict timeout
+      // 3. Prove queue is NOT deadlocked by executing a serialized op immediately (also runs automatic post-op catch-up #2!)
       const opResult = await Promise.race([
         sup.runSerializedOp(async () => 'SERIALIZED_OK'),
         new Promise((_, rej) => setTimeout(() => rej(new Error('QUEUE_DEADLOCK_TIMEOUT')), 500)),
       ]);
       expect(opResult).toBe('SERIALIZED_OK');
       expect(sup.state).toBe('connected');
+      expect(catchupSyncCalls).toBe(2);
 
-      // 4. Simulate LAN unplug/replug (live socket closes) -> auto reconnects + runs catch-up #2!
+      // 4. Simulate LAN unplug/replug (live socket closes) -> auto reconnects + runs catch-up #3!
       expect(liveCloseTrigger).toBeTypeOf('function');
       liveCloseTrigger!(new Error('ECONNRESET: LAN unplugged'));
       expect(sup.state).toBe('reconnecting');
-      await waitUntil(() => sup.state === 'connected' && catchupSyncCalls === 2);
+      await waitUntil(() => sup.state === 'connected' && catchupSyncCalls === 3);
 
       // 5. Manual disconnect cancels all retries cleanly
       await sup.stopManual();
@@ -932,6 +933,107 @@ describe('Biddalok Attendance Studio — Rules, Ingestion, Security, SMS Outbox 
       expect(stfRep.rows[0].effectivePresentDays).toBe(1.5);
       expect(stfRep.rows[0].percentage).toBe(75); // 1.5 / 2 = 75%
     });
+
+    it('closes punch-loss gaps across temporary ops, failed sync/persistence, and keepalive log-count delta without clearing logs', async () => {
+      const { DeviceSupervisor } = requireCjs(path.join(process.cwd(), 'electron/attendanceDeviceManager.cjs'));
+
+      let syncAttempts = 0;
+      let deviceRecordCount = 100;
+      let liveEventCb: ((ev: any) => void) | null = null;
+      let failNextPersist = false;
+      let dbRow: any = {
+        id: 'dev_gap_test',
+        vendor: 'zkteco_tcp',
+        host: '192.168.0.201',
+        port: 4370,
+        serialNumber: 'SN_GAP',
+        status: 'disconnected',
+        isEnabled: true,
+      };
+
+      class GapMockAdapter {
+        async connect() {}
+        async getDeviceInfo() {
+          return {
+            serialNumber: 'SN_GAP',
+            model: 'K50-A',
+            firmware: 'Ver 6.60',
+            totalUsersOnDevice: 10,
+            totalFingersOnDevice: 10,
+            totalLogsOnDevice: deviceRecordCount,
+            clockOffsetSec: 0,
+            deviceTimeIso: new Date().toISOString(),
+          };
+        }
+        async startLiveCapture(onEvent: any) {
+          liveEventCb = onEvent;
+        }
+        async readSizes() {
+          return { users: 10, fingers: 10, records: deviceRecordCount };
+        }
+        async disconnect() {}
+      }
+
+      const sup = new DeviceSupervisor('dev_gap_test', {
+        getDeviceRow: () => ({ ...dbRow }),
+        updateDeviceInDb: (_id: string, patch: any) => {
+          dbRow = { ...dbRow, ...patch };
+          return dbRow;
+        },
+        getAdapterClass: () => GapMockAdapter,
+        loadDeviceCommKey: () => '0',
+        syncDeviceLogs: async () => {
+          syncAttempts++;
+          // Simulate 1st sync failure (e.g. transient DB/network hiccup) -> must auto-recover on keepalive!
+          if (syncAttempts === 1) throw new Error('Transient sync error');
+          return { ok: true, totalOnDevice: deviceRecordCount };
+        },
+        persistLiveEvent: () => {
+          if (failNextPersist) {
+            failNextPersist = false;
+            throw new Error('SQLITE_BUSY: transient write failure');
+          }
+          return { newEvents: [{ id: 'ev_1' }] };
+        },
+        emitToRenderer: () => {},
+        keepaliveIntervalMs: 35,
+        periodicRecoveryIntervalMs: 60_000,
+        backoffBaseMs: 20,
+        backoffMaxMs: 40,
+      });
+
+      const waitUntil = async (pred: () => boolean, timeoutMs = 1500) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!pred()) {
+          if (Date.now() > deadline) throw new Error('Timed out waiting for punch-loss recovery');
+          await new Promise((r) => setTimeout(r, 15));
+        }
+      };
+
+      // 1. Startup connect: sync attempt #1 fails -> _needsCatchupRecovery = true -> keepalive auto-recovers (attempt #2)!
+      await sup.startLive({ resetRetry: true, syncCatchUp: true });
+      await waitUntil(() => syncAttempts >= 2 && sup._needsCatchupRecovery === false);
+
+      // 2. Temporary device op (e.g. clock sync / user upload) -> MUST run automatic post-op catch-up (attempt #3)!
+      const beforeOp = syncAttempts;
+      await sup.runSerializedOp(async () => 'TEMP_OP_OK');
+      expect(syncAttempts).toBeGreaterThan(beforeOp);
+
+      // 3. Punch occurs during sync->live handoff (deviceRecordCount increments without live push) -> keepalive detects delta & catches up!
+      const beforeDelta = syncAttempts;
+      deviceRecordCount = 101;
+      await waitUntil(() => syncAttempts > beforeDelta);
+
+      // 4. Live event persistence throws -> sets _needsCatchupRecovery -> keepalive automatically recovers!
+      const beforePersistFail = syncAttempts;
+      failNextPersist = true;
+      expect(liveEventCb).toBeTypeOf('function');
+      liveEventCb!({ userId: '70001', punchedAt: '2026-12-30T10:00:00', punchState: 0 });
+      await waitUntil(() => syncAttempts > beforePersistFail && sup._needsCatchupRecovery === false);
+
+      await sup.stopManual();
+    });
   });
 });
+
 

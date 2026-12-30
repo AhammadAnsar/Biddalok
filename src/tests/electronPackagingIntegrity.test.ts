@@ -94,6 +94,11 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'ipcMedia.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'zktecoAdapter.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'attendanceDerivation.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'attendanceDeviceManager.cjs'), '');
+    fs.mkdirSync(path.join(appDir, 'src', 'services', 'attendance'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'src', 'services', 'attendance', 'sharedAttendanceRules.cjs'), '');
 
     const asarPath = path.join(tempDir, 'partial.asar');
     await asar.createPackage(appDir, asarPath);
@@ -101,10 +106,39 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     expect(() => verifyAppAsar(asarPath)).toThrow(/dist\/assets\/missing\.css/);
   });
 
-  it('verifyAppAsar passes when app.asar contains dist/index.html, all referenced assets, and Electron scripts', async () => {
+  it('verifyAppAsar rejects an app.asar missing sharedAttendanceRules.cjs or unresolved electron require()', async () => {
+    const appDir = path.join(tempDir, 'missing-rules-app');
+    fs.mkdirSync(path.join(appDir, 'dist', 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'electron'), { recursive: true });
+
+    fs.writeFileSync(path.join(appDir, 'package.json'), '{"name":"biddalok","main":"electron/main.cjs"}');
+    fs.writeFileSync(
+      path.join(appDir, 'dist', 'index.html'),
+      `<!doctype html><html><head><script type="module" src="./assets/index-ok.js"></script></head></html>`
+    );
+    fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
+    fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'ipcMedia.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'zktecoAdapter.cjs'), '');
+    fs.writeFileSync(
+      path.join(appDir, 'electron', 'attendanceDerivation.cjs'),
+      "require('../src/services/attendance/sharedAttendanceRules.cjs');"
+    );
+    fs.writeFileSync(path.join(appDir, 'electron', 'attendanceDeviceManager.cjs'), '');
+
+    const asarPath = path.join(tempDir, 'missing-rules.asar');
+    await asar.createPackage(appDir, asarPath);
+
+    expect(() => verifyAppAsar(asarPath)).toThrow(/sharedAttendanceRules\.cjs/);
+  });
+
+  it('verifyAppAsar passes when app.asar contains dist/index.html, all referenced assets, and Electron + attendance runtime scripts', async () => {
     const appDir = path.join(tempDir, 'valid-app');
     fs.mkdirSync(path.join(appDir, 'dist', 'assets'), { recursive: true });
     fs.mkdirSync(path.join(appDir, 'electron'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'src', 'services', 'attendance'), { recursive: true });
 
     fs.writeFileSync(path.join(appDir, 'package.json'), '{"name":"biddalok","main":"electron/main.cjs"}');
     fs.writeFileSync(
@@ -117,6 +151,13 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'ipcMedia.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'zktecoAdapter.cjs'), '');
+    fs.writeFileSync(
+      path.join(appDir, 'electron', 'attendanceDerivation.cjs'),
+      "require('../src/services/attendance/sharedAttendanceRules.cjs');"
+    );
+    fs.writeFileSync(path.join(appDir, 'electron', 'attendanceDeviceManager.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'src', 'services', 'attendance', 'sharedAttendanceRules.cjs'), 'module.exports = {};');
 
     const asarPath = path.join(tempDir, 'valid.asar');
     await asar.createPackage(appDir, asarPath);
