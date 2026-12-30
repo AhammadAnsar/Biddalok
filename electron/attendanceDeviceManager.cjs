@@ -1,26 +1,35 @@
 /**
- * Electron Main-Process Attendance Device Manager
- * - Reusable vendor-adapter registry (currently verified: 'zkteco_tcp')
- * - Secure credential vault via Electron safeStorage (Windows DPAPI)
- * - Multi-device live capture, auto-reconnect backoff, bounded-batch log catch-up
- * - Direct authoritative SQLite persistence (attendanceRawEvents, attendanceDevices)
- * - Strict sender + session + RBAC enforcement on every IPC channel
+ * Hardened Electron Main-Process Attendance Device Manager
+ * - Persistent per-device Supervisor (survives failed retries, independent of renderer/UI)
+ * - FIFO serialized command queue per device (prevents concurrent sessions & socket races)
+ * - Monotonic epoch counter (drops stale socket callbacks)
+ * - Keepalive health probe (detects silent LAN/router drops) + exponential backoff reconnect
+ * - Atomic SQLite ingestion + daily derivation + durable SMS intent via attendanceDerivation.cjs
+ * - Separate lastLiveEventAt vs lastCatchupSyncAt with 48h overlap & rollover full-rescan
+ * - OS-backed safeStorage (Windows DPAPI) ONLY — no insecure path-derived encryption fallback
+ * - Exact (UID AND userId) delete/enroll guards, intra-batch collision rejection, admin protection
  */
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const { ipcMain, app, safeStorage } = require('electron');
 const { getDbInstance, validateSender, validateSession } = require('./database.cjs');
 const { ZKTecoTcpAdapter } = require('./zktecoAdapter.cjs');
+const {
+  persistAndDeriveBatchSqlite,
+  reconcileUnmappedEventsForUser,
+} = require('./attendanceDerivation.cjs');
 
 const ADAPTER_REGISTRY = new Map();
 ADAPTER_REGISTRY.set('zkteco_tcp', ZKTecoTcpAdapter);
 
-const activeConnections = new Map(); // deviceId -> { adapter, status, reconnectTimer, retryCount, config }
+const supervisors = new Map(); // deviceId -> DeviceSupervisor
 let boundMainWindow = null;
 let initialized = false;
+
+const KEEPALIVE_INTERVAL_MS = 30_000;
+const OVERLAP_WINDOW_MS = 48 * 60 * 60 * 1000; // 48-hour catch-up overlap to recover older missed logs
 
 function registerVendorAdapter(vendorKey, AdapterClass) {
   ADAPTER_REGISTRY.set(vendorKey, AdapterClass);
@@ -28,51 +37,75 @@ function registerVendorAdapter(vendorKey, AdapterClass) {
 
 function getAdapterClass(vendor) {
   const cls = ADAPTER_REGISTRY.get(vendor || 'zkteco_tcp');
-  if (!cls) throw new Error(`Unsupported attendance device vendor: ${vendor}`);
+  if (!cls) {
+    throw createActionableError(
+      'UNSUPPORTED_VENDOR',
+      `Device vendor "${vendor}" is not supported/verified yet.`,
+      `"${vendor}" ডিভাইস অ্যাডাপ্টার এখনো যাচাইকৃত/সমর্থিত নয়।`
+    );
+  }
   return cls;
 }
 
+function createActionableError(code, message, messageBn) {
+  const err = new Error(message);
+  err.code = code;
+  err.messageBn = messageBn || message;
+  return err;
+}
+
+function formatActionableError(err) {
+  const raw = String(err?.message || err || 'Unknown error');
+  if (err?.messageBn) {
+    return { code: err.code || 'DEVICE_ERROR', message: raw, messageBn: err.messageBn };
+  }
+  if (/ECONNREFUSED/i.test(raw)) {
+    return {
+      code: 'CONN_REFUSED',
+      message: 'Terminal refused connection. Verify IP, port 4370, and that the device is powered on.',
+      messageBn: 'টার্মিনাল সংযোগ প্রত্যাখ্যান করেছে। ডিভাইসের IP, পোর্ট ৪৩৭০ এবং পাওয়ার চালু আছে কিনা যাচাই করুন।',
+    };
+  }
+  if (/ETIMEDOUT|timeout|timed out/i.test(raw)) {
+    return {
+      code: 'TIMEOUT',
+      message: 'Terminal did not respond. Check LAN cable, router, and IP address.',
+      messageBn: 'টার্মিনাল থেকে সাড়া পাওয়া যায়নি। LAN ক্যাবল, রাউটার এবং IP ঠিকানা পরীক্ষা করুন।',
+    };
+  }
+  if (/EHOSTUNREACH|ENETUNREACH/i.test(raw)) {
+    return {
+      code: 'HOST_UNREACHABLE',
+      message: 'Network cannot reach the terminal. Ensure PC and terminal are on the same LAN.',
+      messageBn: 'নেটওয়ার্ক থেকে টার্মিনালে পৌঁছানো যাচ্ছে না। কম্পিউটার ও ডিভাইস একই LAN-এ আছে কিনা দেখুন।',
+    };
+  }
+  if (/Authentication failed|Comm Key/i.test(raw)) {
+    return {
+      code: 'AUTH_FAILED',
+      message: 'Communication Key (Comm Key) rejected by terminal. Re-enter the correct Comm Key.',
+      messageBn: 'টার্মিনাল কমিউনিকেশন কী (Comm Key) গ্রহণ করেনি। সঠিক Comm Key প্রদান করুন।',
+    };
+  }
+  return { code: 'DEVICE_ERROR', message: raw, messageBn: raw };
+}
+
 // ============================================================================
-// Secure Credential Vault (Comm Keys & Optional SMS Provider Secrets)
+// OS-Backed Secure Credential Vault (Windows DPAPI via Electron safeStorage)
+// NO insecure path-derived fallback!
 // ============================================================================
 function getSecretsPath() {
-  return path.join(app.getPath('userData'), 'attendance-secrets.vault.json');
+  return path.join(app.getPath('userData'), 'attendance-secrets.dpapi.json');
 }
 
-function getMachineFallbackKey() {
-  const seed = `${app.getPath('userData')}|biddalok-att-vault-v1`;
-  return crypto.createHash('sha256').update(seed).digest();
-}
-
-function encryptSecret(plain) {
-  const text = String(plain ?? '');
-  if (!text) return '';
-  try {
-    if (safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable()) {
-      return `dpapi:${safeStorage.encryptString(text).toString('base64')}`;
-    }
-  } catch {}
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', getMachineFallbackKey(), iv);
-  const enc = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `aes:${iv.toString('base64')}:${tag.toString('base64')}:${enc.toString('base64')}`;
-}
-
-function decryptSecret(encoded) {
-  if (!encoded || typeof encoded !== 'string') return '';
-  try {
-    if (encoded.startsWith('dpapi:') && safeStorage && typeof safeStorage.decryptString === 'function') {
-      return safeStorage.decryptString(Buffer.from(encoded.slice(6), 'base64'));
-    }
-    if (encoded.startsWith('aes:')) {
-      const [, ivB64, tagB64, dataB64] = encoded.split(':');
-      const decipher = crypto.createDecipheriv('aes-256-gcm', getMachineFallbackKey(), Buffer.from(ivB64, 'base64'));
-      decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
-      return Buffer.concat([decipher.update(Buffer.from(dataB64, 'base64')), decipher.final()]).toString('utf8');
-    }
-  } catch {}
-  return '';
+function assertOsSecureStorage() {
+  if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function' || !safeStorage.isEncryptionAvailable()) {
+    throw createActionableError(
+      'SECURE_STORAGE_UNAVAILABLE',
+      'OS-backed secure credential storage (Windows DPAPI) is unavailable. Cannot store device Comm Key insecurely.',
+      'অপারেটিং সিস্টেম নিরাপদ ক্রেডেনশিয়াল স্টোরেজ (DPAPI) অনুপলব্ধ। অনিরাপদভাবে Comm Key সংরক্ষণ করা যাবে না।'
+    );
+  }
 }
 
 function readSecretsMap() {
@@ -94,19 +127,31 @@ function writeSecretsMap(map) {
 function saveDeviceCommKey(deviceId, commKey) {
   const map = readSecretsMap();
   const key = `device_commkey:${deviceId}`;
-  if (commKey === undefined || commKey === null || String(commKey).trim() === '') {
+  const trimmed = String(commKey ?? '').trim();
+  if (!trimmed || trimmed === '0') {
     delete map[key];
-  } else {
-    map[key] = encryptSecret(String(commKey).trim());
+    writeSecretsMap(map);
+    return false;
   }
+  assertOsSecureStorage();
+  map[key] = `dpapi:${safeStorage.encryptString(trimmed).toString('base64')}`;
   writeSecretsMap(map);
+  return true;
 }
 
 function loadDeviceCommKey(deviceId) {
   const map = readSecretsMap();
   const raw = map[`device_commkey:${deviceId}`];
-  const dec = decryptSecret(raw);
-  return dec ? Number(dec) || 0 : 0;
+  if (!raw || typeof raw !== 'string') return 0;
+  if (!raw.startsWith('dpapi:')) return 0;
+  assertOsSecureStorage();
+  try {
+    const dec = safeStorage.decryptString(Buffer.from(raw.slice(6), 'base64'));
+    return Number(dec) || 0;
+  } catch {
+    // Key restored on a different Windows user/PC -> require explicit reconfiguration
+    return 0;
+  }
 }
 
 function deleteDeviceCommKey(deviceId) {
@@ -116,7 +161,7 @@ function deleteDeviceCommKey(deviceId) {
 }
 
 // ============================================================================
-// Helpers & Event Persistence (Authoritative SQLite)
+// Database & Auth Helpers
 // ============================================================================
 function emitToRenderer(channel, payload) {
   try {
@@ -129,9 +174,13 @@ function emitToRenderer(channel, payload) {
 function requireAdminAuth(event, token) {
   validateSender(event);
   const user = validateSession(token);
-  if (!user) throw new Error('Unauthorized: Valid session required.');
+  if (!user) throw createActionableError('UNAUTHORIZED', 'Valid session required.', 'বৈধ লগইন সেশন প্রয়োজন।');
   if (user.role !== 'super_admin' && user.role !== 'admin') {
-    throw new Error('Forbidden: Administrator permission required for biometric device operations.');
+    throw createActionableError(
+      'FORBIDDEN',
+      'Administrator permission required for biometric device operations.',
+      'বায়োমেট্রিক ডিভাইস পরিচালনার জন্য অ্যাডমিন অনুমতি প্রয়োজন।'
+    );
   }
   return user;
 }
@@ -140,7 +189,7 @@ function requireAuthenticated(event, token) {
   validateSender(event);
   const user = validateSession(token);
   if (!user || user.role === 'student') {
-    throw new Error('Unauthorized: Staff/Teacher/Admin session required.');
+    throw createActionableError('UNAUTHORIZED', 'Staff/Teacher/Admin session required.', 'অনুমোদিত সেশন প্রয়োজন।');
   }
   return user;
 }
@@ -149,11 +198,11 @@ function getDeviceRow(deviceId) {
   const db = getDbInstance();
   if (!db) throw new Error('Database not initialized.');
   const row = db.prepare('SELECT rawJson FROM attendanceDevices WHERE id = ?').get(deviceId);
-  if (!row) throw new Error(`Attendance device not found: ${deviceId}`);
+  if (!row) throw createActionableError('NOT_FOUND', `Attendance device not found: ${deviceId}`, 'ডিভাইসটি পাওয়া যায়নি।');
   return JSON.parse(row.rawJson);
 }
 
-function updateDeviceStatusInDb(deviceId, patch) {
+function updateDeviceInDb(deviceId, patch) {
   const db = getDbInstance();
   if (!db) return null;
   const row = db.prepare('SELECT rawJson FROM attendanceDevices WHERE id = ?').get(deviceId);
@@ -182,247 +231,378 @@ function updateDeviceStatusInDb(deviceId, patch) {
   return next;
 }
 
-function persistRawEventsBatchSqlite(device, rawLogs, source) {
-  const db = getDbInstance();
-  if (!db) throw new Error('Database not initialized.');
-  if (!Array.isArray(rawLogs) || rawLogs.length === 0) {
-    return { newEvents: [], duplicateCount: 0, unknownUserCount: 0, checkpointTs: device.lastCheckpointTs };
+// ============================================================================
+// Persistent Per-Device Supervisor (Survives Retries, Serializes Commands)
+// ============================================================================
+class DeviceSupervisor {
+  constructor(deviceId) {
+    this.deviceId = deviceId;
+    this.adapter = null;
+    this.epoch = 0;
+    this.retryCount = 0;
+    this.manualDisconnect = false;
+    this.reconnectTimer = null;
+    this.keepaliveTimer = null;
+    this.state = 'disconnected';
+    this._queue = Promise.resolve();
   }
 
-  // Build mapping lookup for this device
-  const mapRows = db.prepare('SELECT deviceUserId, personType, personId FROM attendanceDeviceUsers WHERE deviceId = ?').all(device.id);
-  const userMap = new Map();
-  for (const m of mapRows) {
-    userMap.set(String(m.deviceUserId), { personType: m.personType, personId: m.personId });
+  enqueue(fn) {
+    const run = this._queue.then(fn, fn);
+    this._queue = run.catch(() => {});
+    return run;
   }
 
-  const insertStmt = db.prepare(`
-    INSERT OR IGNORE INTO attendanceRawEvents (
-      id, idempotencyKey, deviceId, deviceSerial, deviceUserId, personType, personId,
-      date, punchedAt, punchState, verifyMode, source, hostReceivedAt, createdAt, rawJson
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
+  _clearTimers() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+  }
 
-  const newEvents = [];
-  let duplicateCount = 0;
-  let unknownUserCount = 0;
-  let maxTs = device.lastCheckpointTs || '';
-  const nowIso = new Date().toISOString();
+  async _teardownSocket() {
+    this._clearTimers();
+    this.epoch++;
+    const old = this.adapter;
+    this.adapter = null;
+    if (old) {
+      try {
+        await old.disconnect();
+      } catch {}
+    }
+  }
 
-  const BATCH_SIZE = 500;
-  const runBatch = db.transaction((slice) => {
-    for (const log of slice) {
-      const deviceUserId = String(log.userId || '').trim();
-      const punchedAt = String(log.punchedAt || '').trim();
-      if (!deviceUserId || !punchedAt) continue;
-      const date = punchedAt.slice(0, 10);
-      const punchState = Number(log.punchState) || 0;
-      const verifyMode = Number(log.verifyMode) || 0;
-      const idempotencyKey = `${device.id}|${deviceUserId}|${punchedAt}|${punchState}`;
-      const mapped = userMap.get(deviceUserId);
-      const personType = mapped ? mapped.personType : 'unknown';
-      const personId = mapped ? mapped.personId : null;
-      const hostReceivedAt = log.hostReceivedAt || nowIso;
-      const id = `raw_${crypto.createHash('sha1').update(idempotencyKey).digest('hex').slice(0, 16)}`;
+  async startLive(options = {}) {
+    this.manualDisconnect = false;
+    if (options.resetRetry) this.retryCount = 0;
+    return this.enqueue(() => this._connectLiveInternal());
+  }
 
-      const record = {
-        id,
-        idempotencyKey,
-        deviceId: device.id,
-        deviceSerial: device.serialNumber || undefined,
-        deviceUserId,
-        personType,
-        personId: personId || undefined,
-        date,
-        punchedAt,
-        punchState,
-        verifyMode,
-        source,
-        hostReceivedAt,
-        clockOffsetSec: device.clockOffsetSec,
-        createdAt: nowIso,
-      };
+  async stopManual() {
+    this.manualDisconnect = true;
+    this.retryCount = 0;
+    this._clearTimers();
+    return this.enqueue(async () => {
+      await this._teardownSocket();
+      this.state = 'disconnected';
+      updateDeviceInDb(this.deviceId, { status: 'disconnected', lastError: '', lastErrorBn: '' });
+    });
+  }
 
-      const info = insertStmt.run(
-        record.id,
-        record.idempotencyKey,
-        record.deviceId,
-        record.deviceSerial || null,
-        record.deviceUserId,
-        record.personType,
-        record.personId || null,
-        record.date,
-        record.punchedAt,
-        record.punchState,
-        record.verifyMode,
-        record.source,
-        record.hostReceivedAt,
-        record.createdAt,
-        JSON.stringify(record)
+  async _connectLiveInternal() {
+    if (this.manualDisconnect) return null;
+    await this._teardownSocket();
+
+    const myEpoch = this.epoch;
+    let device;
+    try {
+      device = getDeviceRow(this.deviceId);
+    } catch {
+      return null; // Device deleted
+    }
+
+    const AdapterClass = getAdapterClass(device.vendor);
+    const commKey = loadDeviceCommKey(this.deviceId);
+    const adapter = new AdapterClass({
+      host: device.host,
+      port: device.port || 4370,
+      commKey,
+      timeoutMs: 8000,
+    });
+
+    this.state = 'connecting';
+    updateDeviceInDb(this.deviceId, { status: 'connecting', lastError: '', lastErrorBn: '' });
+
+    try {
+      await adapter.connect();
+      const info = await adapter.getDeviceInfo();
+
+      // Identity validation: if device already has a recorded serialNumber, verify match
+      if (device.serialNumber && info.serialNumber && device.serialNumber !== info.serialNumber) {
+        await adapter.disconnect().catch(() => {});
+        throw createActionableError(
+          'SERIAL_MISMATCH',
+          `Device serial mismatch at ${device.host}: expected ${device.serialNumber}, found ${info.serialNumber}.`,
+          `${device.host} ঠিকানায় ভিন্ন ডিভাইস পাওয়া গেছে (প্রত্যাশিত: ${device.serialNumber}, প্রাপ্ত: ${info.serialNumber})।`
+        );
+      }
+
+      if (myEpoch !== this.epoch || this.manualDisconnect) {
+        await adapter.disconnect().catch(() => {});
+        return null;
+      }
+
+      this.adapter = adapter;
+      this.retryCount = 0;
+      this.state = 'connected';
+      const nowIso = new Date().toISOString();
+
+      const updated = updateDeviceInDb(this.deviceId, {
+        status: 'connected',
+        serialNumber: info.serialNumber || device.serialNumber,
+        model: info.model || device.model,
+        firmware: info.firmware || device.firmware,
+        platform: info.platform || device.platform,
+        macAddress: info.macAddress || device.macAddress,
+        userPacketSize: info.userPacketSize,
+        deviceTimeIso: info.deviceTimeIso,
+        clockOffsetSec: info.clockOffsetSec,
+        totalUsersOnDevice: info.totalUsersOnDevice,
+        totalFingersOnDevice: info.totalFingersOnDevice,
+        totalLogsOnDevice: info.totalLogsOnDevice,
+        lastConnectedAt: nowIso,
+        lastHealthyAt: nowIso,
+        lastError: '',
+        lastErrorBn: '',
+      }) || device;
+
+      await adapter.startLiveCapture(
+        (ev) => {
+          if (myEpoch !== this.epoch || this.manualDisconnect) return;
+          try {
+            const db = getDbInstance();
+            if (!db) return;
+            const res = persistAndDeriveBatchSqlite(db, updated, [ev], 'biometric_live', {
+              isHistoricalSync: false,
+            });
+            const eventNow = new Date().toISOString();
+            // CRITICAL: Advance lastLiveEventAt ONLY — NEVER advance lastCatchupSyncAt from live events!
+            updateDeviceInDb(this.deviceId, {
+              lastLiveEventAt: eventNow,
+              lastHealthyAt: eventNow,
+            });
+            if (res.newEvents.length > 0) {
+              emitToRenderer('attendance:live-event', {
+                deviceId: this.deviceId,
+                events: res.newEvents,
+                derivedInMain: true,
+              });
+            }
+          } catch (err) {
+            console.error('[DeviceSupervisor] Atomic live persist/derive error:', err);
+          }
+        },
+        (closeErr) => {
+          if (myEpoch !== this.epoch || this.manualDisconnect) return;
+          this._handleConnectionLost(closeErr);
+        }
       );
 
-      if (info.changes > 0) {
-        newEvents.push(record);
-        if (personType === 'unknown') unknownUserCount++;
-      } else {
-        duplicateCount++;
-      }
+      // Start keepalive health probe to detect silent LAN/router disconnects
+      this.keepaliveTimer = setInterval(() => {
+        if (myEpoch !== this.epoch || this.manualDisconnect || !this.adapter) return;
+        this.enqueue(async () => {
+          if (myEpoch !== this.epoch || this.manualDisconnect || !this.adapter) return;
+          try {
+            const sizes = await this.adapter.readSizes();
+            updateDeviceInDb(this.deviceId, {
+              lastHealthyAt: new Date().toISOString(),
+              totalUsersOnDevice: sizes.users,
+              totalFingersOnDevice: sizes.fingers,
+              totalLogsOnDevice: sizes.records,
+            });
+          } catch (probeErr) {
+            if (myEpoch === this.epoch && !this.manualDisconnect) {
+              this._handleConnectionLost(probeErr);
+            }
+          }
+        });
+      }, KEEPALIVE_INTERVAL_MS);
 
-      if (!maxTs || punchedAt > maxTs) {
-        maxTs = punchedAt;
-      }
-    }
-  });
-
-  for (let i = 0; i < rawLogs.length; i += BATCH_SIZE) {
-    runBatch(rawLogs.slice(i, i + BATCH_SIZE));
-  }
-
-  return { newEvents, duplicateCount, unknownUserCount, checkpointTs: maxTs };
-}
-
-// ============================================================================
-// Connection Pool, Live Push & Exponential-Backoff Auto-Reconnect
-// ============================================================================
-async function disconnectDeviceInternal(deviceId, clearReconnect = true) {
-  const entry = activeConnections.get(deviceId);
-  if (entry) {
-    if (clearReconnect && entry.reconnectTimer) {
-      clearTimeout(entry.reconnectTimer);
-      entry.reconnectTimer = null;
-    }
-    try {
-      await entry.adapter.disconnect();
-    } catch {}
-    if (clearReconnect) {
-      activeConnections.delete(deviceId);
-    }
-  }
-  updateDeviceStatusInDb(deviceId, { status: 'disconnected' });
-}
-
-function scheduleReconnect(deviceId) {
-  const entry = activeConnections.get(deviceId);
-  if (!entry || entry.manualDisconnect) return;
-  if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer);
-
-  const retryCount = (entry.retryCount || 0) + 1;
-  entry.retryCount = retryCount;
-  const delayMs = Math.min(60000, 5000 * Math.pow(2, Math.min(retryCount - 1, 4)));
-
-  updateDeviceStatusInDb(deviceId, {
-    status: 'reconnecting',
-    lastError: `Connection lost. Reconnecting in ${Math.round(delayMs / 1000)}s (attempt ${retryCount})...`,
-  });
-
-  entry.reconnectTimer = setTimeout(async () => {
-    try {
-      await connectDeviceLive(deviceId);
+      return updated;
     } catch (err) {
-      updateDeviceStatusInDb(deviceId, {
+      await adapter.disconnect().catch(() => {});
+      const fmtErr = formatActionableError(err);
+      this.state = 'error';
+      updateDeviceInDb(this.deviceId, {
         status: 'error',
-        lastError: err && err.message ? err.message : 'Reconnect failed',
+        lastError: fmtErr.message,
+        lastErrorBn: fmtErr.messageBn,
       });
-      scheduleReconnect(deviceId);
+      if (!this.manualDisconnect && fmtErr.code !== 'SERIAL_MISMATCH' && fmtErr.code !== 'AUTH_FAILED') {
+        this._scheduleReconnect(fmtErr);
+      }
+      throw err;
     }
-  }, delayMs);
+  }
+
+  _handleConnectionLost(err) {
+    if (this.manualDisconnect) return;
+    this._clearTimers();
+    this.epoch++;
+    const old = this.adapter;
+    this.adapter = null;
+    if (old) old.disconnect().catch(() => {});
+    const fmtErr = formatActionableError(err || new Error('Connection lost'));
+    this._scheduleReconnect(fmtErr);
+  }
+
+  _scheduleReconnect(fmtErr) {
+    if (this.manualDisconnect) return;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.retryCount += 1;
+    const delayMs = Math.min(60_000, 3000 * Math.pow(2, Math.min(this.retryCount - 1, 5)));
+    const delaySec = Math.round(delayMs / 1000);
+    this.state = 'reconnecting';
+
+    updateDeviceInDb(this.deviceId, {
+      status: 'reconnecting',
+      lastError: `${fmtErr.message} Retrying in ${delaySec}s (attempt ${this.retryCount})...`,
+      lastErrorBn: `${fmtErr.messageBn} ${delaySec} সেকেন্ড পর পুনরায় চেষ্টা করা হবে (চেষ্টা ${this.retryCount})...`,
+    });
+
+    this.reconnectTimer = setTimeout(() => {
+      if (this.manualDisconnect) return;
+      this.enqueue(async () => {
+        if (this.manualDisconnect) return;
+        try {
+          await this._connectLiveInternal();
+          // After successful automatic reconnect, run non-blocking missed-log catch-up!
+          await this.runSerializedOp((adapter, dev) => syncDeviceLogsInternal(adapter, dev)).catch(() => {});
+        } catch {
+          // _connectLiveInternal already scheduled the next retry!
+        }
+      });
+    }, delayMs);
+  }
+
+  /**
+   * Executes a transient hardware command (user upload/delete, log sync, clock sync, enroll)
+   * strictly serialized inside this device's supervisor queue, cleanly pausing and restoring live capture.
+   */
+  async runSerializedOp(fn) {
+    return this.enqueue(async () => {
+      const wasConnectedOrReconnecting = !this.manualDisconnect && (this.state === 'connected' || this.state === 'reconnecting');
+      const device = getDeviceRow(this.deviceId);
+      await this._teardownSocket();
+
+      const AdapterClass = getAdapterClass(device.vendor);
+      const commKey = loadDeviceCommKey(this.deviceId);
+      const adapter = new AdapterClass({
+        host: device.host,
+        port: device.port || 4370,
+        commKey,
+        timeoutMs: 10_000,
+      });
+
+      try {
+        await adapter.connect();
+        return await fn(adapter, device);
+      } finally {
+        await adapter.disconnect().catch(() => {});
+        if (wasConnectedOrReconnecting && !this.manualDisconnect) {
+          this._connectLiveInternal().catch(() => {});
+        }
+      }
+    });
+  }
 }
 
-async function connectDeviceLive(deviceId) {
-  const device = getDeviceRow(deviceId);
-  await disconnectDeviceInternal(deviceId, true);
+function getOrCreateSupervisor(deviceId) {
+  let sup = supervisors.get(deviceId);
+  if (!sup) {
+    sup = new DeviceSupervisor(deviceId);
+    supervisors.set(deviceId, sup);
+  }
+  return sup;
+}
 
-  const AdapterClass = getAdapterClass(device.vendor);
-  const commKey = loadDeviceCommKey(deviceId);
-  const adapter = new AdapterClass({
-    host: device.host,
-    port: device.port || 4370,
-    commKey,
-    timeoutMs: 8000,
-  });
+// ============================================================================
+// Catch-Up Sync Logic (Overlap Window + Rollover Detection, NEVER Clears Logs)
+// ============================================================================
+async function syncDeviceLogsInternal(adapter, device) {
+  const t0 = Date.now();
+  const db = getDbInstance();
+  if (!db) throw new Error('Database not initialized.');
 
-  updateDeviceStatusInDb(deviceId, { status: 'connecting', lastError: '' });
-
-  await adapter.connect();
+  const logs = await adapter.getAttendanceLogs();
   const info = await adapter.getDeviceInfo();
 
-  const updatedDevice = updateDeviceStatusInDb(deviceId, {
-    status: 'connected',
+  // Detect log rollover or clock drift -> force full read-only scan with idempotency dedup
+  const rolloverDetected =
+    typeof device.totalLogsOnDevice === 'number' && info.totalLogsOnDevice < device.totalLogsOnDevice;
+  const clockDriftDetected = Math.abs(info.clockOffsetSec || 0) > 120;
+
+  let candidateLogs = logs;
+  if (device.lastCatchupSyncAt && !rolloverDetected && !clockDriftDetected) {
+    const overlapFloor = new Date(new Date(device.lastCatchupSyncAt).getTime() - OVERLAP_WINDOW_MS)
+      .toISOString()
+      .slice(0, 19);
+    candidateLogs = logs.filter((l) => l.punchedAt >= overlapFloor);
+  }
+
+  const persisted = persistAndDeriveBatchSqlite(
+    db,
+    { ...device, serialNumber: info.serialNumber || device.serialNumber, clockOffsetSec: info.clockOffsetSec },
+    candidateLogs,
+    'biometric_sync',
+    { isHistoricalSync: true }
+  );
+
+  const nowIso = new Date().toISOString();
+  updateDeviceInDb(device.id, {
     serialNumber: info.serialNumber || device.serialNumber,
     model: info.model || device.model,
     firmware: info.firmware || device.firmware,
-    platform: info.platform || device.platform,
-    macAddress: info.macAddress || device.macAddress,
-    userPacketSize: info.userPacketSize,
-    deviceTimeIso: info.deviceTimeIso,
-    clockOffsetSec: info.clockOffsetSec,
     totalUsersOnDevice: info.totalUsersOnDevice,
     totalFingersOnDevice: info.totalFingersOnDevice,
     totalLogsOnDevice: info.totalLogsOnDevice,
-    lastConnectedAt: new Date().toISOString(),
-    lastError: '',
-  }) || device;
-
-  const entry = { adapter, retryCount: 0, reconnectTimer: null, manualDisconnect: false };
-  activeConnections.set(deviceId, entry);
-
-  await adapter.startLiveCapture(
-    (ev) => {
-      try {
-        const result = persistRawEventsBatchSqlite(updatedDevice, [ev], 'biometric_live');
-        if (result.newEvents.length > 0) {
-          updateDeviceStatusInDb(deviceId, {
-            lastSyncAt: new Date().toISOString(),
-            lastCheckpointTs: result.checkpointTs || updatedDevice.lastCheckpointTs,
-          });
-          emitToRenderer('attendance:live-event', {
-            deviceId,
-            events: result.newEvents,
-          });
-        }
-      } catch (err) {
-        console.error('[AttendanceDeviceManager] Failed to persist live event:', err);
-      }
-    },
-    (err) => {
-      if (!entry.manualDisconnect) {
-        console.warn(`[AttendanceDeviceManager] Device ${deviceId} disconnected:`, err?.message || 'closed');
-        scheduleReconnect(deviceId);
-      }
-    }
-  );
-
-  return updatedDevice;
-}
-
-async function runWithTransientAdapter(deviceId, fn) {
-  const device = getDeviceRow(deviceId);
-  const wasLive = activeConnections.has(deviceId);
-  if (wasLive) {
-    const entry = activeConnections.get(deviceId);
-    entry.manualDisconnect = true;
-    await disconnectDeviceInternal(deviceId, true);
-  }
-
-  const AdapterClass = getAdapterClass(device.vendor);
-  const commKey = loadDeviceCommKey(deviceId);
-  const adapter = new AdapterClass({
-    host: device.host,
-    port: device.port || 4370,
-    commKey,
-    timeoutMs: 10000,
+    deviceTimeIso: info.deviceTimeIso,
+    clockOffsetSec: info.clockOffsetSec,
+    lastHealthyAt: nowIso,
+    lastSyncAt: nowIso,
+    lastCatchupSyncAt: nowIso,
+    lastCheckpointTs: persisted.maxPunchedAt || device.lastCheckpointTs,
   });
 
+  if (persisted.newEvents.length > 0) {
+    emitToRenderer('attendance:live-event', {
+      deviceId: device.id,
+      events: persisted.newEvents,
+      isCatchUp: true,
+      derivedInMain: true,
+    });
+  }
+
+  return {
+    ok: true,
+    deviceId: device.id,
+    totalOnDevice: logs.length,
+    fetchedCount: candidateLogs.length,
+    newEventsCount: persisted.newEvents.length,
+    duplicateEventsCount: persisted.duplicateCount,
+    unknownUserEventsCount: persisted.unknownUserCount,
+    derivedCount: persisted.derivedCount,
+    checkpointTs: persisted.maxPunchedAt || device.lastCheckpointTs,
+    durationMs: Date.now() - t0,
+  };
+}
+
+// ============================================================================
+// Startup Reset & Background Auto-Supervision
+// ============================================================================
+function startBackgroundSupervisors() {
+  const db = getDbInstance();
+  if (!db) return;
   try {
-    await adapter.connect();
-    return await fn(adapter, device);
-  } finally {
-    await adapter.disconnect().catch(() => {});
-    if (wasLive) {
-      connectDeviceLive(deviceId).catch((e) => {
-        console.warn('[AttendanceDeviceManager] Post-op live reconnect warning:', e?.message);
-      });
+    // Clear any stale 'connected' status left from a previous app crash/shutdown
+    const rows = db.prepare('SELECT id, rawJson FROM attendanceDevices').all();
+    for (const r of rows) {
+      const dev = JSON.parse(r.rawJson);
+      if (dev.status === 'connected' || dev.status === 'connecting' || dev.status === 'reconnecting') {
+        updateDeviceInDb(dev.id, { status: 'disconnected' });
+      }
+      if (dev.isEnabled) {
+        const sup = getOrCreateSupervisor(dev.id);
+        sup.startLive({ resetRetry: true }).catch(() => {});
+      }
     }
+  } catch (err) {
+    console.warn('[AttendanceDeviceManager] Startup supervisor init note:', err?.message);
   }
 }
 
@@ -434,15 +614,21 @@ function initAttendanceDeviceIpc(mainWindow) {
   if (initialized) return;
   initialized = true;
 
-  // 1. Test Connection (Guided setup — no DB writes)
+  // Launch background supervisors automatically after DB is ready (independent of Attendance page!)
+  setTimeout(() => startBackgroundSupervisors(), 1500);
+
+  // 1. Test Connection
   ipcMain.handle('attendance:device-test', async (event, token, config) => {
     requireAdminAuth(event, token);
     const vendor = config?.vendor || 'zkteco_tcp';
     const host = String(config?.host || '').trim();
     const port = Number(config?.port) || 4370;
-    const commKey = config?.commKey !== undefined && config?.commKey !== ''
-      ? Number(config.commKey) || 0
-      : (config?.deviceId ? loadDeviceCommKey(config.deviceId) : 0);
+    const commKey =
+      config?.commKey !== undefined && config?.commKey !== ''
+        ? Number(config.commKey) || 0
+        : config?.deviceId
+        ? loadDeviceCommKey(config.deviceId)
+        : 0;
 
     const AdapterClass = getAdapterClass(vendor);
     const adapter = new AdapterClass({ host, port, commKey, timeoutMs: 8000 });
@@ -451,13 +637,14 @@ function initAttendanceDeviceIpc(mainWindow) {
       const info = await adapter.getDeviceInfo();
       return { ok: true, host, port, connectMs: conn.connectMs, ...info };
     } catch (err) {
-      return { ok: false, host, port, error: err && err.message ? err.message : 'Connection failed' };
+      const fmtErr = formatActionableError(err);
+      return { ok: false, host, port, code: fmtErr.code, error: fmtErr.message, errorBn: fmtErr.messageBn };
     } finally {
       await adapter.disconnect().catch(() => {});
     }
   });
 
-  // 2. Save Secure Comm Key (never returned to renderer)
+  // 2. Save Secure Comm Key (OS DPAPI ONLY)
   ipcMain.handle('attendance:device-save-secret', async (event, token, payload) => {
     requireAdminAuth(event, token);
     if (!payload?.deviceId) throw new Error('deviceId is required');
@@ -465,86 +652,40 @@ function initAttendanceDeviceIpc(mainWindow) {
       deleteDeviceCommKey(payload.deviceId);
       return { ok: true, hasCommKey: false };
     }
-    saveDeviceCommKey(payload.deviceId, payload.commKey);
-    return { ok: true, hasCommKey: Boolean(String(payload.commKey || '').trim()) };
+    const hasCommKey = saveDeviceCommKey(payload.deviceId, payload.commKey);
+    return { ok: true, hasCommKey };
   });
 
-  // 3. Connect Live Listener
+  // 3. Connect Live Supervisor
   ipcMain.handle('attendance:device-connect', async (event, token, deviceId) => {
     requireAdminAuth(event, token);
-    const device = await connectDeviceLive(deviceId);
+    const sup = getOrCreateSupervisor(deviceId);
+    const device = await sup.startLive({ resetRetry: true });
     return { ok: true, device };
   });
 
-  // 4. Disconnect Live Listener
+  // 4. Manual Disconnect (cancels retries until user explicitly reconnects)
   ipcMain.handle('attendance:device-disconnect', async (event, token, deviceId) => {
     requireAdminAuth(event, token);
-    const entry = activeConnections.get(deviceId);
-    if (entry) entry.manualDisconnect = true;
-    await disconnectDeviceInternal(deviceId, true);
+    const sup = getOrCreateSupervisor(deviceId);
+    await sup.stopManual();
     return { ok: true };
   });
 
-  // 5. Read-Only Missed-Log Catch-Up Sync (NEVER clears device logs)
+  // 5. Read-Only Missed-Log Catch-Up Sync (NEVER clears logs)
   ipcMain.handle('attendance:device-sync-logs', async (event, token, deviceId) => {
     requireAdminAuth(event, token);
-    const t0 = Date.now();
-    return runWithTransientAdapter(deviceId, async (adapter, device) => {
-      const logs = await adapter.getAttendanceLogs();
-      const info = await adapter.getDeviceInfo();
-      const checkpoint = device.lastCheckpointTs || '';
-      const candidateLogs = checkpoint
-        ? logs.filter((l) => l.punchedAt >= checkpoint)
-        : logs;
-
-      const persisted = persistRawEventsBatchSqlite(
-        { ...device, serialNumber: info.serialNumber || device.serialNumber, clockOffsetSec: info.clockOffsetSec },
-        candidateLogs,
-        'biometric_sync'
-      );
-
-      updateDeviceStatusInDb(deviceId, {
-        serialNumber: info.serialNumber || device.serialNumber,
-        model: info.model || device.model,
-        firmware: info.firmware || device.firmware,
-        totalUsersOnDevice: info.totalUsersOnDevice,
-        totalFingersOnDevice: info.totalFingersOnDevice,
-        totalLogsOnDevice: info.totalLogsOnDevice,
-        deviceTimeIso: info.deviceTimeIso,
-        clockOffsetSec: info.clockOffsetSec,
-        lastSyncAt: new Date().toISOString(),
-        lastCheckpointTs: persisted.checkpointTs || device.lastCheckpointTs,
-      });
-
-      if (persisted.newEvents.length > 0) {
-        emitToRenderer('attendance:live-event', {
-          deviceId,
-          events: persisted.newEvents,
-          isCatchUp: true,
-        });
-      }
-
-      return {
-        ok: true,
-        deviceId,
-        totalOnDevice: logs.length,
-        fetchedCount: candidateLogs.length,
-        newEventsCount: persisted.newEvents.length,
-        duplicateEventsCount: persisted.duplicateCount,
-        unknownUserEventsCount: persisted.unknownUserCount,
-        checkpointTs: persisted.checkpointTs,
-        durationMs: Date.now() - t0,
-        newEvents: persisted.newEvents,
-      };
-    });
+    const sup = getOrCreateSupervisor(deviceId);
+    return sup.runSerializedOp((adapter, dev) => syncDeviceLogsInternal(adapter, dev));
   });
 
   // 6. Optional Authorized Clock Sync
   ipcMain.handle('attendance:device-sync-clock', async (event, token, deviceId) => {
     requireAdminAuth(event, token);
-    return runWithTransientAdapter(deviceId, async (adapter) => {
+    const sup = getOrCreateSupervisor(deviceId);
+    return sup.runSerializedOp(async (adapter) => {
       const newTime = await adapter.setTime(new Date());
-      updateDeviceStatusInDb(deviceId, { deviceTimeIso: newTime, clockOffsetSec: 0 });
+      updateDeviceInDb(deviceId, { deviceTimeIso: newTime, clockOffsetSec: 0, lastHealthyAt: new Date().toISOString() });
       return { ok: true, deviceTimeIso: newTime, clockOffsetSec: 0 };
     });
   });
@@ -552,25 +693,50 @@ function initAttendanceDeviceIpc(mainWindow) {
   // 7. Read Device Users (metadata only — zero biometric templates)
   ipcMain.handle('attendance:device-get-users', async (event, token, deviceId) => {
     requireAdminAuth(event, token);
-    return runWithTransientAdapter(deviceId, async (adapter) => {
+    const sup = getOrCreateSupervisor(deviceId);
+    return sup.runSerializedOp(async (adapter) => {
       const users = await adapter.getUsers();
       const sizes = await adapter.readSizes();
-      updateDeviceStatusInDb(deviceId, {
+      updateDeviceInDb(deviceId, {
         totalUsersOnDevice: sizes.users,
         totalFingersOnDevice: sizes.fingers,
         totalLogsOnDevice: sizes.records,
+        lastHealthyAt: new Date().toISOString(),
       });
       return { ok: true, users, sizes };
     });
   });
 
-  // 8. Upload Single or Bulk Non-Admin Users (protects device admins & prevents ID collisions)
+  // 8. Upload Single/Bulk Non-Admin Users (intra-batch collision check, admin protection, read-back verify)
   ipcMain.handle('attendance:device-upsert-users', async (event, token, deviceId, usersToUpload) => {
     requireAdminAuth(event, token);
     if (!Array.isArray(usersToUpload) || usersToUpload.length === 0) {
-      throw new Error('No users provided for upload.');
+      throw createActionableError('EMPTY_BATCH', 'No users provided for upload.', 'আপলোডের জন্য কোনো ব্যক্তি নির্বাচিত হয়নি।');
     }
-    return runWithTransientAdapter(deviceId, async (adapter) => {
+
+    // Intra-batch duplicate deviceUserId validation BEFORE touching hardware
+    const seenBatchIds = new Set();
+    for (const item of usersToUpload) {
+      const uidStr = String(item.deviceUserId || '').trim();
+      if (!uidStr || !/^\d{1,9}$/.test(uidStr)) {
+        throw createActionableError(
+          'INVALID_DEVICE_USER_ID',
+          `Invalid numeric Terminal User ID "${uidStr}" for ${item.displayName || item.personId}.`,
+          `"${uidStr}" বৈধ টার্মিনাল ইউজার আইডি নয় (১–৯ অঙ্কের সংখ্যা প্রয়োজন)।`
+        );
+      }
+      if (seenBatchIds.has(uidStr)) {
+        throw createActionableError(
+          'BATCH_COLLISION',
+          `Duplicate Terminal User ID "${uidStr}" detected inside the same upload batch.`,
+          `একই আপলোড ব্যাচে ডুপ্লিকেট টার্মিনাল আইডি "${uidStr}" পাওয়া গেছে।`
+        );
+      }
+      seenBatchIds.add(uidStr);
+    }
+
+    const sup = getOrCreateSupervisor(deviceId);
+    return sup.runSerializedOp(async (adapter) => {
       const existing = await adapter.getUsers();
       const byUid = new Map(existing.map((u) => [u.uid, u]));
       const byUserId = new Map(existing.map((u) => [String(u.userId), u]));
@@ -578,79 +744,130 @@ function initAttendanceDeviceIpc(mainWindow) {
 
       const results = [];
       for (const item of usersToUpload) {
-        const targetUserId = String(item.deviceUserId || '').trim();
-        if (!targetUserId) continue;
-
+        const targetUserId = String(item.deviceUserId).trim();
         const existingById = byUserId.get(targetUserId);
         if (existingById && existingById.isAdmin) {
           results.push({ deviceUserId: targetUserId, ok: false, error: 'Protected device administrator cannot be overwritten.' });
           continue;
         }
+        // Never silently overwrite an existing terminal user belonging to a different person unless explicitly matched
+        if (existingById && !item.deviceUid) {
+          results.push({
+            deviceUserId: targetUserId,
+            ok: false,
+            error: `Terminal ID ${targetUserId} already exists on device (UID ${existingById.uid}, "${existingById.name}"). Reconcile or choose another ID.`,
+          });
+          continue;
+        }
 
-        let targetUid = item.deviceUid ? Number(item.deviceUid) : (existingById ? existingById.uid : ++maxUid);
-        const existingAtUid = byUid.get(targetUid);
-        if (existingAtUid && existingAtUid.isAdmin) {
-          targetUid = ++maxUid;
-        } else if (existingAtUid && String(existingAtUid.userId) !== targetUserId) {
+        let targetUid = item.deviceUid ? Number(item.deviceUid) : ++maxUid;
+        const atUid = byUid.get(targetUid);
+        if (atUid && (atUid.isAdmin || String(atUid.userId) !== targetUserId)) {
           targetUid = ++maxUid;
         }
 
-        await adapter.upsertUser({
-          uid: targetUid,
-          userId: targetUserId,
-          name: String(item.displayName || targetUserId).slice(0, 23),
-          privilege: 0, // Never escalate to device admin
-          card: Number(item.card) || 0,
-        });
+        try {
+          await adapter.upsertUser({
+            uid: targetUid,
+            userId: targetUserId,
+            name: String(item.displayName || targetUserId).slice(0, 23),
+            privilege: 0,
+            card: Number(item.card) || 0,
+          });
+          byUid.set(targetUid, { uid: targetUid, userId: targetUserId, isAdmin: false });
+          byUserId.set(targetUserId, { uid: targetUid, userId: targetUserId, isAdmin: false });
+          results.push({ deviceUserId: targetUserId, deviceUid: targetUid, ok: true });
+        } catch (upErr) {
+          results.push({ deviceUserId: targetUserId, ok: false, error: upErr?.message || 'Hardware write failed' });
+        }
+      }
 
-        byUid.set(targetUid, { uid: targetUid, userId: targetUserId, isAdmin: false });
-        byUserId.set(targetUserId, { uid: targetUid, userId: targetUserId, isAdmin: false });
-        results.push({ deviceUserId: targetUserId, deviceUid: targetUid, ok: true });
+      // Read-back reconciliation to guarantee DB reflects actual terminal state
+      const afterUsers = await adapter.getUsers();
+      const verifiedSet = new Set(afterUsers.map((u) => `${u.uid}|${u.userId}`));
+      for (const r of results) {
+        if (r.ok && !verifiedSet.has(`${r.deviceUid}|${r.deviceUserId}`)) {
+          r.ok = false;
+          r.error = 'Read-back verification failed: user not present on terminal.';
+        }
       }
 
       const sizes = await adapter.readSizes();
-      updateDeviceStatusInDb(deviceId, {
+      updateDeviceInDb(deviceId, {
         totalUsersOnDevice: sizes.users,
         totalFingersOnDevice: sizes.fingers,
+        lastHealthyAt: new Date().toISOString(),
       });
       return { ok: true, results, sizes };
     });
   });
 
-  // 9. Delete Single Non-Admin User from Device (NEVER deletes ERP student/staff or attendance history)
+  // 9. Exact-Match (UID AND userId) Device-Only User Delete (protects admins & ERP records)
   ipcMain.handle('attendance:device-delete-user', async (event, token, deviceId, target) => {
     requireAdminAuth(event, token);
-    return runWithTransientAdapter(deviceId, async (adapter) => {
-      const existing = await adapter.getUsers();
-      const match = existing.find(
-        (u) => (target.deviceUid && u.uid === Number(target.deviceUid)) || String(u.userId) === String(target.deviceUserId)
+    const targetUid = Number(target?.deviceUid);
+    const targetUserId = String(target?.deviceUserId || '').trim();
+    if (!Number.isInteger(targetUid) || targetUid <= 0 || !targetUserId) {
+      throw createActionableError(
+        'EXACT_IDENTITY_REQUIRED',
+        'Both deviceUid and deviceUserId are required for exact-match terminal user deletion.',
+        'টার্মিনাল ইউজার মুছতে সঠিক UID এবং User ID উভয়ই প্রয়োজন।'
       );
-      if (!match) {
+    }
+
+    const sup = getOrCreateSupervisor(deviceId);
+    return sup.runSerializedOp(async (adapter) => {
+      const existing = await adapter.getUsers();
+      const exactMatch = existing.find((u) => u.uid === targetUid && String(u.userId) === targetUserId);
+      if (!exactMatch) {
         return { ok: true, alreadyAbsent: true };
       }
-      if (match.isAdmin) {
-        throw new Error('Forbidden: Cannot delete a protected device administrator from the terminal.');
+      if (exactMatch.isAdmin) {
+        throw createActionableError(
+          'ADMIN_PROTECTED',
+          'Cannot delete a protected device administrator from the terminal.',
+          'সুরক্ষিত ডিভাইস অ্যাডমিন মুছে ফেলা যাবে না।'
+        );
       }
-      await adapter.deleteUser(match.uid);
+      await adapter.deleteUser(exactMatch.uid);
       const sizes = await adapter.readSizes();
-      updateDeviceStatusInDb(deviceId, {
+      updateDeviceInDb(deviceId, {
         totalUsersOnDevice: sizes.users,
         totalFingersOnDevice: sizes.fingers,
+        lastHealthyAt: new Date().toISOString(),
       });
-      return { ok: true, deletedUid: match.uid, sizes };
+      return { ok: true, deletedUid: exactMatch.uid, sizes };
     });
   });
 
-  // 10. Probe & Trigger Remote Fingerprint Enrollment (honest fallback to guided on-device enrollment)
+  // 10. Probe & Trigger Remote Fingerprint Enrollment (exact UID+userId match; honest fallback)
   ipcMain.handle('attendance:device-enroll-finger', async (event, token, deviceId, target) => {
     requireAdminAuth(event, token);
-    return runWithTransientAdapter(deviceId, async (adapter, device) => {
+    const targetUid = Number(target?.deviceUid);
+    const targetUserId = String(target?.deviceUserId || '').trim();
+    const sup = getOrCreateSupervisor(deviceId);
+
+    return sup.runSerializedOp(async (adapter, device) => {
+      const existing = await adapter.getUsers();
+      const exact = existing.find((u) => u.uid === targetUid && String(u.userId) === targetUserId);
+      if (!exact) {
+        throw createActionableError(
+          'USER_NOT_ON_DEVICE',
+          `User (UID ${targetUid}, ID ${targetUserId}) was not found on terminal. Upload the user first.`,
+          `টার্মিনালে এই ইউজার (UID ${targetUid}, ID ${targetUserId}) পাওয়া যায়নি। প্রথমে আপলোড করুন।`
+        );
+      }
+      if (exact.isAdmin) {
+        throw createActionableError('ADMIN_PROTECTED', 'Cannot remotely re-enroll a device administrator.', 'ডিভাইস অ্যাডমিন রিমোট এনরোল করা যাবে না।');
+      }
+
       const res = await adapter.probeAndEnrollFinger({
-        uid: Number(target.deviceUid),
-        userId: String(target.deviceUserId),
-        fingerIdx: Number(target.fingerIdx) || 0,
-        timeoutMs: 45000,
+        uid: targetUid,
+        userId: targetUserId,
+        fingerIdx: Number(target?.fingerIdx) || 0,
+        timeoutMs: 45_000,
       });
+
       const caps = {
         supportsLiveCapture: true,
         supportsLogSync: true,
@@ -661,15 +878,16 @@ function initAttendanceDeviceIpc(mainWindow) {
         supportsRemoteEnroll: res.supported,
         remoteEnrollNote: res.message,
       };
-      updateDeviceStatusInDb(deviceId, {
+      updateDeviceInDb(deviceId, {
         capabilities: caps,
         totalFingersOnDevice: res.fingersAfter ?? device.totalFingersOnDevice,
+        lastHealthyAt: new Date().toISOString(),
       });
       return res;
     });
   });
 
-  // 11. Indexed Paginated Query for Raw Events (handles 500k–2.5M rows with bounded memory)
+  // 11. Indexed Paginated Query for Raw Events
   ipcMain.handle('attendance:query-raw-events', async (event, token, filter) => {
     requireAuthenticated(event, token);
     const db = getDbInstance();
@@ -701,22 +919,29 @@ function initAttendanceDeviceIpc(mainWindow) {
       offset,
     };
   });
+
+  // 12. Reconcile Unmapped Terminal Users (links raw events & derives daily attendance with ZERO historical SMS)
+  ipcMain.handle('attendance:reconcile-unmapped', async (event, token, payload) => {
+    requireAdminAuth(event, token);
+    const db = getDbInstance();
+    if (!db) throw new Error('Database not initialized.');
+    return reconcileUnmappedEventsForUser(db, payload);
+  });
 }
 
 async function shutdownAttendanceDevices() {
-  for (const [deviceId, entry] of activeConnections.entries()) {
-    entry.manualDisconnect = true;
-    if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer);
-    try {
-      await entry.adapter.disconnect();
-    } catch {}
-    activeConnections.delete(deviceId);
+  for (const sup of supervisors.values()) {
+    sup.manualDisconnect = true;
+    sup._clearTimers();
+    await sup._teardownSocket().catch(() => {});
   }
+  supervisors.clear();
 }
 
 module.exports = {
   initAttendanceDeviceIpc,
   shutdownAttendanceDevices,
   registerVendorAdapter,
-  persistRawEventsBatchSqlite,
+  DeviceSupervisor,
+  formatActionableError,
 };

@@ -21,6 +21,8 @@ import { generateId } from '../../utils/generateId';
 import { exportInstitutionalTablePdf } from '../../utils/institutionalPrintPdf';
 import { exportSecureSpreadsheet } from '../../utils/secureSpreadsheet';
 import { isActiveStudent } from '../../utils/studentStatus';
+import { getLocalDateString } from '../../services/attendance/attendanceRulesEngine';
+import { resolveCanonicalAcademicDefaults } from '../../utils/academicDefaultsResolver';
 import { toast } from '../../utils/toast';
 
 export default function StudentAttendanceWorkspace() {
@@ -40,19 +42,24 @@ export default function StudentAttendanceWorkspace() {
 
   const [selectedClass, setSelectedClass] = useState<string>('');
   const [selectedSection, setSelectedSection] = useState<string>('all');
-  const [selectedDate, setSelectedDate] = useState<string>(
-    new Date().toISOString().split('T')[0]
-  );
+  const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateString());
 
   const [localRecords, setLocalRecords] = useState<Record<string, StudentAttendance>>({});
   const [unsavedChanges, setUnsavedChanges] = useState(false);
 
-  // Auto-select first class on initial mount
+  // Auto-select canonical default class on initial mount
   useEffect(() => {
     if (!selectedClass && academicClasses.length > 0) {
-      setSelectedClass(academicClasses[0].id);
+      const defaults = resolveCanonicalAcademicDefaults({
+        admissionYears: [],
+        academicSessions: [],
+        academicClasses,
+        academicGroups: [],
+        academicSections,
+      });
+      setSelectedClass(defaults.classId || academicClasses[0].id);
     }
-  }, [academicClasses, selectedClass]);
+  }, [academicClasses, academicSections, selectedClass]);
 
   // Include global sections (where s.classId is undefined) as well as class-specific sections
   const availableSections = useMemo(
@@ -77,7 +84,7 @@ export default function StudentAttendanceWorkspace() {
 
   useEffect(() => {
     if (selectedClass && selectedDate) {
-      loadAttendance(selectedClass, selectedSection, selectedDate);
+      loadAttendance(selectedClass, selectedSection, selectedDate).catch(() => {});
     }
   }, [selectedClass, selectedSection, selectedDate, loadAttendance]);
 
@@ -103,6 +110,7 @@ export default function StudentAttendanceWorkspace() {
       return {
         ...prev,
         [studentId]: {
+          ...existing,
           id: existing?.id || generateId('att_'),
           studentId,
           classId: selectedClass,
@@ -112,6 +120,7 @@ export default function StudentAttendanceWorkspace() {
               : studentSectionId || 'all',
           date: selectedDate,
           status,
+          source: existing?.source === 'biometric' ? 'biometric' : 'manual',
           note: existing?.note,
           createdAt: existing?.createdAt || now,
           updatedAt: now,
@@ -123,44 +132,41 @@ export default function StudentAttendanceWorkspace() {
   };
 
   const handleNoteChange = (studentId: string, note: string) => {
+    const existing = localRecords[studentId];
+    // CRITICAL: Notes alone must NEVER imply presence or fabricate a status
+    if (!existing) {
+      toast.error(
+        isBn
+          ? 'মন্তব্য লেখার আগে শিক্ষার্থীর হাজিরা অবস্থা নির্বাচন করুন।'
+          : 'Select an attendance status before adding a note.'
+      );
+      return;
+    }
     const now = new Date().toISOString();
-    setLocalRecords((prev) => {
-      const existing = prev[studentId];
-      if (!existing) {
-        return {
-          ...prev,
-          [studentId]: {
-            id: generateId('att_'),
-            studentId,
-            classId: selectedClass,
-            sectionId: selectedSection,
-            date: selectedDate,
-            status: 'present',
-            note,
-            createdAt: now,
-            updatedAt: now,
-            recordedBy: actorName,
-          },
-        };
-      }
-      return {
-        ...prev,
-        [studentId]: {
-          ...existing,
-          note,
-          updatedAt: now,
-        },
-      };
-    });
+    setLocalRecords((prev) => ({
+      ...prev,
+      [studentId]: {
+        ...existing,
+        note,
+        updatedAt: now,
+      },
+    }));
     setUnsavedChanges(true);
   };
 
   const markAll = (status: StudentAttendance['status']) => {
     const now = new Date().toISOString();
     const map: Record<string, StudentAttendance> = { ...localRecords };
+    let skippedBiometric = 0;
     targetStudents.forEach((student) => {
       const existing = map[student.id];
+      // Prevent stale bulk edits from silently overwriting verified biometric records
+      if (existing?.source === 'biometric') {
+        skippedBiometric++;
+        return;
+      }
       map[student.id] = {
+        ...existing,
         id: existing?.id || generateId('att_'),
         studentId: student.id,
         classId: selectedClass,
@@ -170,6 +176,7 @@ export default function StudentAttendanceWorkspace() {
             : student.sectionId || 'all',
         date: selectedDate,
         status,
+        source: 'bulk',
         createdAt: existing?.createdAt || now,
         updatedAt: now,
         recordedBy: actorName,
@@ -178,6 +185,13 @@ export default function StudentAttendanceWorkspace() {
     });
     setLocalRecords(map);
     setUnsavedChanges(true);
+    if (skippedBiometric > 0) {
+      toast.success(
+        isBn
+          ? `${fmt(skippedBiometric)}টি বায়োমেট্রিক রেকর্ড অপরিবর্তিত রাখা হয়েছে।`
+          : `Preserved ${skippedBiometric} existing biometric record(s).`
+      );
+    }
   };
 
   const handleSave = async () => {
@@ -188,11 +202,18 @@ export default function StudentAttendanceWorkspace() {
       toast.error(isBn ? 'প্রথমে হাজিরা চিহ্নিত করুন।' : 'Mark attendance first.');
       return;
     }
-    await saveAttendance(relevant);
-    setUnsavedChanges(false);
-    toast.success(
-      isBn ? 'হাজিরা সফলভাবে সংরক্ষণ করা হয়েছে!' : 'Attendance saved successfully!'
-    );
+    try {
+      await saveAttendance(relevant);
+      setUnsavedChanges(false);
+      toast.success(
+        isBn ? 'হাজিরা সফলভাবে সংরক্ষণ করা হয়েছে!' : 'Attendance saved successfully!'
+      );
+    } catch (err: any) {
+      toast.error(
+        err?.message ||
+          (isBn ? 'হাজিরা সংরক্ষণ ব্যর্থ হয়েছে। পুনরায় চেষ্টা করুন।' : 'Failed to save attendance.')
+      );
+    }
   };
 
   const stats = useMemo(() => {

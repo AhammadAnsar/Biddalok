@@ -105,18 +105,41 @@ export async function enqueueAttendanceSmsIfEligible(
   return record;
 }
 
+function isValidHttpsSmsEndpoint(urlStr: string | undefined): boolean {
+  if (!urlStr) return false;
+  try {
+    const parsed = new URL(urlStr.trim());
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Processes queued/retryable attendance SMS messages in the durable outbox.
  * Never makes real outbound SMS calls when `smsProviderType` is `'disabled'` or `'test_stub'`,
- * or during automated tests.
+ * or during automated tests. Enforces HTTPS-only external endpoints and 24h expiration.
  */
 export async function processAttendanceSmsOutbox(
   settings: AttendanceStudioSettings,
   options?: { allowNetwork?: boolean; now?: Date }
-): Promise<{ processed: number; succeeded: number; failed: number; skippedOffline: number }> {
+): Promise<{ processed: number; succeeded: number; failed: number; skippedOffline: number; expired: number }> {
   const now = options?.now || new Date();
   if (!settings.smsEnabled || settings.smsProviderType === 'disabled') {
-    return { processed: 0, succeeded: 0, failed: 0, skippedOffline: 0 };
+    return { processed: 0, succeeded: 0, failed: 0, skippedOffline: 0, expired: 0 };
   }
 
   const all = await db.messageQueue.toArray();
@@ -133,8 +156,23 @@ export async function processAttendanceSmsOutbox(
   let succeeded = 0;
   let failed = 0;
   let skippedOffline = 0;
+  let expired = 0;
 
   for (const msg of due) {
+    // 24-hour expiration policy: never send stale attendance SMS days later
+    const createdMs = new Date(msg.createdAt).getTime();
+    if (Number.isFinite(createdMs) && now.getTime() - createdMs > 24 * 60 * 60_000) {
+      await db.messageQueue.put({
+        ...msg,
+        status: 'failed',
+        retryCount: maxRetries,
+        lastError: 'Expired after 24h attendance alert window.',
+        updatedAt: now.toISOString(),
+      });
+      expired++;
+      continue;
+    }
+
     if (settings.smsProviderType === 'test_stub') {
       const updated: MessageQueueRecord = {
         ...msg,
@@ -148,26 +186,32 @@ export async function processAttendanceSmsOutbox(
     }
 
     if (settings.smsProviderType === 'webhook_http') {
-      if (!options?.allowNetwork || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      const isTestEnv = typeof process !== 'undefined' && process.env?.NODE_ENV === 'test';
+      if (isTestEnv || !options?.allowNetwork || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
         skippedOffline++;
         continue;
       }
-      if (!settings.smsEndpointUrl || !/^https?:\/\//i.test(settings.smsEndpointUrl)) {
-        const retryCount = (msg.retryCount || 0) + 1;
+      if (!isValidHttpsSmsEndpoint(settings.smsEndpointUrl)) {
         await db.messageQueue.put({
           ...msg,
           status: 'failed',
-          retryCount,
-          lastError: 'Invalid SMS endpoint URL configured.',
-          nextRetryAt: new Date(now.getTime() + retryCount * 5 * 60_000).toISOString(),
+          retryCount: maxRetries,
+          lastError: 'SMS gateway URL must be a valid public HTTPS endpoint.',
           updatedAt: now.toISOString(),
         });
         failed++;
         continue;
       }
 
+      // Atomic claim: transition queued -> submitted before outbound HTTP call
+      await db.messageQueue.put({
+        ...msg,
+        status: 'submitted',
+        updatedAt: now.toISOString(),
+      });
+
       try {
-        const resp = await fetch(settings.smsEndpointUrl, {
+        const resp = await fetch(settings.smsEndpointUrl!, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -203,7 +247,7 @@ export async function processAttendanceSmsOutbox(
     }
   }
 
-  return { processed: due.length, succeeded, failed, skippedOffline };
+  return { processed: due.length, succeeded, failed, skippedOffline, expired };
 }
 
 export async function getAttendanceSmsOutbox(limit = 100): Promise<MessageQueueRecord[]> {

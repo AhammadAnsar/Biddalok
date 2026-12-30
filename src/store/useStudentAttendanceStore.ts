@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { canonicalDb } from '../db/canonicalClient';
 import { DatabaseProvider } from '../db/DatabaseProvider';
 import { StudentAttendance } from '../types';
 
@@ -18,17 +19,21 @@ export const useStudentAttendanceStore = create<StudentAttendanceStore>((set, ge
   loadAttendance: async (classId, sectionId, date) => {
     set({ loading: true, error: null });
     try {
-      const allRecords = await DatabaseProvider.getAll<StudentAttendance>('studentAttendance');
-      const records = (allRecords || []).filter((r) => {
-        if (r.date !== date) return false;
-        if (r.classId !== classId) return false;
+      // Indexed date query instead of full-table getAll scan
+      const dateRecords = await canonicalDb.studentAttendance
+        .where('date')
+        .equals(date)
+        .toArray();
+      const records = (dateRecords || []).filter((r) => {
+        if (classId && classId !== 'all' && r.classId !== classId) return false;
         if (!sectionId || sectionId === 'all') return true;
         return !r.sectionId || r.sectionId === 'all' || r.sectionId === sectionId;
       });
       set({ attendanceRecords: records, loading: false });
-    } catch (error) {
+    } catch (error: any) {
       console.error('Failed to load attendance:', error);
-      set({ error: 'Failed to load attendance records.', loading: false });
+      set({ error: error?.message || 'Failed to load attendance records.', loading: false });
+      throw error;
     }
   },
 
@@ -48,9 +53,11 @@ export const useStudentAttendanceStore = create<StudentAttendanceStore>((set, ge
       });
 
       set({ attendanceRecords: updated, loading: false });
-    } catch (error) {
+    } catch (error: any) {
       console.error('Failed to save attendance:', error);
-      set({ error: 'Failed to save attendance records.', loading: false });
+      set({ error: error?.message || 'Failed to save attendance records.', loading: false });
+      // CRITICAL: Never swallow persistence failures (prevents false-success UI toasts)
+      throw error;
     }
   },
 }));

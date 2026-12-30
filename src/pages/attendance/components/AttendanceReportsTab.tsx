@@ -118,34 +118,53 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
   const classSummaryRows = useMemo(() => {
     if (reportType !== 'class_summary') return [];
     const stuClassMap = new Map(students.map((s) => [s.id, s.classId]));
-    const byClass = new Map<string, { count: number; presentSum: number; workingSum: number; absentSum: number }>();
+    const byClass = new Map<string, { count: number; presentSum: number; workingSum: number; absentSum: number; unmarkedSum: number }>();
     for (const r of rows) {
       const cid = stuClassMap.get(r.personId) || 'unassigned';
-      const cur = byClass.get(cid) || { count: 0, presentSum: 0, workingSum: 0, absentSum: 0 };
+      const cur = byClass.get(cid) || { count: 0, presentSum: 0, workingSum: 0, absentSum: 0, unmarkedSum: 0 };
       cur.count++;
       cur.presentSum += r.presentDays;
       cur.workingSum += r.workingDays;
       cur.absentSum += r.absentDays;
+      cur.unmarkedSum += r.unmarkedDays;
       byClass.set(cid, cur);
     }
-    return Array.from(byClass.entries()).map(([cid, stats]) => {
-      const cls = classes.find((c) => c.id === cid);
-      const avgPct = stats.workingSum > 0 ? Math.round((stats.presentSum / stats.workingSum) * 1000) / 10 : 0;
-      return {
-        classId: cid,
-        className: cls ? (isBn ? cls.nameBn || cls.name : cls.name) : cid,
-        students: stats.count,
-        presentDays: stats.presentSum,
-        absentDays: stats.absentSum,
-        avgPct,
-      };
+    const orderedClasses = [...classes].sort((a, b) => {
+      const ca = Number((a as any).code || (a as any).serial || 999);
+      const cb = Number((b as any).code || (b as any).serial || 999);
+      if (ca !== cb) return ca - cb;
+      return (a.name || '').localeCompare(b.name || '');
     });
+    const classOrder = new Map(orderedClasses.map((c, i) => [c.id, i]));
+    return Array.from(byClass.entries())
+      .map(([cid, stats]) => {
+        const cls = classes.find((c) => c.id === cid);
+        const avgPct = stats.workingSum > 0 ? Math.round((stats.presentSum / stats.workingSum) * 1000) / 10 : 0;
+        return {
+          classId: cid,
+          order: classOrder.get(cid) ?? 999,
+          className: cls ? (isBn ? cls.nameBn || cls.name : cls.name) : cid,
+          students: stats.count,
+          presentDays: stats.presentSum,
+          absentDays: stats.absentSum,
+          unmarkedDays: stats.unmarkedSum,
+          avgPct,
+        };
+      })
+      .sort((a, b) => a.order - b.order || a.className.localeCompare(b.className));
   }, [reportType, rows, students, classes, isBn]);
 
   const irregularRows = useMemo(
     () => rows.filter((r) => r.absentDays >= minAbsences),
     [rows, minAbsences]
   );
+
+  const stipendStatusLabel = (st: MonthlyRegisterRow['stipendStatus']) => {
+    if (st === 'eligible') return isBn ? 'যোগ্য' : 'Eligible';
+    if (st === 'incomplete') return isBn ? 'অসম্পূর্ণ তথ্য' : 'Incomplete';
+    if (st === 'below_threshold') return isBn ? 'কম' : 'Below Threshold';
+    return isBn ? 'নির্ধারিত নয়' : 'Not Configured';
+  };
 
   const handleExportPdf = async () => {
     if (reportType === 'monthly_register') {
@@ -174,19 +193,45 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
         title: isBn ? 'শ্রেণিভিত্তিক মাসিক হাজিরা সারসংক্ষেপ' : 'Class-wise Monthly Attendance Summary',
         subtitle: isBn ? `মাস: ${fmt(yearMonth)}` : `Month: ${yearMonth}`,
         columns: [
-          { header: isBn ? 'শ্রেণি' : 'Class', width: '180px', align: 'left' },
-          { header: isBn ? 'শিক্ষার্থী' : 'Students', width: '80px', align: 'center' },
-          { header: isBn ? 'মোট উপস্থিত দিন' : 'Present Days', width: '100px', align: 'center' },
-          { header: isBn ? 'মোট অনুপস্থিত দিন' : 'Absent Days', width: '100px', align: 'center' },
-          { header: isBn ? 'গড় উপস্থিতি %' : 'Avg %', width: '90px', align: 'right' },
+          { header: isBn ? 'শ্রেণি' : 'Class', width: '160px', align: 'left' },
+          { header: isBn ? 'শিক্ষার্থী' : 'Students', width: '70px', align: 'center' },
+          { header: isBn ? 'উপস্থিত দিন' : 'Present Days', width: '85px', align: 'center' },
+          { header: isBn ? 'অনুপস্থিত দিন' : 'Absent Days', width: '85px', align: 'center' },
+          { header: isBn ? 'অচিহ্নিত' : 'Unmarked', width: '75px', align: 'center' },
+          { header: isBn ? 'গড় উপস্থিতি %' : 'Avg %', width: '80px', align: 'right' },
         ],
-        rows: classSummaryRows.map((c) => [c.className, fmt(c.students), fmt(c.presentDays), fmt(c.absentDays), `${fmt(c.avgPct)}%`]),
+        rows: classSummaryRows.map((c) => [
+          c.className,
+          fmt(c.students),
+          fmt(c.presentDays),
+          fmt(c.absentDays),
+          fmt(c.unmarkedDays),
+          `${fmt(c.avgPct)}%`,
+        ]),
         filename: `class-attendance-summary-${yearMonth}.pdf`,
       });
       return;
     }
 
     const displayRows = reportType === 'irregular_absence' ? irregularRows : rows;
+    const baseCols = [
+      { header: isBn ? 'রোল/আইডি' : 'Roll/ID', width: '70px', align: 'center' as const },
+      { header: isBn ? 'নাম' : 'Name', width: '160px', align: 'left' as const },
+      { header: isBn ? 'কার্য.' : 'Work', width: '50px', align: 'center' as const },
+      { header: isBn ? 'উপ.' : 'P', width: '48px', align: 'center' as const },
+      { header: isBn ? 'বিলম্ব' : 'L', width: '48px', align: 'center' as const },
+      { header: isBn ? 'অনু.' : 'A', width: '48px', align: 'center' as const },
+      { header: isBn ? 'ছুটি' : 'LV', width: '48px', align: 'center' as const },
+      { header: isBn ? 'অচিহ্নিত' : 'Unm.', width: '52px', align: 'center' as const },
+      { header: '%', width: '55px', align: 'right' as const },
+    ];
+    if (reportType === 'irregular_absence') {
+      baseCols.push({ header: isBn ? 'টানা অনু.' : 'Streak', width: '60px', align: 'center' as const });
+    }
+    if (reportType === 'stipend_attendance') {
+      baseCols.push({ header: isBn ? 'যোগ্যতা' : 'Status', width: '85px', align: 'center' as const });
+    }
+
     await exportAttendanceSummaryPdf({
       institution,
       staff,
@@ -197,46 +242,102 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
           : reportType === 'stipend_attendance'
           ? isBn ? 'উপবৃত্তি হাজিরা যোগ্যতা প্রতিবেদন' : 'Stipend Attendance Eligibility Report'
           : isBn ? 'শিক্ষক ও কর্মচারী সময়ানুবর্তিতা ও ছুটি প্রতিবেদন' : 'Staff Punctuality & Leave Summary',
-      subtitle: isBn ? `মাস: ${fmt(yearMonth)} • কার্যদিবস: ${fmt(totalWorkingDays)}` : `Month: ${yearMonth} • Working Days: ${totalWorkingDays}`,
-      columns: [
-        { header: isBn ? 'রোল/আইডি' : 'Roll/ID', width: '75px', align: 'center' },
-        { header: isBn ? 'নাম' : 'Name', width: '180px', align: 'left' },
-        { header: isBn ? 'কার্যদিবস' : 'Work Days', width: '65px', align: 'center' },
-        { header: isBn ? 'উপস্থিত' : 'Present', width: '60px', align: 'center' },
-        { header: isBn ? 'বিলম্ব' : 'Late', width: '55px', align: 'center' },
-        { header: isBn ? 'অনুপস্থিত' : 'Absent', width: '65px', align: 'center' },
-        { header: isBn ? 'ছুটি' : 'Leave', width: '55px', align: 'center' },
-        { header: isBn ? 'শতকরা %' : '%', width: '65px', align: 'right' },
-      ],
-      rows: displayRows.map((r) => [
-        fmt(r.code),
-        r.name,
-        fmt(r.workingDays),
-        fmt(r.presentDays),
-        fmt(r.lateDays),
-        fmt(r.absentDays),
-        fmt(r.leaveDays),
-        `${fmt(r.percentage)}%`,
-      ]),
+      subtitle:
+        reportType === 'stipend_attendance' && stipendThreshold !== null
+          ? isBn
+            ? `মাস: ${fmt(yearMonth)} • কার্যদিবস: ${fmt(totalWorkingDays)} • ন্যূনতম শর্ত: ${fmt(stipendThreshold)}%`
+            : `Month: ${yearMonth} • Working Days: ${totalWorkingDays} • Threshold: ${stipendThreshold}%`
+          : isBn
+          ? `মাস: ${fmt(yearMonth)} • কার্যদিবস: ${fmt(totalWorkingDays)}`
+          : `Month: ${yearMonth} • Working Days: ${totalWorkingDays}`,
+      columns: baseCols,
+      rows: displayRows.map((r) => {
+        const line: (string | number)[] = [
+          fmt(r.code),
+          r.name,
+          fmt(r.workingDays),
+          fmt(r.presentDays),
+          fmt(r.lateDays),
+          fmt(r.absentDays),
+          fmt(r.leaveDays),
+          fmt(r.unmarkedDays),
+          `${fmt(r.percentage)}%`,
+        ];
+        if (reportType === 'irregular_absence') line.push(fmt(r.consecutiveAbsences));
+        if (reportType === 'stipend_attendance') line.push(stipendStatusLabel(r.stipendStatus));
+        return line;
+      }),
       filename: `attendance-${reportType}-${yearMonth}.pdf`,
     });
   };
 
   const handleExportExcel = async () => {
+    if (reportType === 'class_summary') {
+      await exportAttendanceExcel({
+        filename: `class-attendance-summary-${yearMonth}.xlsx`,
+        sheetName: 'ClassSummary',
+        rows: classSummaryRows.map((c) => ({
+          Class: c.className,
+          Students: c.students,
+          PresentDays: c.presentDays,
+          AbsentDays: c.absentDays,
+          UnmarkedDays: c.unmarkedDays,
+          AveragePercentage: `${c.avgPct}%`,
+        })),
+      });
+      return;
+    }
+
+    if (reportType === 'monthly_register') {
+      await exportAttendanceExcel({
+        filename: `attendance-register-${personType}-${yearMonth}.xlsx`,
+        sheetName: 'MonthlyRegister',
+        rows: rows.map((r) => {
+          const obj: Record<string, string | number> = {
+            Code: r.code,
+            Name: r.name,
+          };
+          for (let d = 1; d <= daysInMonth; d++) {
+            obj[`D${String(d).padStart(2, '0')}`] = r.days[d] || '';
+          }
+          obj.WorkingDays = r.workingDays;
+          obj.Present = r.presentDays;
+          obj.Late = r.lateDays;
+          obj.Absent = r.absentDays;
+          obj.Leave = r.leaveDays;
+          obj.Unmarked = r.unmarkedDays;
+          obj.Percentage = `${r.percentage}%`;
+          return obj;
+        }),
+      });
+      return;
+    }
+
     const displayRows = reportType === 'irregular_absence' ? irregularRows : rows;
     await exportAttendanceExcel({
       filename: `attendance-${reportType}-${yearMonth}.xlsx`,
       sheetName: 'AttendanceReport',
-      rows: displayRows.map((r) => ({
-        Code: r.code,
-        Name: r.name,
-        WorkingDays: r.workingDays,
-        Present: r.presentDays,
-        Late: r.lateDays,
-        Absent: r.absentDays,
-        Leave: r.leaveDays,
-        Percentage: `${r.percentage}%`,
-      })),
+      rows: displayRows.map((r) => {
+        const obj: Record<string, string | number> = {
+          Code: r.code,
+          Name: r.name,
+          WorkingDays: r.workingDays,
+          Present: r.presentDays,
+          Late: r.lateDays,
+          Absent: r.absentDays,
+          Leave: r.leaveDays,
+          Unmarked: r.unmarkedDays,
+          Percentage: `${r.percentage}%`,
+        };
+        if (reportType === 'irregular_absence') {
+          obj.ConsecutiveAbsences = r.consecutiveAbsences;
+        }
+        if (reportType === 'stipend_attendance') {
+          obj.ThresholdPct = stipendThreshold ?? 'Not Configured';
+          obj.Eligibility = stipendStatusLabel(r.stipendStatus);
+        }
+        return obj;
+      }),
     });
   };
 

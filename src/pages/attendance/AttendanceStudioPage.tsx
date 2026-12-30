@@ -79,6 +79,7 @@ export default function AttendanceStudioPage() {
   const [devices, setDevices] = useState<AttendanceDeviceRecord[]>([]);
   const [mappings, setMappings] = useState<AttendanceDeviceUserMap[]>([]);
   const [recentEvents, setRecentEvents] = useState<AttendanceRawEvent[]>([]);
+  const [totalEventsToday, setTotalEventsToday] = useState<number>(0);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [shifts, setShifts] = useState<AttendanceShiftRule[]>([]);
@@ -123,6 +124,7 @@ export default function AttendanceStudioPage() {
       setDevices(devs);
       setMappings(maps);
       setRecentEvents(evRes.rows || []);
+      setTotalEventsToday(typeof evRes.total === 'number' ? evRes.total : (evRes.rows || []).length);
       setHolidays(hols);
       setLeaveRequests(lvs);
       setShifts(shfs);
@@ -137,26 +139,30 @@ export default function AttendanceStudioPage() {
     loadAll();
   }, [loadAll]);
 
-  // Subscribe to live Electron biometric push events
+  // Subscribe to live Electron biometric push events (main process already derived atomically)
   useEffect(() => {
     const api = typeof window !== 'undefined' ? (window as any).desktopApi?.attendance : null;
     if (!api) return;
 
-    const offLive = api.onLiveEvent(async (payload: { events?: AttendanceRawEvent[]; isCatchUp?: boolean }) => {
-      if (Array.isArray(payload?.events) && payload.events.length > 0) {
-        try {
-          await deriveDailyAttendanceForEvents(payload.events, {
-            students,
-            staff,
-            institutionName,
-            isHistoricalSync: Boolean(payload.isCatchUp),
-          });
-          await loadAll();
-        } catch (err) {
-          console.error('[AttendanceStudio] Live derivation error:', err);
+    const offLive = api.onLiveEvent(
+      async (payload: { events?: AttendanceRawEvent[]; isCatchUp?: boolean; derivedInMain?: boolean }) => {
+        if (Array.isArray(payload?.events) && payload.events.length > 0) {
+          try {
+            if (!payload.derivedInMain) {
+              await deriveDailyAttendanceForEvents(payload.events, {
+                students,
+                staff,
+                institutionName,
+                isHistoricalSync: Boolean(payload.isCatchUp),
+              });
+            }
+            await loadAll();
+          } catch (err) {
+            console.error('[AttendanceStudio] Live refresh error:', err);
+          }
         }
       }
-    });
+    );
 
     const offStatus = api.onDeviceStatus(() => {
       loadAll();
@@ -245,6 +251,7 @@ export default function AttendanceStudioPage() {
           staffAttendanceToday={staffAttendanceToday}
           devices={devices}
           recentEvents={recentEvents}
+          totalEventsToday={totalEventsToday}
           isDesktop={isDesktop}
           syncingDeviceId={syncingDeviceId}
           onSyncDevice={handleSyncDevice}
@@ -294,6 +301,8 @@ export default function AttendanceStudioPage() {
           mappings={mappings}
           students={students}
           staff={staff}
+          classes={academicClasses}
+          recentEvents={recentEvents}
           institutionName={institutionName}
           onRefresh={loadAll}
         />

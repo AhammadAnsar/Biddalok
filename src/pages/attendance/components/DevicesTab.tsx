@@ -16,9 +16,11 @@ import {
   WifiOff,
 } from 'lucide-react';
 import type {
+  AcademicClass,
   AttendanceDeviceRecord,
   AttendanceDeviceUserMap,
   AttendancePersonType,
+  AttendanceRawEvent,
   DeviceConnectionTestResult,
   DeviceEnrollResult,
   StaffMember,
@@ -30,6 +32,7 @@ import {
   disconnectAttendanceDevice,
   enrollDeviceUserFinger,
   fetchDeviceUsersFromTerminal,
+  reconcileUnmappedTerminalUser,
   removeUserFromDeviceOnly,
   saveAttendanceDevice,
   syncAttendanceDeviceClock,
@@ -41,6 +44,35 @@ import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { isActiveStudent } from '../../../utils/studentStatus';
 import { toast } from '../../../utils/toast';
 
+function allocateStableTerminalId(
+  rawPrimaryId: string | undefined,
+  canonicalId: string,
+  personType: AttendancePersonType,
+  usedIds: Set<string>
+): string {
+  const digits = (rawPrimaryId || '').replace(/\D/g, '');
+  // Only accept canonical numeric IDs >= 4 digits (never bare 1-3 digit class roll)
+  if (digits.length >= 4 && digits.length <= 9 && !usedIds.has(digits)) {
+    usedIds.add(digits);
+    return digits;
+  }
+  // Deterministic FNV-1a 32-bit hash scoped to stable numeric range (students: 5xxxxxxx, staff: 8xxxxxxx)
+  let h = 2166136261;
+  for (let i = 0; i < canonicalId.length; i++) {
+    h ^= canonicalId.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  const prefix = personType === 'staff' ? 80000000 : 50000000;
+  let candidate = String(prefix + (h % 9999999));
+  let bump = 1;
+  while (usedIds.has(candidate)) {
+    candidate = String(prefix + ((h + bump) % 9999999));
+    bump++;
+  }
+  usedIds.add(candidate);
+  return candidate;
+}
+
 interface DevicesTabProps {
   isBn: boolean;
   isDesktop: boolean;
@@ -49,9 +81,13 @@ interface DevicesTabProps {
   mappings: AttendanceDeviceUserMap[];
   students: Student[];
   staff: StaffMember[];
+  classes: AcademicClass[];
+  recentEvents: AttendanceRawEvent[];
   institutionName: string;
   onRefresh: () => Promise<void>;
 }
+
+const PAGE_SIZE = 25;
 
 export const DevicesTab: React.FC<DevicesTabProps> = ({
   isBn,
@@ -61,6 +97,8 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
   mappings,
   students,
   staff,
+  classes,
+  recentEvents,
   institutionName,
   onRefresh,
 }) => {
@@ -80,13 +118,18 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(devices[0]?.id || '');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [personTab, setPersonTab] = useState<AttendancePersonType>('student');
+  const [classFilter, setClassFilter] = useState<string>('all');
   const [personSearch, setPersonSearch] = useState('');
+  const [page, setPage] = useState(0);
   const [selectedPersonIds, setSelectedPersonIds] = useState<string[]>([]);
   const [enrollGuidance, setEnrollGuidance] = useState<{
     userId: string;
     name: string;
     result: DeviceEnrollResult;
   } | null>(null);
+
+  // Unmapped User Reconciliation State
+  const [reconcileTargetId, setReconcileTargetId] = useState<Record<string, string>>({});
 
   const activeDevice = useMemo(
     () => devices.find((d) => d.id === selectedDeviceId) || devices[0] || null,
@@ -103,12 +146,27 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
     [activeMappings]
   );
 
+  const unmappedDeviceUserIds = useMemo(() => {
+    if (!activeDevice) return [];
+    const mappedIds = new Set(activeMappings.map((m) => m.deviceUserId));
+    const counts = new Map<string, number>();
+    for (const ev of recentEvents) {
+      if (ev.deviceId === activeDevice.id && ev.personType === 'unknown' && !mappedIds.has(ev.deviceUserId)) {
+        counts.set(ev.deviceUserId, (counts.get(ev.deviceUserId) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries()).map(([deviceUserId, count]) => ({ deviceUserId, count }));
+  }, [activeDevice, activeMappings, recentEvents]);
+
   const candidatePeople = useMemo(() => {
     const q = personSearch.trim().toLowerCase();
+    const usedIds = new Set(activeMappings.map((m) => m.deviceUserId));
+
     if (personTab === 'student') {
       return students
         .filter(isActiveStudent)
         .filter((s) => !mappedKeySet.has(`student|${s.id}`))
+        .filter((s) => classFilter === 'all' || s.classId === classFilter)
         .filter((s) => {
           if (!q) return true;
           return (
@@ -118,11 +176,10 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
             (s.roll || '').toLowerCase().includes(q)
           );
         })
-        .slice(0, 60)
         .map((s) => ({
           personType: 'student' as const,
           personId: s.id,
-          suggestedDeviceUserId: (s.studentId || s.roll || '').replace(/\D/g, '') || s.id.slice(-6),
+          suggestedDeviceUserId: allocateStableTerminalId(s.studentId, s.id, 'student', usedIds),
           displayName: s.name || s.nameBn || s.studentId || 'Student',
           labelBn: s.nameBn || s.name,
           code: s.studentId || s.roll || '',
@@ -138,16 +195,21 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
           (st.customStaffId || '').toLowerCase().includes(q)
         );
       })
-      .slice(0, 60)
-      .map((st, idx) => ({
+      .map((st) => ({
         personType: 'staff' as const,
         personId: st.id,
-        suggestedDeviceUserId: (st.customStaffId || st.pdsId || '').replace(/\D/g, '') || String(800001 + idx),
+        suggestedDeviceUserId: allocateStableTerminalId(st.customStaffId || st.pdsId, st.id, 'staff', usedIds),
         displayName: st.name || st.nameBn || 'Staff',
         labelBn: st.nameBn || st.name,
         code: st.customStaffId || st.pdsId || '',
       }));
-  }, [personTab, personSearch, students, staff, mappedKeySet]);
+  }, [personTab, classFilter, personSearch, students, staff, mappedKeySet, activeMappings]);
+
+  const totalPages = Math.max(1, Math.ceil(candidatePeople.length / PAGE_SIZE));
+  const pagedCandidates = useMemo(
+    () => candidatePeople.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE),
+    [candidatePeople, page]
+  );
 
   const handleTestConnection = async () => {
     if (!formHost.trim()) {
@@ -206,10 +268,19 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
         totalLogsOnDevice: testResult?.totalLogsOnDevice,
       });
       setSelectedDeviceId(saved.id);
+      let connectedOk = false;
       if (isDesktop) {
-        await connectAttendanceDevice(saved.id).catch((e) => {
-          toast.error(e?.message || 'Saved, but live connect failed.');
-        });
+        try {
+          await connectAttendanceDevice(saved.id);
+          connectedOk = true;
+        } catch (e: any) {
+          toast.error(
+            e?.message ||
+              (isBn
+                ? 'ডিভাইস সংরক্ষিত হয়েছে, তবে লাইভ সংযোগ ব্যর্থ হয়েছে।'
+                : 'Device saved, but live connection failed.')
+          );
+        }
       }
       setFormName('');
       setFormHost('');
@@ -217,11 +288,54 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
       setTestResult(null);
       setShowAddForm(false);
       await onRefresh();
-      toast.success(isBn ? 'ডিভাইস সংরক্ষিত ও সংযুক্ত হয়েছে।' : 'Device saved and connected.');
+      if (connectedOk) {
+        toast.success(isBn ? 'ডিভাইস সংরক্ষিত ও সংযুক্ত হয়েছে।' : 'Device saved and connected.');
+      } else if (!isDesktop) {
+        toast.success(isBn ? 'ডিভাইস কনফিগারেশন সংরক্ষিত হয়েছে।' : 'Device configuration saved.');
+      }
     } catch (err: any) {
       toast.error(err?.message || 'Save failed');
     } finally {
       setSavingDevice(false);
+    }
+  };
+
+  const handleReconcileUnmapped = async (deviceUserId: string) => {
+    if (!activeDevice) return;
+    const rawTarget = reconcileTargetId[deviceUserId];
+    if (!rawTarget) {
+      toast.error(isBn ? 'সঠিক শিক্ষার্থী বা স্টাফ নির্বাচন করুন।' : 'Select a canonical person first.');
+      return;
+    }
+    const [pType, pId] = rawTarget.split('|') as [AttendancePersonType, string];
+    const person =
+      pType === 'student'
+        ? students.find((s) => s.id === pId)
+        : staff.find((s) => s.id === pId);
+    if (!person) return;
+    setBusyAction(`rec_${deviceUserId}`);
+    try {
+      const res = await reconcileUnmappedTerminalUser({
+        deviceId: activeDevice.id,
+        deviceUserId,
+        deviceUid: Number(deviceUserId) || 1,
+        personType: pType,
+        personId: pId,
+        displayName: person.name || person.nameBn || deviceUserId,
+        students,
+        staff,
+        institutionName,
+      });
+      await onRefresh();
+      toast.success(
+        isBn
+          ? `ম্যাপিং সম্পন্ন: ${fmt(res.updatedRawCount)}টি পাঞ্চ পুনঃপ্রক্রিয়াকরণ হয়েছে।`
+          : `Reconciled: ${res.updatedRawCount} punches linked (${res.derivedDays} day(s)).`
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Reconciliation failed');
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -597,9 +711,9 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
                 </div>
               </div>
 
-              {dev.lastError && (
+              {(dev.lastError || dev.lastErrorBn) && (
                 <p className="mt-2 text-xs text-rose-700 bg-rose-50 border border-rose-100 rounded px-2.5 py-1.5">
-                  {dev.lastError}
+                  {isBn ? dev.lastErrorBn || dev.lastError : dev.lastError || dev.lastErrorBn}
                 </p>
               )}
 
@@ -659,11 +773,67 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
         })}
       </div>
 
+      {/* Unmapped Terminal User Reconciliation Panel */}
+      {activeDevice && canManageDevices && unmappedDeviceUserIds.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
+          <div className="text-sm font-semibold text-amber-950">
+            {isBn
+              ? `অশনাক্ত টার্মিনাল ইউজার সমন্বয় (${fmt(unmappedDeviceUserIds.length)}টি আইডি)`
+              : `Unmapped Terminal User Reconciliation (${unmappedDeviceUserIds.length} IDs)`}
+          </div>
+          <p className="text-xs text-amber-900">
+            {isBn
+              ? 'নিচের টার্মিনাল আইডিগুলো বিদ্যমান শিক্ষার্থী বা স্টাফের সাথে যুক্ত করুন। পূর্বের পাঞ্চগুলো নিরাপদে পুনঃপ্রক্রিয়াকরণ হবে (কোনো ঐতিহাসিক SMS পাঠানো হবে না)।'
+              : 'Link these terminal IDs to existing student or staff profiles. Historical punches will be reprocessed safely without sending historical SMS.'}
+          </p>
+          <div className="space-y-2">
+            {unmappedDeviceUserIds.map((u) => (
+              <div key={u.deviceUserId} className="bg-white border border-amber-200 rounded-lg p-2.5 flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs font-semibold text-slate-900 min-w-[100px]">
+                  ID: {u.deviceUserId} ({fmt(u.count)})
+                </span>
+                <select
+                  value={reconcileTargetId[u.deviceUserId] || ''}
+                  onChange={(e) =>
+                    setReconcileTargetId((prev) => ({ ...prev, [u.deviceUserId]: e.target.value }))
+                  }
+                  className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                >
+                  <option value="">{isBn ? 'বিদ্যমান ব্যক্তি নির্বাচন করুন...' : 'Select existing person...'}</option>
+                  <optgroup label={isBn ? 'শিক্ষার্থী' : 'Students'}>
+                    {students.filter(isActiveStudent).map((s) => (
+                      <option key={s.id} value={`student|${s.id}`}>
+                        {isBn ? s.nameBn || s.name : s.name} ({s.studentId || s.roll})
+                      </option>
+                    ))}
+                  </optgroup>
+                  <optgroup label={isBn ? 'শিক্ষক ও কর্মচারী' : 'Teachers & Staff'}>
+                    {staff.map((st) => (
+                      <option key={st.id} value={`staff|${st.id}`}>
+                        {isBn ? st.nameBn || st.name : st.name} ({st.customStaffId || st.pdsId || 'Staff'})
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+                <button
+                  type="button"
+                  disabled={busyAction === `rec_${u.deviceUserId}`}
+                  onClick={() => handleReconcileUnmapped(u.deviceUserId)}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {isBn ? 'যুক্ত ও সিঙ্ক' : 'Link & Reprocess'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Guided On-Device Enrollment Notice when Remote Enroll is Unsupported */}
       {enrollGuidance && (
         <div
           className={`rounded-xl p-4 border text-sm ${
-            enrollGuidance.result.enrolled
+            enrollGuidance.result.supported && enrollGuidance.result.enrolled
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
               : 'bg-amber-50 border-amber-200 text-amber-950'
           }`}
@@ -677,7 +847,7 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
             <p className="mt-1.5 text-xs">
               {isBn
                 ? `ডিভাইস মেনু নির্দেশনা: Menu → User Mgt. → All Users → ${enrollGuidance.userId} → Edit → Fingerprint। ফিঙ্গারপ্রিন্ট যুক্ত হওয়ার পর উপরের "যাচাই" বাটনে ক্লিক করে স্ট্যাটাস নিশ্চিত করুন।`
-                : `On-device menu steps: Menu → User Mgt. → All Users → ${enrollGuidance.userId} → Edit → Fingerprint. After enrolling on the terminal, click "Verify" above to confirm finger count.`}
+                : `On-device menu steps: Menu → User Mgt. → All Users → ${enrollGuidance.userId} → Edit → Fingerprint. After enrolling on the terminal, click "Verify" above to confirm terminal status.`}
             </p>
           )}
         </div>
@@ -686,26 +856,28 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
       {/* Person -> Device Upload & Mapping Workspace */}
       {activeDevice && canManageDevices && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Left: Select Existing Students/Staff to Upload */}
+          {/* Left: Select Existing Students/Staff to Upload (Full Roster with Pagination) */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-sm font-semibold text-slate-900">
                   {isBn ? 'টার্মিনালে ইউজার আপলোড করুন' : 'Upload People to Terminal'}
                 </h4>
-                <p className="text-xs text-slate-500">{activeDevice.name}</p>
+                <p className="text-xs text-slate-500">
+                  {activeDevice.name} • {fmt(candidatePeople.length)} {isBn ? 'জন বাকি' : 'unmapped'}
+                </p>
               </div>
               <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
                 <button
                   type="button"
-                  onClick={() => { setPersonTab('student'); setSelectedPersonIds([]); }}
+                  onClick={() => { setPersonTab('student'); setPage(0); setSelectedPersonIds([]); }}
                   className={`px-2.5 py-1 rounded-md font-medium ${personTab === 'student' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}
                 >
                   {isBn ? 'শিক্ষার্থী' : 'Students'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setPersonTab('staff'); setSelectedPersonIds([]); }}
+                  onClick={() => { setPersonTab('staff'); setPage(0); setSelectedPersonIds([]); }}
                   className={`px-2.5 py-1 rounded-md font-medium ${personTab === 'staff' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'}`}
                 >
                   {isBn ? 'শিক্ষক/স্টাফ' : 'Staff'}
@@ -713,17 +885,43 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
               </div>
             </div>
 
-            <div className="p-3 border-b border-slate-100 flex items-center justify-between gap-2">
-              <div className="relative flex-1">
+            <div className="p-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              {personTab === 'student' && (
+                <select
+                  value={classFilter}
+                  onChange={(e) => { setClassFilter(e.target.value); setPage(0); }}
+                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="all">{isBn ? 'সকল শ্রেণি' : 'All Classes'}</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>{isBn ? c.nameBn || c.name : c.name}</option>
+                  ))}
+                </select>
+              )}
+              <div className="relative flex-1 min-w-[140px]">
                 <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-2" />
                 <input
                   type="text"
                   value={personSearch}
-                  onChange={(e) => setPersonSearch(e.target.value)}
+                  onChange={(e) => { setPersonSearch(e.target.value); setPage(0); }}
                   placeholder={isBn ? 'নাম বা আইডি খুঁজুন...' : 'Search name or ID...'}
                   className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
                 />
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const allFilteredIds = candidatePeople.map((p) => p.personId);
+                  setSelectedPersonIds(
+                    selectedPersonIds.length === allFilteredIds.length ? [] : allFilteredIds
+                  );
+                }}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+              >
+                {selectedPersonIds.length === candidatePeople.length && candidatePeople.length > 0
+                  ? (isBn ? 'সব বাতিল' : 'Clear')
+                  : (isBn ? 'সব নির্বাচন' : 'Select All')}
+              </button>
               <button
                 type="button"
                 disabled={!isDesktop || selectedPersonIds.length === 0 || busyAction === 'upload_users'}
@@ -736,12 +934,12 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
             </div>
 
             <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
-              {candidatePeople.length === 0 ? (
+              {pagedCandidates.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500">
                   {isBn ? 'আপলোড করার মতো নতুন ব্যক্তি নেই।' : 'No unmapped people matching filter.'}
                 </div>
               ) : (
-                candidatePeople.map((p) => {
+                pagedCandidates.map((p) => {
                   const checked = selectedPersonIds.includes(p.personId);
                   return (
                     <label key={p.personId} className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 cursor-pointer">
@@ -769,6 +967,32 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
                 })
               )}
             </div>
+
+            {totalPages > 1 && (
+              <div className="px-4 py-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                <span>
+                  {isBn ? `পৃষ্ঠা ${fmt(page + 1)} / ${fmt(totalPages)}` : `Page ${page + 1} of ${totalPages}`}
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={page === 0}
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    className="px-2.5 py-1 rounded border border-slate-200 disabled:opacity-40"
+                  >
+                    {isBn ? 'পূর্ববর্তী' : 'Prev'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={page + 1 >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                    className="px-2.5 py-1 rounded border border-slate-200 disabled:opacity-40"
+                  >
+                    {isBn ? 'পরবর্তী' : 'Next'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Right: Mapped Device Users & Enrollment Actions */}

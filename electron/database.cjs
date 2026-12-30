@@ -4082,6 +4082,16 @@ function initDatabase(mainWindow) {
           return;
         }
 
+        if (targetTable === 'attendanceCorrectionLogs' && (opAction === 'delete' || opAction === 'bulkDelete' || opAction === 'replaceAll')) {
+          throw new Error('Forbidden: Attendance correction audit logs are immutable and cannot be deleted.');
+        }
+
+        if (targetTable === 'attendanceRawEvents' && (opAction === 'delete' || opAction === 'bulkDelete' || opAction === 'replaceAll')) {
+          if (user.role !== 'super_admin') {
+            throw new Error('Forbidden: Raw biometric attendance logs are immutable.');
+          }
+        }
+
         if ((opAction === 'delete' || opAction === 'bulkDelete') && !isPrivileged && targetTable !== 'communicationDrafts' && targetTable !== 'syncQueue' && targetTable !== 'messageQueue') {
           throw new Error(`Forbidden: Only admins can delete records from ${targetDomain}`);
         }

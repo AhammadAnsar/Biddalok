@@ -42,7 +42,8 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'attendance:device-upsert-users',
   'attendance:device-delete-user',
   'attendance:device-enroll-finger',
-  'attendance:query-raw-events'
+  'attendance:query-raw-events',
+  'attendance:reconcile-unmapped'
 ]);
 
 const ALLOWED_LISTEN_CHANNELS = new Set([
@@ -116,6 +117,7 @@ contextBridge.exposeInMainWorld('desktopApi', {
     deleteDeviceUser: (token, deviceId, target) => safeInvoke('attendance:device-delete-user', token, deviceId, target),
     enrollDeviceFinger: (token, deviceId, target) => safeInvoke('attendance:device-enroll-finger', token, deviceId, target),
     queryRawEvents: (token, filter) => safeInvoke('attendance:query-raw-events', token, filter),
+    reconcileUnmapped: (token, payload) => safeInvoke('attendance:reconcile-unmapped', token, payload),
     onLiveEvent: (cb) => safeOn('attendance:live-event', cb),
     onDeviceStatus: (cb) => safeOn('attendance:device-status', cb),
   },

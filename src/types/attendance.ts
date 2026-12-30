@@ -52,9 +52,13 @@ export interface AttendanceDeviceRecord {
   clockOffsetSec?: number;
   deviceTimeIso?: string;
   lastConnectedAt?: string;
+  lastHealthyAt?: string;
+  lastLiveEventAt?: string;
+  lastCatchupSyncAt?: string;
   lastSyncAt?: string;
   lastCheckpointTs?: string;
   lastError?: string;
+  lastErrorBn?: string;
   totalUsersOnDevice?: number;
   totalFingersOnDevice?: number;
   totalLogsOnDevice?: number;
@@ -179,7 +183,10 @@ export interface DerivedDailyAttendance {
   lateMinutes: number;
   isEarlyLeave: boolean;
   earlyLeaveMinutes: number;
+  missingIn: boolean;
   missingOut: boolean;
+  leaveConflict: boolean;
+  workedMinutes: number | null;
   rawEventCount: number;
   validPunchCount: number;
   ignoredDuplicateCount: number;

@@ -31,6 +31,7 @@ interface TodayAttendanceTabProps {
   staffAttendanceToday: StaffAttendanceRecord[];
   devices: AttendanceDeviceRecord[];
   recentEvents: AttendanceRawEvent[];
+  totalEventsToday: number;
   isDesktop: boolean;
   syncingDeviceId: string | null;
   onSyncDevice: (deviceId: string) => void;
@@ -46,6 +47,7 @@ export const TodayAttendanceTab: React.FC<TodayAttendanceTabProps> = ({
   staffAttendanceToday,
   devices,
   recentEvents,
+  totalEventsToday,
   isDesktop,
   syncingDeviceId,
   onSyncDevice,
@@ -188,7 +190,7 @@ export const TodayAttendanceTab: React.FC<TodayAttendanceTabProps> = ({
             <Activity className="w-4 h-4 text-slate-400" />
           </div>
           <div className="mt-2 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-slate-900">{fmt(recentEvents.length)}</span>
+            <span className="text-2xl font-bold text-slate-900">{fmt(totalEventsToday)}</span>
             <span className="text-xs text-slate-500">{fmt(todayDate)}</span>
           </div>
           <div className="mt-2 text-xs text-slate-600">

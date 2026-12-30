@@ -167,7 +167,10 @@ export function deriveDailyAttendanceFromEvents(params: {
         lateMinutes: 0,
         isEarlyLeave: false,
         earlyLeaveMinutes: 0,
+        missingIn: false,
         missingOut: false,
+        leaveConflict: false,
+        workedMinutes: null,
         rawEventCount: 0,
         validPunchCount: 0,
         ignoredDuplicateCount: 0,
@@ -182,14 +185,17 @@ export function deriveDailyAttendanceFromEvents(params: {
         lateMinutes: 0,
         isEarlyLeave: false,
         earlyLeaveMinutes: 0,
+        missingIn: false,
         missingOut: false,
+        leaveConflict: false,
+        workedMinutes: null,
         rawEventCount: 0,
         validPunchCount: 0,
         ignoredDuplicateCount: 0,
       };
     }
 
-    // Closing-rule check: never auto-mark absent before closingTime on today's date (or future dates)
+    // Closing-rule check: never auto-mark future dates or pre-closing today as absent
     const todayStr = getLocalDateString(now);
     const closingMins = parseTimeToMinutes(shift.closingTime) ?? 11 * 60 + 30;
     const nowMins = now.getHours() * 60 + now.getMinutes();
@@ -204,7 +210,10 @@ export function deriveDailyAttendanceFromEvents(params: {
       lateMinutes: 0,
       isEarlyLeave: false,
       earlyLeaveMinutes: 0,
+      missingIn: false,
       missingOut: false,
+      leaveConflict: false,
+      workedMinutes: null,
       rawEventCount: 0,
       validPunchCount: 0,
       ignoredDuplicateCount: 0,
@@ -225,7 +234,6 @@ export function deriveDailyAttendanceFromEvents(params: {
     }
     const prev = deduped[deduped.length - 1];
     const diffMs = new Date(ev.punchedAt).getTime() - new Date(prev.punchedAt).getTime();
-    // Same punch state within duplicate window -> ignore duplicate
     if (ev.punchState === prev.punchState && diffMs >= 0 && diffMs < dupWindowMs) {
       ignoredDuplicateCount++;
       continue;
@@ -233,22 +241,22 @@ export function deriveDailyAttendanceFromEvents(params: {
     deduped.push(ev);
   }
 
-  // Determine IN event: prefer earliest explicit IN (punchState === 0), else earliest event
-  const explicitIns = deduped.filter((e) => e.punchState === 0);
-  const explicitOuts = deduped.filter((e) => e.punchState === 1);
+  // Separate explicit IN (punchState === 0 or 3 or 4) vs explicit OUT (punchState === 1 or 2 or 5)
+  const explicitIns = deduped.filter((e) => e.punchState === 0 || e.punchState === 3 || e.punchState === 4);
+  const explicitOuts = deduped.filter((e) => e.punchState === 1 || e.punchState === 5);
 
-  const inEvent = explicitIns[0] || deduped[0];
-  const inMs = new Date(inEvent.punchedAt).getTime();
+  let inEvent: AttendanceRawEvent | null = explicitIns[0] || null;
   let outEvent: AttendanceRawEvent | null = null;
 
   if (explicitOuts.length > 0) {
-    // Honor latest explicit OUT (punchState === 1) that is not the same event as IN
-    const candidateOut = explicitOuts[explicitOuts.length - 1];
-    if (candidateOut.id !== inEvent.id) {
-      outEvent = candidateOut;
-    }
-  } else if (shift.allowFirstLastDerivation && deduped.length >= 2) {
+    // Honor latest explicit OUT; if IN exists, ensure OUT is chronologically after IN
+    const validOuts = inEvent
+      ? explicitOuts.filter((e) => e.id !== inEvent!.id && e.punchedAt >= inEvent!.punchedAt)
+      : explicitOuts;
+    outEvent = validOuts[validOuts.length - 1] || null;
+  } else if (inEvent && shift.allowFirstLastDerivation && deduped.length >= 2) {
     // First/last punch rule: NEVER treat a single punch or a punch within minOutGapMinutes as OUT
+    const inMs = new Date(inEvent.punchedAt).getTime();
     const lastEvent = deduped[deduped.length - 1];
     const gapMs = new Date(lastEvent.punchedAt).getTime() - inMs;
     if (lastEvent.id !== inEvent.id && gapMs >= minOutGapMs) {
@@ -256,8 +264,11 @@ export function deriveDailyAttendanceFromEvents(params: {
     }
   }
 
-  const inTime = extractHHmmFromIso(inEvent.punchedAt);
+  // CRITICAL INVARIANT: OUT-only punches MUST NOT invent IN
+  const inTime = inEvent ? extractHHmmFromIso(inEvent.punchedAt) : '';
   const outTime = outEvent ? extractHHmmFromIso(outEvent.punchedAt) : '';
+  const missingIn = !inTime && Boolean(outTime);
+  const missingOut = Boolean(inTime) && !outTime;
 
   const startMins = parseTimeToMinutes(shift.startTime) ?? 9 * 60;
   const endMins = parseTimeToMinutes(shift.endTime) ?? 16 * 60;
@@ -278,15 +289,27 @@ export function deriveDailyAttendanceFromEvents(params: {
     earlyLeaveMinutes = endMins - outMins;
   }
 
+  const workedMinutes =
+    inMins !== null && outMins !== null && outMins >= inMins ? outMins - inMins : null;
+
+  const fullShiftMins = Math.max(60, endMins - startMins);
+  const isHalfDay =
+    workedMinutes !== null && workedMinutes > 0 && workedMinutes < Math.floor(fullShiftMins * 0.5);
+
+  const status = isHalfDay ? 'half_day' : isLate ? 'late' : 'present';
+
   return {
-    status: isLate ? 'late' : 'present',
+    status,
     inTime,
     outTime,
     isLate,
     lateMinutes,
     isEarlyLeave,
     earlyLeaveMinutes,
-    missingOut: !outTime,
+    missingIn,
+    missingOut,
+    leaveConflict: Boolean(hasApprovedLeave),
+    workedMinutes,
     rawEventCount: sorted.length,
     validPunchCount: deduped.length,
     ignoredDuplicateCount,
