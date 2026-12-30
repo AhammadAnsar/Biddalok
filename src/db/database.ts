@@ -1,5 +1,10 @@
 import Dexie, { Table } from 'dexie';
 import { 
+  AttendanceDeviceRecord,
+  AttendanceDeviceUserMap,
+  AttendanceRawEvent,
+  AttendanceShiftRule,
+  AttendanceCorrectionLog,
   Student, 
   ExamResult, 
   IssuedTestimonial, 
@@ -181,6 +186,13 @@ export class BiddalokDB extends Dexie {
   admissionOffers!: Table<AdmissionOffer, string>;
   admissionConversions!: Table<AdmissionConversion, string>;
   admissionAuditLogs!: Table<AdmissionAuditLog, string>;
+
+  // Attendance Studio Canonical Tables (Version 23)
+  attendanceDevices!: Table<AttendanceDeviceRecord, string>;
+  attendanceDeviceUsers!: Table<AttendanceDeviceUserMap, string>;
+  attendanceRawEvents!: Table<AttendanceRawEvent, string>;
+  attendanceShifts!: Table<AttendanceShiftRule, string>;
+  attendanceCorrectionLogs!: Table<AttendanceCorrectionLog, string>;
   
   constructor() {
     super('BiddalokDB');
@@ -660,6 +672,18 @@ export class BiddalokDB extends Dexie {
         'id, institutionId, campaignId, &applicationId, applicantId, offerId, seatPoolId, studentId, publicStudentId, enrollmentId, sessionId, &idempotencyKey, status, [studentId+sessionId]',
       admissionAuditLogs:
         'id, institutionId, campaignId, applicationId, entityType, entityId, action, timestamp, [entityType+entityId]'
+    });
+
+    // Version 23 (Attendance Studio — Biometric Devices, User Mappings, Immutable Raw Events, Shifts & Correction Audit Logs)
+    this.version(23).stores({
+      attendanceDevices: 'id, vendor, host, serialNumber, status, isEnabled',
+      attendanceDeviceUsers:
+        'id, deviceId, personType, personId, deviceUid, deviceUserId, &[deviceId+deviceUserId], &[deviceId+personType+personId]',
+      attendanceRawEvents:
+        'id, &idempotencyKey, deviceId, deviceUserId, personType, personId, date, punchedAt, source, [deviceId+punchedAt], [personId+date], [date+personType]',
+      attendanceShifts: 'id, targetType, isDefault, isActive',
+      attendanceCorrectionLogs: 'id, personType, personId, date, actorId, createdAt, [personId+date]',
+      messageQueue: 'id, recipientId, status, idempotencyKey, category, attendanceDate, createdAt'
     });
   }
 }
@@ -1866,6 +1890,11 @@ export async function clearAllDexieTables(): Promise<void> {
       db.admissionOffers.clear(),
       db.admissionConversions.clear(),
       db.admissionAuditLogs.clear(),
+      db.attendanceDevices.clear(),
+      db.attendanceDeviceUsers.clear(),
+      db.attendanceRawEvents.clear(),
+      db.attendanceShifts.clear(),
+      db.attendanceCorrectionLogs.clear(),
     ]);
     console.log('[DexieSync] All Dexie tables cleared with 100% domain coverage.');
   } catch (error) {

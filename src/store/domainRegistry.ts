@@ -146,6 +146,13 @@ export const CANONICAL_ENTITY_DOMAINS: readonly CanonicalDomainSpec[] = [
   { domain: 'admissionConversions', dexieTable: 'admissionConversions', sqliteTable: 'admissionConversions', owner: 'admissionEnrollmentService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:finalize', deletePermission: 'institution:edit_settings', backupIncluded: true },
   { domain: 'admissionAuditLogs', dexieTable: 'admissionAuditLogs', sqliteTable: 'admissionAuditLogs', owner: 'admissionService', primaryKey: 'id', readPermission: 'admission:view', writePermission: 'admission:application_write', deletePermission: 'institution:edit_settings', backupIncluded: true },
 
+  // Attendance Studio (Biometric Devices, Mappings, Raw Events, Shifts & Audited Corrections)
+  { domain: 'attendanceDevices', dexieTable: 'attendanceDevices', sqliteTable: 'attendanceDevices', owner: 'attendanceStudioService', primaryKey: 'id', readPermission: 'view:attendance', writePermission: 'attendance:devices', deletePermission: 'attendance:devices', backupIncluded: true },
+  { domain: 'attendanceDeviceUsers', dexieTable: 'attendanceDeviceUsers', sqliteTable: 'attendanceDeviceUsers', owner: 'attendanceStudioService', primaryKey: 'id', readPermission: 'view:attendance', writePermission: 'attendance:devices', deletePermission: 'attendance:devices', backupIncluded: true },
+  { domain: 'attendanceRawEvents', dexieTable: 'attendanceRawEvents', sqliteTable: 'attendanceRawEvents', owner: 'attendanceStudioService', primaryKey: 'id', readPermission: 'view:attendance', writePermission: 'attendance:manage', deletePermission: 'attendance:devices', backupIncluded: true },
+  { domain: 'attendanceShifts', dexieTable: 'attendanceShifts', sqliteTable: 'attendanceShifts', owner: 'attendanceStudioService', primaryKey: 'id', readPermission: 'view:attendance', writePermission: 'attendance:devices', deletePermission: 'attendance:devices', backupIncluded: true },
+  { domain: 'attendanceCorrectionLogs', dexieTable: 'attendanceCorrectionLogs', sqliteTable: 'attendanceCorrectionLogs', owner: 'attendanceStudioService', primaryKey: 'id', readPermission: 'view:attendance', writePermission: 'attendance:correct', deletePermission: 'institution:edit_settings', backupIncluded: true },
+
   // Operational Integrity & Queues
   { domain: 'quarantineRecords', dexieTable: 'quarantineRecords', sqliteTable: 'quarantineRecords', owner: 'quarantineStore', primaryKey: 'id', readPermission: 'institution:edit_settings', writePermission: 'institution:edit_settings', deletePermission: 'institution:edit_settings', backupIncluded: true },
   { domain: 'syncQueue', dexieTable: 'syncQueue', sqliteTable: 'syncQueue', owner: 'SyncService', primaryKey: 'id', readPermission: null, writePermission: null, deletePermission: null, backupIncluded: false },
@@ -308,6 +315,12 @@ export const DOMAIN_REGISTRY = [
   'admissionOffers',
   'admissionConversions',
   'admissionAuditLogs',
+  'attendanceDevices',
+  'attendanceDeviceUsers',
+  'attendanceRawEvents',
+  'attendanceShifts',
+  'attendanceCorrectionLogs',
+  'attendanceStudioSettings',
 ] as const;
 
 export type DomainName = typeof DOMAIN_REGISTRY[number];

@@ -32,7 +32,8 @@ import {
   Search,
   ChevronRight,
   Rows3,
-  Rows4
+  Rows4,
+  UserCheck
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
@@ -55,7 +56,8 @@ interface NavMenuItem extends CommandNavItem {
 }
 
 const SUBROUTE_LABELS: Record<string, { bn: string; en: string }> = {
-  admission: { bn: 'নতুন ভর্তি', en: 'Admission' },
+  admission: { bn: 'নতুন ভর্তি', en: 'New Admission' },
+  'admission-selection': { bn: 'ভর্তি নির্বাচন', en: 'Admission Selection' },
   list: { bn: 'শিক্ষার্থী তালিকা', en: 'Student Directory' },
   attendance: { bn: 'উপস্থিতি', en: 'Attendance' },
   guardian: { bn: 'অভিভাবক', en: 'Guardians' },
@@ -209,6 +211,18 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
         label: 'students',
         titleBn: 'শিক্ষার্থী',
         titleEn: 'Students',
+        sectionBn: 'মূল কার্যক্রম',
+        sectionEn: 'Core Operations',
+        group: 'core',
+        roles: ['super_admin', 'admin', 'teacher', 'accountant', 'staff']
+      },
+      {
+        id: 'attendance',
+        icon: UserCheck,
+        path: '/attendance',
+        label: 'attendance',
+        titleBn: 'হাজিরা',
+        titleEn: 'Attendance',
         sectionBn: 'মূল কার্যক্রম',
         sectionEn: 'Core Operations',
         group: 'core',

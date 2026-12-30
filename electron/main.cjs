@@ -10,6 +10,7 @@ const fs = require('fs');
 let mainWindow;
 const { initDatabase, closeDatabase } = require('./database.cjs');
 const { initMediaIpc } = require('./ipcMedia.cjs');
+const { initAttendanceDeviceIpc, shutdownAttendanceDevices } = require('./attendanceDeviceManager.cjs');
 
 function logStartupError(context, detail) {
   try {
@@ -111,15 +112,18 @@ if (!gotTheLock) {
   });
 
   app.on('before-quit', () => {
+    shutdownAttendanceDevices().catch(() => {});
     closeDatabase();
   });
 
   app.on('will-quit', () => {
+    shutdownAttendanceDevices().catch(() => {});
     closeDatabase();
   });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
+      shutdownAttendanceDevices().catch(() => {});
       closeDatabase();
       app.quit();
     }
@@ -194,6 +198,7 @@ function createWindow() {
   // Show window gracefully when ready
   initDatabase(mainWindow);
   initMediaIpc();
+  initAttendanceDeviceIpc(mainWindow);
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
     mainWindow.focus();

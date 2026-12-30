@@ -167,6 +167,11 @@ const DEXIE_TABLE_ENTRIES: ReadonlyArray<{ payloadKey: string; dexieTable: strin
   { payloadKey: 'admissionOffers', dexieTable: 'admissionOffers' },
   { payloadKey: 'admissionConversions', dexieTable: 'admissionConversions' },
   { payloadKey: 'admissionAuditLogs', dexieTable: 'admissionAuditLogs' },
+  { payloadKey: 'attendanceDevices', dexieTable: 'attendanceDevices' },
+  { payloadKey: 'attendanceDeviceUsers', dexieTable: 'attendanceDeviceUsers' },
+  { payloadKey: 'attendanceRawEvents', dexieTable: 'attendanceRawEvents' },
+  { payloadKey: 'attendanceShifts', dexieTable: 'attendanceShifts' },
+  { payloadKey: 'attendanceCorrectionLogs', dexieTable: 'attendanceCorrectionLogs' },
 ];
 
 /**

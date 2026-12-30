@@ -14,7 +14,7 @@ export interface EmploymentTerm {
 export type AttendanceStatus = 'present' | 'absent' | 'leave' | 'late' | 'half_day';
 
 export interface StaffAttendanceRecord {
-  id: string; // Typically \`\${staffId}_\${date}\`
+  id: string; // Typically `${staffId}_${date}`
   staffId: string;
   date: string; // Local institution date YYYY-MM-DD
   status: AttendanceStatus;
@@ -23,6 +23,12 @@ export interface StaffAttendanceRecord {
   source: 'biometric' | 'manual' | 'bulk';
   updatedBy: string; // userId or staffId of actor
   correctionReason?: string; // If manually corrected later
+  isLate?: boolean;
+  lateMinutes?: number;
+  isEarlyLeave?: boolean;
+  earlyLeaveMinutes?: number;
+  shiftId?: string;
+  rawEventCount?: number;
   updatedAt: string; // ISO UTC
 }
 

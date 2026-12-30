@@ -31,8 +31,9 @@ const HostelManagementPage = lazyWithRetry(() => import('./pages/institution/Hos
 
 const StudentsHome = lazyWithRetry(() => import('./pages/StudentsHome'));
 const AdmissionEnrollment = lazyWithRetry(() => import('./pages/AdmissionEnrollment'));
+const AdmissionSelectionPage = lazyWithRetry(() => import('./pages/students/AdmissionSelectionPage'));
 const Students = lazyWithRetry(() => import('./pages/Students'));
-const StudentAttendanceWorkspace = lazyWithRetry(() => import('./pages/students/StudentAttendanceWorkspace'));
+const AttendanceStudioPage = lazyWithRetry(() => import('./pages/attendance/AttendanceStudioPage'));
 const GuardianWorkspace = lazyWithRetry(() => import('./pages/students/GuardianWorkspace'));
 const StudentFollowup = lazyWithRetry(() => import('./pages/students/followup/StudentFollowup'));
 const StudentIdCard = lazyWithRetry(() => import('./pages/StudentIdCard').then(m => ({ default: m.StudentIdCard })));
@@ -328,9 +329,11 @@ export default function App() {
               
               {/* Student Routes */}
               <Route path="/students" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><StudentsHome /></RequireRole>} />
-              <Route path="/students/admission" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']} requiredPermission="admission:view"><AdmissionEnrollment /></RequireRole>} />
+              <Route path="/students/admission" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><AdmissionEnrollment /></RequireRole>} />
+              <Route path="/students/admission-selection" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><AdmissionSelectionPage /></RequireRole>} />
               <Route path="/students/list" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']}><Students /></RequireRole>} />
-              <Route path="/students/attendance" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><StudentAttendanceWorkspace /></RequireRole>} />
+              <Route path="/attendance" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant', 'staff']} requiredPermission="view:attendance"><AttendanceStudioPage /></RequireRole>} />
+              <Route path="/students/attendance" element={<Navigate to="/attendance?tab=students" replace />} />
               <Route path="/students/guardian" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher', 'accountant']}><GuardianWorkspace /></RequireRole>} />
               <Route path="/students/followup" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><StudentFollowup /></RequireRole>} />
               <Route path="/students/followup/*" element={<RequireRole allowedRoles={['super_admin', 'admin', 'teacher']}><StudentFollowup /></RequireRole>} />

@@ -415,7 +415,7 @@ describe('Biddalok Permanent Database Architecture Enforcement & Regression Suit
         const migratedClasses = verifyDb.prepare('SELECT * FROM academicClasses ORDER BY id').all() as any[];
         verifyDb.close();
 
-        expect(ver.v).toBe(12);
+        expect(ver.v).toBe(13);
         expect(migratedClasses).toHaveLength(2);
         expect(migratedClasses.map((c) => c.id)).toEqual(['cls_seven', 'cls_six']);
         expect(migratedClasses.find((c) => c.id === 'cls_six')?.nameBn).toBe('ষষ্ঠ শ্রেণি');
@@ -513,5 +513,25 @@ describe('Biddalok Permanent Database Architecture Enforcement & Regression Suit
       expect(coreServiceSrc).not.toMatch(/tx\.enrollments\.(add|put|bulkAdd|bulkPut|delete)/);
       expect(coreServiceSrc).not.toMatch(/db\.enrollments\.(add|put|bulkAdd|bulkPut|delete)/);
     });
+
+    it('prevents optional enrolledSelectionService and AdmissionSelectionPage from deleting students, creating staging applicants, or writing academic examResults', () => {
+      const enrolledSelSrc = fs.readFileSync(
+        path.join(ROOT, 'src/services/admission/enrolledSelectionService.ts'),
+        'utf8'
+      );
+      const selectionPageSrc = fs.readFileSync(
+        path.join(ROOT, 'src/pages/students/AdmissionSelectionPage.tsx'),
+        'utf8'
+      );
+
+      expect(enrolledSelSrc).not.toMatch(/(tx|db)\.students\.(delete|bulkDelete|clear)/);
+      expect(enrolledSelSrc).not.toMatch(/(tx|db)\.enrollments\.(delete|bulkDelete|clear)/);
+      expect(enrolledSelSrc).not.toMatch(/(tx|db)\.admissionApplicants\.(add|put|bulkAdd|bulkPut)/);
+      expect(enrolledSelSrc).not.toMatch(/(tx|db)\.examResults\.(add|put|bulkAdd|bulkPut|delete|clear)/);
+      expect(enrolledSelSrc).not.toMatch(/\b(deleteStudent|bulkDeleteStudents)\b/);
+
+      expect(selectionPageSrc).not.toMatch(/\b(addStudent|bulkAddStudents|deleteStudent|bulkDeleteStudents)\b/);
+    });
   });
 });
+

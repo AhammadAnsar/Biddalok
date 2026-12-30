@@ -7,6 +7,7 @@ import { Role } from '../types';
 export type ViewPermission =
   | 'view:dashboard'
   | 'view:students'
+  | 'view:attendance'
   | 'view:academic'
   | 'view:examination'
   | 'view:testimonial'
@@ -72,6 +73,10 @@ export type ActionPermission =
   | 'hr:attendance'
   | 'hr:payroll'
   | 'hr:id_card'
+  | 'attendance:manage'
+  | 'attendance:correct'
+  | 'attendance:devices'
+  | 'attendance:reports'
   | 'committee:manage'
   | 'scholarships:manage'
   | 'scholarships:view_sensitive'
@@ -181,6 +186,11 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'hr:attendance',
     'hr:payroll',
     'hr:id_card',
+    'view:attendance',
+    'attendance:manage',
+    'attendance:correct',
+    'attendance:devices',
+    'attendance:reports',
     'committee:manage',
     'scholarships:manage',
     'scholarships:view_sensitive',
@@ -278,6 +288,11 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'hr:attendance',
     'hr:payroll',
     'hr:id_card',
+    'view:attendance',
+    'attendance:manage',
+    'attendance:correct',
+    'attendance:devices',
+    'attendance:reports',
     'committee:manage',
     'scholarships:manage',
     'scholarships:view_sensitive',
@@ -339,6 +354,9 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'cca:verify_results',
     'cca:manage_assembly',
     'hr:attendance',
+    'view:attendance',
+    'attendance:manage',
+    'attendance:reports',
     'media:upload',
     'media:read',
   ],
@@ -346,6 +364,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   accountant: [
     'view:dashboard',
     'view:students',
+    'view:attendance',
     'view:finance',
     'view:hr',
     'view:reports',
@@ -361,12 +380,14 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'finance:edit',
     'finance:view_reports',
     'hr:payroll',
+    'attendance:reports',
     'media:read',
   ],
 
   staff: [
     'view:dashboard',
     'view:students',
+    'view:attendance',
     'view:activities',
     'view:support',
     'withdrawal:view',
@@ -377,6 +398,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'cca:register_participants',
     'cca:manage_assembly',
     'hr:attendance',
+    'attendance:reports',
     'media:read',
   ],
 
@@ -389,6 +411,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
 export const MODULE_VIEW_PERMISSION_MAP: Record<string, ViewPermission> = {
   dashboard: 'view:dashboard',
   students: 'view:students',
+  attendance: 'view:attendance',
   academic: 'view:academic',
   examination: 'view:examination',
   testimonial: 'view:testimonial',

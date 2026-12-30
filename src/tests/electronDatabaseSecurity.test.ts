@@ -248,7 +248,7 @@ describe('Electron SQLite & IPC Security Integration (electron/database.cjs)', (
     ].map((t) => checkDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(t));
     checkDb.close();
 
-    expect(latestVer.v).toBe(12);
+    expect(latestVer.v).toBe(13);
     expect(cols.some((c) => c.name === 'studentId')).toBe(true);
     expect(hspTable).toBeTruthy();
     expect(docsTable).toBeTruthy();

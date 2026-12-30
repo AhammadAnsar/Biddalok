@@ -335,6 +335,13 @@ const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'admissionConversions', tableName: 'admissionConversions' },
   { payloadKey: 'admissionAuditLogs', tableName: 'admissionAuditLogs' },
 
+  // Attendance Studio (Canonical Relational Tables - SQLite v13)
+  { payloadKey: 'attendanceDevices', tableName: 'attendanceDevices' },
+  { payloadKey: 'attendanceDeviceUsers', tableName: 'attendanceDeviceUsers' },
+  { payloadKey: 'attendanceRawEvents', tableName: 'attendanceRawEvents' },
+  { payloadKey: 'attendanceShifts', tableName: 'attendanceShifts' },
+  { payloadKey: 'attendanceCorrectionLogs', tableName: 'attendanceCorrectionLogs' },
+
   // Integrity & Operational Queues + Retired Staging
   { payloadKey: 'quarantineRecords', tableName: 'quarantineRecords' },
   { payloadKey: 'students_v2', tableName: 'students_v2' },
@@ -388,7 +395,9 @@ const ALL_PAYLOAD_DOMAINS = [
   'studentDocumentVerifications', 'studentIdCardRecords',
   'admissionCampaigns', 'admissionSeatPools', 'admissionApplicants', 'admissionApplications',
   'admissionDocumentChecks', 'admissionTestPlans', 'admissionTestEntries',
-  'admissionSelectionRuns', 'admissionOffers', 'admissionConversions', 'admissionAuditLogs'
+  'admissionSelectionRuns', 'admissionOffers', 'admissionConversions', 'admissionAuditLogs',
+  'attendanceDevices', 'attendanceDeviceUsers', 'attendanceRawEvents', 'attendanceShifts',
+  'attendanceCorrectionLogs', 'attendanceStudioSettings'
 ];
 
 function collectMediaFilesRecursive(rootMediaDir) {
@@ -2024,8 +2033,7 @@ function runMigrations(dbInstance) {
         rawJson TEXT NOT NULL,
         UNIQUE(testPlanId, applicationId),
         UNIQUE(testPlanId, admissionExamRoll),
-        FOREIGN KEY(testPlanId) REFERENCES admissionTestPlans(id) ON DELETE CASCADE,
-        FOREIGN KEY(applicationId) REFERENCES admissionApplications(id) ON DELETE RESTRICT
+        FOREIGN KEY(testPlanId) REFERENCES admissionTestPlans(id) ON DELETE CASCADE
       );
       CREATE INDEX IF NOT EXISTS idx_admTestEntry_plan ON admissionTestEntries(testPlanId, scoreStatus);
 
@@ -2122,6 +2130,177 @@ function runMigrations(dbInstance) {
       INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (12, datetime('now'));
       COMMIT;
     `);
+  }
+
+  // Idempotent non-destructive compatibility upgrade for earlier v12 SQLite DBs so optional
+  // enrolled-student exams (`ভর্তি নির্বাচন → ভর্তি পরীক্ষা`) can reference `enrollment.id` or `student.id`.
+  try {
+    const entryMeta = dbInstance
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'admissionTestEntries'")
+      .get();
+    if (entryMeta && typeof entryMeta.sql === 'string' && entryMeta.sql.includes('REFERENCES admissionApplications')) {
+      dbInstance.pragma('foreign_keys = OFF');
+      try {
+        dbInstance.exec(`
+          BEGIN;
+          CREATE TABLE admissionTestEntries_v12_clean (
+            id TEXT PRIMARY KEY,
+            institutionId TEXT NOT NULL,
+            testPlanId TEXT NOT NULL,
+            campaignId TEXT NOT NULL,
+            applicationId TEXT NOT NULL,
+            applicantId TEXT NOT NULL,
+            admissionExamRoll TEXT NOT NULL,
+            roomId TEXT,
+            attendance TEXT NOT NULL DEFAULT 'registered',
+            totalScore REAL,
+            normalizedScore REAL,
+            scoreStatus TEXT NOT NULL DEFAULT 'pending',
+            isPassed INTEGER,
+            meritRank INTEGER,
+            revision INTEGER NOT NULL DEFAULT 1,
+            updatedAt TEXT NOT NULL,
+            rawJson TEXT NOT NULL,
+            UNIQUE(testPlanId, applicationId),
+            UNIQUE(testPlanId, admissionExamRoll),
+            FOREIGN KEY(testPlanId) REFERENCES admissionTestPlans(id) ON DELETE CASCADE
+          );
+          INSERT INTO admissionTestEntries_v12_clean
+            SELECT id, institutionId, testPlanId, campaignId, applicationId, applicantId, admissionExamRoll,
+                   roomId, attendance, totalScore, normalizedScore, scoreStatus, isPassed, meritRank,
+                   revision, updatedAt, rawJson
+            FROM admissionTestEntries;
+          DROP TABLE admissionTestEntries;
+          ALTER TABLE admissionTestEntries_v12_clean RENAME TO admissionTestEntries;
+          CREATE INDEX IF NOT EXISTS idx_admTestEntry_plan ON admissionTestEntries(testPlanId, scoreStatus);
+          COMMIT;
+        `);
+      } finally {
+        dbInstance.pragma('foreign_keys = ON');
+      }
+    }
+  } catch (err) {
+    console.warn('[SQLite] admissionTestEntries compatibility check skipped:', err);
+  }
+
+  if (currentVersion < 13) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+
+      CREATE TABLE IF NOT EXISTS attendanceDevices (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        vendor TEXT NOT NULL DEFAULT 'zkteco_tcp',
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL DEFAULT 4370,
+        hasCommKey INTEGER NOT NULL DEFAULT 0,
+        serialNumber TEXT,
+        model TEXT,
+        firmware TEXT,
+        platform TEXT,
+        macAddress TEXT,
+        status TEXT NOT NULL DEFAULT 'disconnected',
+        lastSyncAt TEXT,
+        lastCheckpointTs TEXT,
+        isEnabled INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_attDevices_host ON attendanceDevices(host, port);
+      CREATE INDEX IF NOT EXISTS idx_attDevices_serial ON attendanceDevices(serialNumber);
+
+      CREATE TABLE IF NOT EXISTS attendanceDeviceUsers (
+        id TEXT PRIMARY KEY,
+        deviceId TEXT NOT NULL,
+        personType TEXT NOT NULL,
+        personId TEXT NOT NULL,
+        deviceUid INTEGER NOT NULL,
+        deviceUserId TEXT NOT NULL,
+        displayName TEXT NOT NULL,
+        isDeviceAdmin INTEGER NOT NULL DEFAULT 0,
+        enrollmentStatus TEXT NOT NULL DEFAULT 'pending',
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL,
+        UNIQUE(deviceId, deviceUserId),
+        UNIQUE(deviceId, personType, personId),
+        FOREIGN KEY(deviceId) REFERENCES attendanceDevices(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_attDevUsers_person ON attendanceDeviceUsers(personType, personId);
+      CREATE INDEX IF NOT EXISTS idx_attDevUsers_device_uid ON attendanceDeviceUsers(deviceId, deviceUid);
+
+      CREATE TABLE IF NOT EXISTS attendanceRawEvents (
+        id TEXT PRIMARY KEY,
+        idempotencyKey TEXT NOT NULL UNIQUE,
+        deviceId TEXT NOT NULL,
+        deviceSerial TEXT,
+        deviceUserId TEXT NOT NULL,
+        personType TEXT NOT NULL DEFAULT 'unknown',
+        personId TEXT,
+        date TEXT NOT NULL,
+        punchedAt TEXT NOT NULL,
+        punchState INTEGER NOT NULL DEFAULT 0,
+        verifyMode INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'biometric_live',
+        hostReceivedAt TEXT NOT NULL,
+        createdAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_attRaw_device_punched ON attendanceRawEvents(deviceId, punchedAt);
+      CREATE INDEX IF NOT EXISTS idx_attRaw_person_date ON attendanceRawEvents(personId, date);
+      CREATE INDEX IF NOT EXISTS idx_attRaw_date_type ON attendanceRawEvents(date, personType);
+      CREATE INDEX IF NOT EXISTS idx_attRaw_deviceUser_date ON attendanceRawEvents(deviceUserId, date);
+
+      CREATE TABLE IF NOT EXISTS attendanceShifts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        nameBn TEXT NOT NULL,
+        targetType TEXT NOT NULL DEFAULT 'all',
+        startTime TEXT NOT NULL,
+        endTime TEXT NOT NULL,
+        isDefault INTEGER NOT NULL DEFAULT 0,
+        isActive INTEGER NOT NULL DEFAULT 1,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS attendanceCorrectionLogs (
+        id TEXT PRIMARY KEY,
+        personType TEXT NOT NULL,
+        personId TEXT NOT NULL,
+        date TEXT NOT NULL,
+        previousStatus TEXT,
+        newStatus TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        actorId TEXT NOT NULL,
+        actorName TEXT NOT NULL,
+        createdAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_attCorr_person_date ON attendanceCorrectionLogs(personId, date);
+      CREATE INDEX IF NOT EXISTS idx_attCorr_date ON attendanceCorrectionLogs(date);
+
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (13, datetime('now'));
+      COMMIT;
+    `);
+
+    const hasStuAtt = dbInstance
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'studentAttendance'")
+      .get();
+    if (hasStuAtt) {
+      dbInstance.exec(`
+        CREATE INDEX IF NOT EXISTS idx_studentAttendance_date_class ON studentAttendance(date, classId, sectionId);
+        CREATE INDEX IF NOT EXISTS idx_studentAttendance_student_date ON studentAttendance(studentId, date);
+      `);
+    }
+    const hasStfAtt = dbInstance
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'staffAttendance'")
+      .get();
+    if (hasStfAtt) {
+      dbInstance.exec(`CREATE INDEX IF NOT EXISTS idx_staffAttendance_date ON staffAttendance(date);`);
+    }
   }
 }
 
@@ -3829,7 +4008,8 @@ function initDatabase(mainWindow) {
         'designation_subject_mappings', 'institution_designation_activations',
         'institution_subject_activations', 'quarantineRecords',
         'admissionCampaigns', 'admissionSeatPools', 'admissionSelectionRuns',
-        'admissionOffers', 'admissionConversions'
+        'admissionOffers', 'admissionConversions',
+        'attendanceDevices', 'attendanceDeviceUsers', 'attendanceShifts', 'attendanceCorrectionLogs'
       ]);
       const ADMISSION_TEACHER_WRITE_DOMAINS = new Set([
         'admissionTestPlans', 'admissionTestEntries'
@@ -4140,6 +4320,46 @@ function initDatabase(mainWindow) {
         return { success: true, count: items.length };
       }
 
+      const deleteSqliteStudentsWithDependencies = (rawIds) => {
+        const cleanIds = Array.from(new Set((rawIds || []).filter((x) => typeof x === 'string' && x.trim().length > 0)));
+        if (cleanIds.length === 0) return;
+        const placeholders = cleanIds.map(() => '?').join(',');
+        const hasSqliteTable = (tbl) =>
+          Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tbl));
+
+        if (hasSqliteTable('admissionConversions')) {
+          db.prepare(`DELETE FROM "admissionConversions" WHERE studentId IN (${placeholders})`).run(...cleanIds);
+        }
+        if (hasSqliteTable('admissionApplications')) {
+          db.prepare(
+            `UPDATE "admissionApplications" SET finalStudentId = NULL, finalEnrollmentId = NULL WHERE finalStudentId IN (${placeholders})`
+          ).run(...cleanIds);
+        }
+        if (hasSqliteTable('admissionTestEntries')) {
+          db.prepare(
+            `DELETE FROM "admissionTestEntries" WHERE applicantId IN (${placeholders}) OR applicationId IN (${placeholders})`
+          ).run(...cleanIds, ...cleanIds);
+        }
+        if (hasSqliteTable('ccaClubMembers')) {
+          db.prepare(`DELETE FROM "ccaClubMembers" WHERE studentId IN (${placeholders})`).run(...cleanIds);
+        }
+        if (hasSqliteTable('ccaEventParticipants')) {
+          db.prepare(`DELETE FROM "ccaEventParticipants" WHERE studentId IN (${placeholders})`).run(...cleanIds);
+        }
+        if (hasSqliteTable('ccaTeamEntries')) {
+          db.prepare(`DELETE FROM "ccaTeamEntries" WHERE captainStudentId IN (${placeholders})`).run(...cleanIds);
+        }
+        if (hasSqliteTable('ccaDailyAssemblyLogs')) {
+          db.prepare(
+            `DELETE FROM "ccaDailyAssemblyLogs" WHERE scriptureReaderStudentId IN (${placeholders}) OR oathReaderStudentId IN (${placeholders})`
+          ).run(...cleanIds, ...cleanIds);
+        }
+        if (hasSqliteTable('enrollments')) {
+          db.prepare(`DELETE FROM "enrollments" WHERE studentId IN (${placeholders})`).run(...cleanIds);
+        }
+        db.prepare(`DELETE FROM "students" WHERE id IN (${placeholders})`).run(...cleanIds);
+      };
+
       if (action === 'delete') {
         const targetTable = resolveSqliteTableForDomain(domain);
         if (!targetTable) throw new Error('Invalid domain');
@@ -4150,10 +4370,15 @@ function initDatabase(mainWindow) {
         if (targetId) {
           if (targetTable === 'system_settings') {
             db.prepare('DELETE FROM system_settings WHERE key = ?').run(targetId);
+          } else if (targetTable === 'students') {
+            const delStudentTx = db.transaction((sid) => {
+              deleteSqliteStudentsWithDependencies([sid]);
+            });
+            delStudentTx(targetId);
           } else {
             db.prepare(`DELETE FROM "${targetTable}" WHERE id = ?`).run(targetId);
           }
-          if (targetTable === 'examResults') {
+          if (targetTable === 'examResults' || targetTable === 'students') {
             try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
           }
         }
@@ -4173,10 +4398,15 @@ function initDatabase(mainWindow) {
           const placeholders = ids.map(() => '?').join(',');
           if (targetTable === 'system_settings') {
             db.prepare(`DELETE FROM system_settings WHERE key IN (${placeholders})`).run(...ids);
+          } else if (targetTable === 'students') {
+            const bulkDelStudentsTx = db.transaction((sids) => {
+              deleteSqliteStudentsWithDependencies(sids);
+            });
+            bulkDelStudentsTx(ids);
           } else {
             db.prepare(`DELETE FROM "${targetTable}" WHERE id IN (${placeholders})`).run(...ids);
           }
-          if (targetTable === 'examResults') {
+          if (targetTable === 'examResults' || targetTable === 'students') {
             try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
           }
         }
@@ -4251,10 +4481,18 @@ function initDatabase(mainWindow) {
                 upsertSqliteTableRecords(db, op.targetTable, op.payload, 'merge_overwrite', tableInfoCache);
               }
             } else if (op.type === 'delete' && op.id) {
-              db.prepare(`DELETE FROM "${op.targetTable}" WHERE id = ?`).run(op.id);
+              if (op.targetTable === 'students') {
+                deleteSqliteStudentsWithDependencies([op.id]);
+              } else {
+                db.prepare(`DELETE FROM "${op.targetTable}" WHERE id = ?`).run(op.id);
+              }
             } else if (op.type === 'bulkDelete' && Array.isArray(op.ids) && op.ids.length > 0) {
-              const placeholders = op.ids.map(() => '?').join(',');
-              db.prepare(`DELETE FROM "${op.targetTable}" WHERE id IN (${placeholders})`).run(...op.ids);
+              if (op.targetTable === 'students') {
+                deleteSqliteStudentsWithDependencies(op.ids);
+              } else {
+                const placeholders = op.ids.map(() => '?').join(',');
+                db.prepare(`DELETE FROM "${op.targetTable}" WHERE id IN (${placeholders})`).run(...op.ids);
+              }
             }
           }
         });
@@ -4416,4 +4654,8 @@ function closeDatabase() {
   }
 }
 
-module.exports = { initDatabase, closeDatabase };
+function getDbInstance() {
+  return db;
+}
+
+module.exports = { initDatabase, closeDatabase, getDbInstance, validateSender, validateSession };

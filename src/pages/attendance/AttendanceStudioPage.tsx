@@ -1,0 +1,317 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  Activity,
+  BarChart3,
+  CalendarClock,
+  Cpu,
+  UserCheck,
+  Users,
+} from 'lucide-react';
+import { ModulePageHeader } from '../../components/common/ModulePageHeader';
+import { canonicalDb as db } from '../../db/canonicalClient';
+import { useAppStore } from '../../store/useAppStore';
+import { useAuthStore } from '../../store/useAuthStore';
+import { hasRolePermission } from '../../security/permissions';
+import type {
+  AttendanceCorrectionLog,
+  AttendanceDeviceRecord,
+  AttendanceDeviceUserMap,
+  AttendanceRawEvent,
+  AttendanceShiftRule,
+  AttendanceStudioSettings,
+  StudentAttendance,
+} from '../../types';
+import type { Holiday, LeaveRequest, StaffAttendanceRecord } from '../../types/staffHr';
+import {
+  deriveDailyAttendanceForEvents,
+  getAttendanceCorrectionLogs,
+  getAttendanceDevices,
+  getAttendanceShifts,
+  getAttendanceStudioSettings,
+  getDeviceUserMappings,
+  getHolidays,
+  getLeaveRequests,
+  isDesktopBiometricSupported,
+  queryRawAttendanceEvents,
+  syncAttendanceDeviceLogs,
+} from '../../services/attendance/attendanceStudioService';
+import {
+  DEFAULT_ATTENDANCE_STUDIO_SETTINGS,
+  getLocalDateString,
+} from '../../services/attendance/attendanceRulesEngine';
+import StudentAttendanceWorkspace from '../students/StudentAttendanceWorkspace';
+import { TodayAttendanceTab } from './components/TodayAttendanceTab';
+import { StaffAttendanceTab } from './components/StaffAttendanceTab';
+import { LeaveAndCorrectionsTab } from './components/LeaveAndCorrectionsTab';
+import { DevicesTab } from './components/DevicesTab';
+import { AttendanceReportsTab } from './components/AttendanceReportsTab';
+import { toast } from '../../utils/toast';
+
+type StudioTab = 'today' | 'students' | 'staff' | 'leave_corrections' | 'devices' | 'reports';
+
+export default function AttendanceStudioPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = (searchParams.get('tab') as StudioTab) || 'today';
+  const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
+
+  const language = useAppStore((s) => s.language);
+  const institution = useAppStore((s) => s.institution);
+  const students = useAppStore((s) => s.students) || [];
+  const staff = useAppStore((s) => s.staff) || [];
+  const academicClasses = useAppStore((s) => s.academicClasses) || [];
+  const academicSections = useAppStore((s) => s.academicSections) || [];
+  const currentUser = useAuthStore((s) => s.currentUser);
+  const activeRole = useAuthStore((s) => s.activeRole);
+
+  const isBn = language === 'bn';
+  const isDesktop = isDesktopBiometricSupported();
+  const todayDate = getLocalDateString();
+  const [staffDate, setStaffDate] = useState(todayDate);
+
+  const canManage = hasRolePermission(activeRole, 'attendance:manage', currentUser?.allowedModules);
+  const canCorrect = hasRolePermission(activeRole, 'attendance:correct', currentUser?.allowedModules);
+  const canManageDevices = hasRolePermission(activeRole, 'attendance:devices', currentUser?.allowedModules);
+
+  const [studentAttendanceToday, setStudentAttendanceToday] = useState<StudentAttendance[]>([]);
+  const [staffAttendanceSelected, setStaffAttendanceSelected] = useState<StaffAttendanceRecord[]>([]);
+  const [staffAttendanceToday, setStaffAttendanceToday] = useState<StaffAttendanceRecord[]>([]);
+  const [devices, setDevices] = useState<AttendanceDeviceRecord[]>([]);
+  const [mappings, setMappings] = useState<AttendanceDeviceUserMap[]>([]);
+  const [recentEvents, setRecentEvents] = useState<AttendanceRawEvent[]>([]);
+  const [holidays, setHolidays] = useState<Holiday[]>([]);
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [shifts, setShifts] = useState<AttendanceShiftRule[]>([]);
+  const [settings, setSettings] = useState<AttendanceStudioSettings>(DEFAULT_ATTENDANCE_STUDIO_SETTINGS);
+  const [correctionLogs, setCorrectionLogs] = useState<AttendanceCorrectionLog[]>([]);
+  const [syncingDeviceId, setSyncingDeviceId] = useState<string | null>(null);
+
+  const institutionName = isBn
+    ? institution?.nameBn || institution?.name || 'Biddalok'
+    : institution?.name || institution?.nameBn || 'Biddalok';
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [
+        stuToday,
+        stfToday,
+        stfSel,
+        devs,
+        maps,
+        evRes,
+        hols,
+        lvs,
+        shfs,
+        sets,
+        corrs,
+      ] = await Promise.all([
+        db.studentAttendance.where('date').equals(todayDate).toArray(),
+        db.staffAttendance.where('date').equals(todayDate).toArray(),
+        db.staffAttendance.where('date').equals(staffDate).toArray(),
+        getAttendanceDevices(),
+        getDeviceUserMappings(),
+        queryRawAttendanceEvents({ dateFrom: todayDate, dateTo: todayDate, limit: 100 }),
+        getHolidays(),
+        getLeaveRequests(),
+        getAttendanceShifts(),
+        getAttendanceStudioSettings(),
+        getAttendanceCorrectionLogs(100),
+      ]);
+      setStudentAttendanceToday(stuToday);
+      setStaffAttendanceToday(stfToday);
+      setStaffAttendanceSelected(stfSel);
+      setDevices(devs);
+      setMappings(maps);
+      setRecentEvents(evRes.rows || []);
+      setHolidays(hols);
+      setLeaveRequests(lvs);
+      setShifts(shfs);
+      setSettings(sets);
+      setCorrectionLogs(corrs);
+    } catch (err) {
+      console.error('[AttendanceStudio] Load error:', err);
+    }
+  }, [todayDate, staffDate]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  // Subscribe to live Electron biometric push events
+  useEffect(() => {
+    const api = typeof window !== 'undefined' ? (window as any).desktopApi?.attendance : null;
+    if (!api) return;
+
+    const offLive = api.onLiveEvent(async (payload: { events?: AttendanceRawEvent[]; isCatchUp?: boolean }) => {
+      if (Array.isArray(payload?.events) && payload.events.length > 0) {
+        try {
+          await deriveDailyAttendanceForEvents(payload.events, {
+            students,
+            staff,
+            institutionName,
+            isHistoricalSync: Boolean(payload.isCatchUp),
+          });
+          await loadAll();
+        } catch (err) {
+          console.error('[AttendanceStudio] Live derivation error:', err);
+        }
+      }
+    });
+
+    const offStatus = api.onDeviceStatus(() => {
+      loadAll();
+    });
+
+    return () => {
+      offLive?.();
+      offStatus?.();
+    };
+  }, [students, staff, institutionName, loadAll]);
+
+  const handleTabSelect = (tab: StudioTab) => {
+    setActiveTab(tab);
+    setSearchParams({ tab }, { replace: true });
+  };
+
+  const handleSyncDevice = async (deviceId: string) => {
+    setSyncingDeviceId(deviceId);
+    try {
+      const res = await syncAttendanceDeviceLogs(deviceId, { students, staff, institutionName });
+      await loadAll();
+      toast.success(
+        isBn
+          ? `সিঙ্ক সম্পন্ন: ${res.newEventsCount}টি নতুন পাঞ্চ`
+          : `Sync complete: ${res.newEventsCount} new punches`
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Sync failed');
+    } finally {
+      setSyncingDeviceId(null);
+    }
+  };
+
+  const tabs: Array<{ id: StudioTab; bn: string; en: string; icon: React.ComponentType<{ className?: string }> }> = [
+    { id: 'today', bn: 'আজকের হাজিরা', en: "Today's Attendance", icon: Activity },
+    { id: 'students', bn: 'শিক্ষার্থী', en: 'Students', icon: Users },
+    { id: 'staff', bn: 'শিক্ষক ও কর্মচারী', en: 'Teachers & Staff', icon: UserCheck },
+    { id: 'leave_corrections', bn: 'ছুটি ও সংশোধন', en: 'Leave & Corrections', icon: CalendarClock },
+    { id: 'devices', bn: 'ডিভাইস', en: 'Devices', icon: Cpu },
+    { id: 'reports', bn: 'রিপোর্ট', en: 'Reports', icon: BarChart3 },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <ModulePageHeader
+        title={isBn ? 'হাজিরা স্টুডিও (ম্যানুয়াল ও বায়োমেট্রিক)' : 'Attendance Studio'}
+        subtitle={
+          isBn
+            ? 'শিক্ষার্থী ও শিক্ষক-কর্মচারীর দৈনিক হাজিরা, বায়োমেট্রিক ডিভাইস, ছুটি, সংশোধন ও প্রাতিষ্ঠানিক রিপোর্ট'
+            : 'Unified manual and biometric attendance for students and staff, device management, leaves, and official reports'
+        }
+        icon={<UserCheck className="w-5 h-5" />}
+      />
+
+      {/* Clean Desktop-First 6-Tab Navigation */}
+      <div className="bg-white border border-slate-200 rounded-xl p-1.5 flex flex-wrap gap-1">
+        {tabs.map((t) => {
+          const Icon = t.icon;
+          const active = activeTab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => handleTabSelect(t.id)}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors ${
+                active
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{isBn ? t.bn : t.en}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Tab Content */}
+      {activeTab === 'today' && (
+        <TodayAttendanceTab
+          isBn={isBn}
+          todayDate={todayDate}
+          students={students}
+          staff={staff}
+          studentAttendanceToday={studentAttendanceToday}
+          staffAttendanceToday={staffAttendanceToday}
+          devices={devices}
+          recentEvents={recentEvents}
+          isDesktop={isDesktop}
+          syncingDeviceId={syncingDeviceId}
+          onSyncDevice={handleSyncDevice}
+          onNavigateTab={handleTabSelect}
+        />
+      )}
+
+      {activeTab === 'students' && <StudentAttendanceWorkspace />}
+
+      {activeTab === 'staff' && (
+        <StaffAttendanceTab
+          isBn={isBn}
+          institution={institution}
+          staff={staff}
+          selectedDate={staffDate}
+          onDateChange={setStaffDate}
+          records={staffAttendanceSelected}
+          actorName={currentUser?.name || currentUser?.username || 'Admin'}
+          canManage={canManage}
+          onRefresh={loadAll}
+        />
+      )}
+
+      {activeTab === 'leave_corrections' && (
+        <LeaveAndCorrectionsTab
+          isBn={isBn}
+          canManage={canManage}
+          canCorrect={canCorrect}
+          canManageDevices={canManageDevices}
+          students={students}
+          staff={staff}
+          leaveRequests={leaveRequests}
+          holidays={holidays}
+          shifts={shifts}
+          settings={settings}
+          correctionLogs={correctionLogs}
+          onRefresh={loadAll}
+        />
+      )}
+
+      {activeTab === 'devices' && (
+        <DevicesTab
+          isBn={isBn}
+          isDesktop={isDesktop}
+          canManageDevices={canManageDevices}
+          devices={devices}
+          mappings={mappings}
+          students={students}
+          staff={staff}
+          institutionName={institutionName}
+          onRefresh={loadAll}
+        />
+      )}
+
+      {activeTab === 'reports' && (
+        <AttendanceReportsTab
+          isBn={isBn}
+          institution={institution}
+          students={students}
+          staff={staff}
+          classes={academicClasses}
+          sections={academicSections}
+          settings={settings}
+          canManageDevices={canManageDevices}
+          onRefreshSettings={loadAll}
+        />
+      )}
+    </div>
+  );
+}

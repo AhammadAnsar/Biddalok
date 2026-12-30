@@ -2288,10 +2288,40 @@ export interface MessageQueueRecord {
   templateId?: string;
   status: 'queued' | 'submitted' | 'provider-accepted' | 'delivered' | 'failed';
   providerResponse?: string;
+  idempotencyKey?: string;
+  category?: 'attendance_in' | 'attendance_out' | 'attendance_absent' | 'general';
+  personType?: 'student' | 'staff';
+  personId?: string;
+  attendanceDate?: string;
+  retryCount?: number;
+  nextRetryAt?: string;
+  lastError?: string;
   createdAt: string;
   updatedAt?: string;
 }
-export interface StudentAttendance { id: string; studentId: string; classId: string; sectionId: string; date: string; status: 'present' | 'absent' | 'late' | 'leave'; leaveType?: string; note?: string; recordedBy?: string; createdAt: string; updatedAt: string; }
+export interface StudentAttendance {
+  id: string;
+  studentId: string;
+  classId: string;
+  sectionId: string;
+  date: string;
+  status: 'present' | 'absent' | 'late' | 'leave';
+  leaveType?: string;
+  note?: string;
+  recordedBy?: string;
+  inTime?: string;
+  outTime?: string;
+  source?: 'manual' | 'biometric' | 'bulk';
+  isLate?: boolean;
+  lateMinutes?: number;
+  isEarlyLeave?: boolean;
+  earlyLeaveMinutes?: number;
+  shiftId?: string;
+  correctionReason?: string;
+  rawEventCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
 
 // ==========================================
 // Centralized Authority Logo Management Types
@@ -2321,6 +2351,7 @@ export interface AuthorityLogoItem {
 export * from './website';
 export * from './institutionalOperations';
 export * from './admission';
+export * from './attendance';
 
 
 

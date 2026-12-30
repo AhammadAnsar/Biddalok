@@ -31,7 +31,23 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'auth:status',
   'auth:set-user-active',
   'auth:change-password',
-  'auth:reset-password'
+  'auth:reset-password',
+  'attendance:device-test',
+  'attendance:device-save-secret',
+  'attendance:device-connect',
+  'attendance:device-disconnect',
+  'attendance:device-sync-logs',
+  'attendance:device-sync-clock',
+  'attendance:device-get-users',
+  'attendance:device-upsert-users',
+  'attendance:device-delete-user',
+  'attendance:device-enroll-finger',
+  'attendance:query-raw-events'
+]);
+
+const ALLOWED_LISTEN_CHANNELS = new Set([
+  'attendance:live-event',
+  'attendance:device-status',
 ]);
 
 function safeInvoke(channel, ...args) {
@@ -39,6 +55,17 @@ function safeInvoke(channel, ...args) {
     return Promise.reject(new Error(`Security Exception: Unauthorized IPC channel '${channel}'`));
   }
   return ipcRenderer.invoke(channel, ...args);
+}
+
+function safeOn(channel, listener) {
+  if (!ALLOWED_LISTEN_CHANNELS.has(channel) || typeof listener !== 'function') {
+    return () => {};
+  }
+  const wrapped = (_event, payload) => listener(payload);
+  ipcRenderer.on(channel, wrapped);
+  return () => {
+    ipcRenderer.removeListener(channel, wrapped);
+  };
 }
 
 // Expose strictly bounded, hardened desktop bridge to renderer
@@ -76,6 +103,21 @@ contextBridge.exposeInMainWorld('desktopApi', {
     setUserActive: (token, targetUserId, isActive) => safeInvoke('auth:set-user-active', token, targetUserId, isActive),
     changePassword: (token, currentPass, newPass) => safeInvoke('auth:change-password', token, currentPass, newPass),
     resetPassword: (payload) => safeInvoke('auth:reset-password', payload)
+  },
+  attendance: {
+    testDevice: (token, config) => safeInvoke('attendance:device-test', token, config),
+    saveDeviceSecret: (token, payload) => safeInvoke('attendance:device-save-secret', token, payload),
+    connectDevice: (token, deviceId) => safeInvoke('attendance:device-connect', token, deviceId),
+    disconnectDevice: (token, deviceId) => safeInvoke('attendance:device-disconnect', token, deviceId),
+    syncDeviceLogs: (token, deviceId) => safeInvoke('attendance:device-sync-logs', token, deviceId),
+    syncDeviceClock: (token, deviceId) => safeInvoke('attendance:device-sync-clock', token, deviceId),
+    getDeviceUsers: (token, deviceId) => safeInvoke('attendance:device-get-users', token, deviceId),
+    upsertDeviceUsers: (token, deviceId, users) => safeInvoke('attendance:device-upsert-users', token, deviceId, users),
+    deleteDeviceUser: (token, deviceId, target) => safeInvoke('attendance:device-delete-user', token, deviceId, target),
+    enrollDeviceFinger: (token, deviceId, target) => safeInvoke('attendance:device-enroll-finger', token, deviceId, target),
+    queryRawEvents: (token, filter) => safeInvoke('attendance:query-raw-events', token, filter),
+    onLiveEvent: (cb) => safeOn('attendance:live-event', cb),
+    onDeviceStatus: (cb) => safeOn('attendance:device-status', cb),
   },
   server: {
     getLanStatus: () => safeInvoke('server:get-lan-status'),
