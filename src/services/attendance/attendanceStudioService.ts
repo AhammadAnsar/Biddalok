@@ -30,6 +30,8 @@ import {
   getLocalDateString,
   hasApprovedLeaveOnDate,
   isHolidayDate,
+  isPersonActiveOnDate,
+  normalizeDatePrefix,
 } from './attendanceRulesEngine';
 import { enqueueAttendanceSmsIfEligible } from './attendanceSmsService';
 
@@ -635,6 +637,7 @@ export async function ingestRawEventsAndDeriveDaily(
   const seenInBatch = new Set<string>();
   const nowIso = (context.now || new Date()).toISOString();
   const inserted: AttendanceRawEvent[] = [];
+  const duplicateMappedForReconcile: AttendanceRawEvent[] = [];
   let duplicates = 0;
   let unknownUsers = 0;
 
@@ -658,6 +661,10 @@ export async function ingestRawEventsAndDeriveDaily(
       .toArray();
     if (existingHit.length > 0) {
       duplicates++;
+      const ex = existingHit[0];
+      if (ex.personId && (ex.personType === 'student' || ex.personType === 'staff')) {
+        duplicateMappedForReconcile.push(ex);
+      }
       continue;
     }
 
@@ -689,6 +696,15 @@ export async function ingestRawEventsAndDeriveDaily(
     await deriveDailyAttendanceForEvents(inserted, context);
   }
 
+  // Reconcile any duplicate raw events whose daily record is missing (e.g. from earlier builds) with ZERO historical SMS
+  if (duplicateMappedForReconcile.length > 0) {
+    await deriveDailyAttendanceForEvents(duplicateMappedForReconcile, {
+      ...context,
+      isHistoricalSync: true,
+      onlyIfDailyMissing: true,
+    });
+  }
+
   return { inserted, duplicates, unknownUsers };
 }
 
@@ -699,6 +715,7 @@ export async function deriveDailyAttendanceForEvents(
     staff: StaffMember[];
     institutionName: string;
     isHistoricalSync?: boolean;
+    onlyIfDailyMissing?: boolean;
     now?: Date;
   }
 ): Promise<void> {
@@ -759,11 +776,14 @@ export async function deriveDailyAttendanceForEvents(
     if (g.personType === 'student') {
       const stu = studentById.get(g.personId);
       if (!stu) continue;
+      if (!isPersonActiveOnDate('student', stu, g.date)) continue;
+
       const existingList = await db.studentAttendance
         .where('[studentId+date]')
         .equals([g.personId, g.date])
         .toArray();
       const existing = existingList[0];
+      if (context.onlyIfDailyMissing && existing) continue;
       // NEVER overwrite an authorized manual correction during later biometric sync
       if (existing && existing.source === 'manual' && existing.correctionReason) {
         continue;
@@ -785,54 +805,66 @@ export async function deriveDailyAttendanceForEvents(
         earlyLeaveMinutes: derived.earlyLeaveMinutes,
         shiftId: shift.id,
         rawEventCount: derived.rawEventCount,
-        note: existing?.note,
-        recordedBy: 'Biometric Terminal',
+        note: existing?.note || (derived.missingIn ? 'OUT-only punch (missing IN)' : undefined),
+        recordedBy: context.onlyIfDailyMissing ? 'Biometric Reconciliation' : 'Biometric Terminal',
         createdAt: existing?.createdAt || nowIso,
         updatedAt: nowIso,
       };
       await db.studentAttendance.put(record);
 
       // Durable guardian SMS outbox AFTER successful commit (never historical)
-      const guardianPhone = stu.guardianMobile || stu.fatherMobile || stu.motherMobile || '';
-      if (derived.inTime && (!existing || !existing.inTime)) {
-        await enqueueAttendanceSmsIfEligible(
-          {
-            category: 'attendance_in',
-            personType: 'student',
-            personId: stu.id,
-            personName: stu.nameBn || stu.name,
-            contactNumber: guardianPhone,
-            attendanceDate: g.date,
-            timeLabel: derived.inTime,
-            institutionName: context.institutionName,
-            isHistoricalSync: context.isHistoricalSync,
-          },
-          settings,
-          now
-        );
-      }
-      if (derived.outTime && (!existing || !existing.outTime)) {
-        await enqueueAttendanceSmsIfEligible(
-          {
-            category: 'attendance_out',
-            personType: 'student',
-            personId: stu.id,
-            personName: stu.nameBn || stu.name,
-            contactNumber: guardianPhone,
-            attendanceDate: g.date,
-            timeLabel: derived.outTime,
-            institutionName: context.institutionName,
-            isHistoricalSync: context.isHistoricalSync,
-          },
-          settings,
-          now
-        );
+      if (!context.isHistoricalSync && !context.onlyIfDailyMissing) {
+        const guardianPhone = stu.guardianMobile || stu.fatherMobile || stu.motherMobile || '';
+        if (derived.inTime && (!existing || !existing.inTime)) {
+          await enqueueAttendanceSmsIfEligible(
+            {
+              category: 'attendance_in',
+              personType: 'student',
+              personId: stu.id,
+              personName: stu.nameBn || stu.name,
+              contactNumber: guardianPhone,
+              attendanceDate: g.date,
+              timeLabel: derived.inTime,
+              institutionName: context.institutionName,
+              isHistoricalSync: false,
+            },
+            settings,
+            now
+          );
+        }
+        if (derived.outTime && (derived as any).isExplicitOut !== false && (!existing || !existing.outTime)) {
+          await enqueueAttendanceSmsIfEligible(
+            {
+              category: 'attendance_out',
+              personType: 'student',
+              personId: stu.id,
+              personName: stu.nameBn || stu.name,
+              contactNumber: guardianPhone,
+              attendanceDate: g.date,
+              timeLabel: derived.outTime,
+              institutionName: context.institutionName,
+              isHistoricalSync: false,
+            },
+            settings,
+            now
+          );
+        }
       }
     } else {
       const stf = staffById.get(g.personId);
       if (!stf) continue;
+      if (!isPersonActiveOnDate('staff', stf, g.date)) continue;
+
+      const existingStaff = await db.staffAttendance.get(`${g.personId}_${g.date}`);
+      if (context.onlyIfDailyMissing && existingStaff) continue;
+      if (existingStaff && existingStaff.source === 'manual' && existingStaff.correctionReason) {
+        continue;
+      }
+
       const mappedStatus: AttendanceStatus =
-        derived.status === 'late'
+        derived.status === 'half_day'
+          ? 'half_day'
+          : derived.status === 'late'
           ? 'late'
           : derived.status === 'leave'
           ? 'leave'
@@ -846,7 +878,7 @@ export async function deriveDailyAttendanceForEvents(
         derived.inTime,
         derived.outTime,
         'biometric',
-        'Biometric Terminal'
+        context.onlyIfDailyMissing ? 'Biometric Reconciliation' : 'Biometric Terminal'
       );
       await db.staffAttendance.put({
         ...baseRec,
@@ -978,13 +1010,16 @@ export async function getAttendanceCorrectionLogs(limit = 200): Promise<Attendan
 export interface MonthlyRegisterRow {
   personId: string;
   classId?: string;
+  sectionId?: string;
   code: string;
   name: string;
   subtitle: string;
-  days: Record<number, string>; // 1..31 -> 'P' | 'L' | 'A' | 'LV' | 'H' | ''
+  days: Record<number, string>; // 1..31 -> 'P' | 'L' | 'HD' | 'A' | 'LV' | 'H' | ''
   workingDays: number;
   presentDays: number;
   lateDays: number;
+  halfDays: number;
+  effectivePresentDays: number;
   absentDays: number;
   leaveDays: number;
   unmarkedDays: number;
@@ -1002,6 +1037,9 @@ export async function buildMonthlyRegisterReport(params: {
   staff: StaffMember[];
   classId?: string;
   sectionId?: string;
+  academicSessionId?: string;
+  enrollments?: any[];
+  now?: Date;
 }): Promise<{ rows: MonthlyRegisterRow[]; daysInMonth: number; totalWorkingDays: number; stipendThreshold: number | null }> {
   const [yearStr, monthStr] = params.yearMonth.split('-');
   const year = Number(yearStr);
@@ -1009,7 +1047,8 @@ export async function buildMonthlyRegisterReport(params: {
   const daysInMonth = new Date(year, month, 0).getDate();
   const startDate = `${params.yearMonth}-01`;
   const endDate = `${params.yearMonth}-${String(daysInMonth).padStart(2, '0')}`;
-  const todayStr = getLocalDateString();
+  const todayStr = getLocalDateString(params.now || new Date());
+  const capDate = todayStr < endDate ? todayStr : endDate;
 
   const [settings, holidays, leaves] = await Promise.all([
     getAttendanceStudioSettings(),
@@ -1022,47 +1061,113 @@ export async function buildMonthlyRegisterReport(params: {
     endDate,
     holidays,
     weeklyHolidays: settings.weeklyHolidays,
-    capAtDate: todayStr < endDate ? todayStr : endDate,
+    capAtDate: capDate,
   });
 
   const rows: MonthlyRegisterRow[] = [];
 
   if (params.personType === 'student') {
-    const allAtt = await db.studentAttendance.where('date').between(startDate, endDate, true, true).toArray();
+    const [allAtt, allEnrollments] = await Promise.all([
+      db.studentAttendance.where('date').between(startDate, endDate, true, true).toArray(),
+      params.enrollments ? Promise.resolve(params.enrollments) : db.enrollments.toArray().catch(() => []),
+    ]);
     const byStudentDate = new Map<string, StudentAttendance>();
     for (const r of allAtt) {
       byStudentDate.set(`${r.studentId}|${r.date}`, r);
     }
 
-    const cohort = params.students
-      .filter((s) => {
-        if (s.status && s.status !== 'active') return false;
-        if (params.classId && params.classId !== 'all' && s.classId !== params.classId) return false;
-        if (params.sectionId && params.sectionId !== 'all' && s.sectionId !== params.sectionId) return false;
-        return true;
-      })
-      .sort(
-        (a, b) =>
-          (a.classId || '').localeCompare(b.classId || '') ||
-          (parseInt(a.roll, 10) || 9999) - (parseInt(b.roll, 10) || 9999)
-      );
+    const enrollmentsByStudent = new Map<string, any[]>();
+    for (const enr of allEnrollments) {
+      if (!enr || !enr.studentId) continue;
+      const list = enrollmentsByStudent.get(enr.studentId) || [];
+      list.push(enr);
+      enrollmentsByStudent.set(enr.studentId, list);
+    }
 
-    for (const stu of cohort) {
-      const rawEnrolled = (stu as any).admissionDate || (stu as any).enrollmentDate || (stu as any).createdAt;
-      const enrolledDate = typeof rawEnrolled === 'string' ? rawEnrolled.slice(0, 10) : undefined;
+    const resolvedCohort: Array<{
+      stu: Student;
+      classId: string;
+      sectionId: string;
+      roll: string;
+      enrolledDate?: string;
+      withdrawnDate?: string;
+    }> = [];
+
+    for (const s of params.students) {
+      const stuEnrs = enrollmentsByStudent.get(s.id) || [];
+      // Resolve historical enrollment matching requested academicSessionId or target yearMonth
+      let histEnr: any = null;
+      if (params.academicSessionId && params.academicSessionId !== 'all') {
+        histEnr = stuEnrs.find(
+          (e) => e.academicSessionId === params.academicSessionId || e.sessionId === params.academicSessionId
+        );
+        // If student has enrollments table records and none match the requested session, check student's own session
+        const stuSess = (s as any).academicSessionId || (s as any).sessionId;
+        if (!histEnr && stuSess !== params.academicSessionId) continue;
+      } else if (stuEnrs.length > 0) {
+        histEnr =
+          stuEnrs.find((e) => {
+            const st = normalizeDatePrefix(e.enrolledDate || e.admissionDate);
+            const en = normalizeDatePrefix(e.withdrawnDate || e.endDate);
+            if (st && st > endDate) return false;
+            if (en && en < startDate) return false;
+            if (e.academicYear && String(e.academicYear).includes(yearStr)) return true;
+            return Boolean(st || en);
+          }) || stuEnrs.find((e) => e.status === 'active') || null;
+      }
+
+      const effClassId = histEnr?.classId || s.classId || '';
+      const effSectionId = histEnr?.sectionId || s.sectionId || '';
+      const effRoll = histEnr?.roll || s.roll || s.studentId || '';
+      const enrolledDate =
+        normalizeDatePrefix(histEnr?.enrolledDate || histEnr?.admissionDate) ||
+        normalizeDatePrefix((s as any).admissionDate || (s as any).enrollmentDate);
+      const withdrawnDate =
+        normalizeDatePrefix(histEnr?.withdrawnDate || histEnr?.endDate) ||
+        normalizeDatePrefix((s as any).withdrawalDate || (s as any).tcDate || (s as any).leftDate);
+
+      // Exclude students who were not yet enrolled by endDate or already withdrawn before startDate
+      if (enrolledDate && enrolledDate > endDate) continue;
+      if (withdrawnDate && withdrawnDate < startDate) continue;
+      if (!withdrawnDate && s.status && s.status !== 'active' && !histEnr) continue;
+
+      if (params.classId && params.classId !== 'all' && effClassId !== params.classId) continue;
+      if (params.sectionId && params.sectionId !== 'all' && effSectionId !== params.sectionId) continue;
+
+      resolvedCohort.push({
+        stu: s,
+        classId: effClassId,
+        sectionId: effSectionId,
+        roll: effRoll,
+        enrolledDate,
+        withdrawnDate,
+      });
+    }
+
+    resolvedCohort.sort(
+      (a, b) =>
+        a.classId.localeCompare(b.classId) ||
+        (parseInt(a.roll, 10) || 9999) - (parseInt(b.roll, 10) || 9999)
+    );
+
+    for (const item of resolvedCohort) {
+      const { stu, classId: effClassId, sectionId: effSectionId, roll, enrolledDate, withdrawnDate } = item;
       const applicableWorking = computeApplicableWorkingDays({
         startDate,
         endDate,
         enrolledOrJoinedDate: enrolledDate,
+        endedOrWithdrawnDate: withdrawnDate,
         holidays,
         weeklyHolidays: settings.weeklyHolidays,
-        capAtDate: todayStr < endDate ? todayStr : endDate,
+        capAtDate: capDate,
       });
       const workingSet = new Set(applicableWorking);
 
       const days: Record<number, string> = {};
       let presentDays = 0;
       let lateDays = 0;
+      let halfDays = 0;
+      let effectivePresentDays = 0;
       let absentDays = 0;
       let leaveDays = 0;
       let unmarkedDays = 0;
@@ -1071,39 +1176,79 @@ export async function buildMonthlyRegisterReport(params: {
 
       for (let d = 1; d <= daysInMonth; d++) {
         const ds = `${params.yearMonth}-${String(d).padStart(2, '0')}`;
+
+        // Strictly exclude future, pre-enrollment, and post-withdrawal dates from BOTH numerator and denominator
+        const isOutOfTenureOrFuture =
+          ds > capDate ||
+          (enrolledDate ? ds < enrolledDate : false) ||
+          (withdrawnDate ? ds > withdrawnDate : false);
+
+        if (isOutOfTenureOrFuture) {
+          days[d] = '';
+          continue;
+        }
+
+        if (isHolidayDate(ds, holidays, settings.weeklyHolidays).isHoliday) {
+          days[d] = 'H';
+          continue;
+        }
+
+        // Applicable working day (in denominator)
+        if (!workingSet.has(ds)) {
+          days[d] = '';
+          continue;
+        }
+
         const rec = byStudentDate.get(`${stu.id}|${ds}`);
         if (rec) {
-          if (rec.status === 'present') { days[d] = 'P'; presentDays++; curStreak = 0; }
-          else if (rec.status === 'late') { days[d] = 'L'; presentDays++; lateDays++; curStreak = 0; }
-          else if (rec.status === 'leave') { days[d] = 'LV'; leaveDays++; curStreak = 0; }
-          else {
+          if (rec.status === 'present') {
+            days[d] = 'P';
+            presentDays++;
+            effectivePresentDays += 1;
+            curStreak = 0;
+          } else if (rec.status === 'late') {
+            days[d] = 'L';
+            presentDays++;
+            lateDays++;
+            effectivePresentDays += 1;
+            curStreak = 0;
+          } else if ((rec.status as string) === 'half_day') {
+            days[d] = 'HD';
+            halfDays++;
+            effectivePresentDays += 0.5;
+            curStreak = 0;
+          } else if (rec.status === 'leave') {
+            days[d] = 'LV';
+            leaveDays++;
+            curStreak = 0;
+          } else {
             days[d] = 'A';
             absentDays++;
             curStreak++;
             if (curStreak > maxStreak) maxStreak = curStreak;
           }
-        } else if (isHolidayDate(ds, holidays, settings.weeklyHolidays).isHoliday) {
-          days[d] = 'H';
         } else {
+          // Unmarked working day: unknown status, never counts as confirmed consecutive absence
           days[d] = '';
-          if (workingSet.has(ds)) unmarkedDays++;
+          unmarkedDays++;
+          curStreak = 0;
         }
       }
 
       const denom = applicableWorking.length;
-      const pct = denom > 0 ? Math.round((presentDays / denom) * 1000) / 10 : 0;
-      const isIncomplete = denom > 0 && unmarkedDays > 0;
+      const pct = denom > 0 ? Math.min(100, Math.round((effectivePresentDays / denom) * 1000) / 10) : 0;
+      const isIncomplete = denom === 0 || unmarkedDays > 0;
 
       let stipendStatus: MonthlyRegisterRow['stipendStatus'] = 'not_configured';
       let meetsStipendThreshold: boolean | null = null;
       if (settings.stipendMinAttendancePct !== null) {
-        if (pct >= settings.stipendMinAttendancePct) {
-          stipendStatus = 'eligible';
-          meetsStipendThreshold = true;
-        } else if (isIncomplete) {
-          // Never report incomplete/unmarked data as automatic stipend ineligibility
+        if (isIncomplete) {
+          // Never report incomplete/unmarked or zero-working-day data as eligible or ineligible
           stipendStatus = 'incomplete';
           meetsStipendThreshold = null;
+        } else if (pct >= settings.stipendMinAttendancePct) {
+          stipendStatus = 'eligible';
+          meetsStipendThreshold = true;
         } else {
           stipendStatus = 'below_threshold';
           meetsStipendThreshold = false;
@@ -1112,14 +1257,17 @@ export async function buildMonthlyRegisterReport(params: {
 
       rows.push({
         personId: stu.id,
-        classId: stu.classId,
-        code: stu.roll || stu.studentId || '',
+        classId: effClassId,
+        sectionId: effSectionId,
+        code: roll,
         name: stu.nameBn || stu.name,
         subtitle: stu.studentId || '',
         days,
         workingDays: denom,
         presentDays,
         lateDays,
+        halfDays,
+        effectivePresentDays,
         absentDays,
         leaveDays,
         unmarkedDays,
@@ -1138,20 +1286,30 @@ export async function buildMonthlyRegisterReport(params: {
     }
 
     for (const stf of params.staff) {
-      const joinedDate = stf.joiningDate ? stf.joiningDate.slice(0, 10) : undefined;
+      const joinedDate = normalizeDatePrefix(stf.joiningDate);
+      const endedDate = normalizeDatePrefix(
+        (stf as any).resignationDate || (stf as any).terminationDate || (stf as any).endDate || (stf as any).leftDate
+      );
+      if (joinedDate && joinedDate > endDate) continue;
+      if (endedDate && endedDate < startDate) continue;
+      if (!endedDate && (stf as any).status && (stf as any).status !== 'active' && (stf as any).status !== 'on_leave') continue;
+
       const applicableWorking = computeApplicableWorkingDays({
         startDate,
         endDate,
         enrolledOrJoinedDate: joinedDate,
+        endedOrWithdrawnDate: endedDate,
         holidays,
         weeklyHolidays: settings.weeklyHolidays,
-        capAtDate: todayStr < endDate ? todayStr : endDate,
+        capAtDate: capDate,
       });
       const workingSet = new Set(applicableWorking);
 
       const days: Record<number, string> = {};
       let presentDays = 0;
       let lateDays = 0;
+      let halfDays = 0;
+      let effectivePresentDays = 0;
       let absentDays = 0;
       let leaveDays = 0;
       let unmarkedDays = 0;
@@ -1160,12 +1318,51 @@ export async function buildMonthlyRegisterReport(params: {
 
       for (let d = 1; d <= daysInMonth; d++) {
         const ds = `${params.yearMonth}-${String(d).padStart(2, '0')}`;
+
+        // Strictly exclude future, pre-joining, and post-employment dates from BOTH numerator and denominator
+        const isOutOfTenureOrFuture =
+          ds > capDate ||
+          (joinedDate ? ds < joinedDate : false) ||
+          (endedDate ? ds > endedDate : false);
+
+        if (isOutOfTenureOrFuture) {
+          days[d] = '';
+          continue;
+        }
+
+        if (isHolidayDate(ds, holidays, settings.weeklyHolidays).isHoliday) {
+          days[d] = 'H';
+          continue;
+        }
+
+        if (!workingSet.has(ds)) {
+          days[d] = '';
+          continue;
+        }
+
         const rec = byStaffDate.get(`${stf.id}|${ds}`);
         if (rec) {
-          if (rec.status === 'present' || rec.status === 'half_day') { days[d] = 'P'; presentDays++; curStreak = 0; }
-          else if (rec.status === 'late') { days[d] = 'L'; presentDays++; lateDays++; curStreak = 0; }
-          else if (rec.status === 'leave') { days[d] = 'LV'; leaveDays++; curStreak = 0; }
-          else {
+          if (rec.status === 'present') {
+            days[d] = 'P';
+            presentDays++;
+            effectivePresentDays += 1;
+            curStreak = 0;
+          } else if (rec.status === 'half_day') {
+            days[d] = 'HD';
+            halfDays++;
+            effectivePresentDays += 0.5;
+            curStreak = 0;
+          } else if (rec.status === 'late') {
+            days[d] = 'L';
+            presentDays++;
+            lateDays++;
+            effectivePresentDays += 1;
+            curStreak = 0;
+          } else if (rec.status === 'leave') {
+            days[d] = 'LV';
+            leaveDays++;
+            curStreak = 0;
+          } else {
             days[d] = 'A';
             absentDays++;
             curStreak++;
@@ -1175,16 +1372,15 @@ export async function buildMonthlyRegisterReport(params: {
           days[d] = 'LV';
           leaveDays++;
           curStreak = 0;
-        } else if (isHolidayDate(ds, holidays, settings.weeklyHolidays).isHoliday) {
-          days[d] = 'H';
         } else {
           days[d] = '';
-          if (workingSet.has(ds)) unmarkedDays++;
+          unmarkedDays++;
+          curStreak = 0;
         }
       }
 
       const denom = applicableWorking.length;
-      const pct = denom > 0 ? Math.round((presentDays / denom) * 1000) / 10 : 0;
+      const pct = denom > 0 ? Math.min(100, Math.round((effectivePresentDays / denom) * 1000) / 10) : 0;
 
       rows.push({
         personId: stf.id,
@@ -1195,11 +1391,13 @@ export async function buildMonthlyRegisterReport(params: {
         workingDays: denom,
         presentDays,
         lateDays,
+        halfDays,
+        effectivePresentDays,
         absentDays,
         leaveDays,
         unmarkedDays,
         consecutiveAbsences: maxStreak,
-        isIncomplete: denom > 0 && unmarkedDays > 0,
+        isIncomplete: denom === 0 || unmarkedDays > 0,
         percentage: pct,
         meetsStipendThreshold: null,
         stipendStatus: 'not_configured',

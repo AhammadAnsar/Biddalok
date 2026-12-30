@@ -1,81 +1,29 @@
 /**
  * Canonical Electron Main-Process Attendance Derivation & Atomic Ingestion Engine
  *
- * Mirrors src/services/attendance/attendanceRulesEngine.ts 1:1 so live biometric punches,
- * catch-up sync batches, unmapped-user reconciliation, and scheduled closing/reconciliation
+ * Uses the exact same shared rules contract as Browser/PWA
+ * (src/services/attendance/sharedAttendanceRules.cjs) so live biometric punches,
+ * catch-up sync batches, unmapped-user reconciliation, and missing-daily reconciliation
  * all execute atomically in SQLite — completely independent of mounted React UI pages.
  */
 'use strict';
 
 const crypto = require('crypto');
+const {
+  DEFAULT_ATTENDANCE_STUDIO_SETTINGS,
+  DEFAULT_SHIFT_RULE_BASE,
+  buildRawEventIdempotencyKey,
+  getLocalDateString,
+  isHolidayDate: sharedIsHolidayDate,
+  isPersonActiveOnDate,
+  deriveDailyAttendanceFromEvents,
+} = require('../src/services/attendance/sharedAttendanceRules.cjs');
 
-const DEFAULT_SETTINGS = {
-  weeklyHolidays: [5, 6],
-  autoMarkAbsentAfterClosing: false,
-  stipendMinAttendancePct: null,
-  smsEnabled: false,
-  smsTriggerOnIn: true,
-  smsTriggerOnOut: true,
-  smsTriggerOnAbsent: false,
-  smsProviderType: 'disabled',
-  smsTemplateInBn: '{name} আজ {time}-এ প্রতিষ্ঠানে প্রবেশ করেছে। - {institution}',
-  smsTemplateOutBn: '{name} আজ {time}-এ প্রতিষ্ঠান ত্যাগ করেছে। - {institution}',
-  smsTemplateAbsentBn: '{name} আজ ({date}) প্রতিষ্ঠানে অনুপস্থিত রয়েছে। - {institution}',
-  smsMaxRetries: 3,
-};
+const DEFAULT_SETTINGS = DEFAULT_ATTENDANCE_STUDIO_SETTINGS;
+const DEFAULT_SHIFT = DEFAULT_SHIFT_RULE_BASE;
 
-const DEFAULT_SHIFT = {
-  id: 'shift_default_morning',
-  name: 'General Shift',
-  nameBn: 'সাধারণ শিফট',
-  targetType: 'all',
-  startTime: '09:00',
-  endTime: '16:00',
-  graceMinutes: 15,
-  earlyLeaveMinutes: 15,
-  duplicatePunchWindowMinutes: 5,
-  minOutGapMinutes: 30,
-  closingTime: '11:30',
-  allowFirstLastDerivation: true,
-  isDefault: true,
-  isActive: true,
-};
-
-function getLocalDateString(d = new Date()) {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function parseTimeToMinutes(hhmm) {
-  if (!hhmm || typeof hhmm !== 'string') return null;
-  const trimmed = hhmm.trim();
-  const m24 = trimmed.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
-  if (m24) {
-    const h = Number(m24[1]);
-    const m = Number(m24[2]);
-    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) return h * 60 + m;
-  }
-  const m12 = trimmed.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-  if (m12) {
-    let h = Number(m12[1]);
-    const m = Number(m12[2]);
-    const mer = m12[3].toUpperCase();
-    if (mer === 'PM' && h < 12) h += 12;
-    if (mer === 'AM' && h === 12) h = 0;
-    return h * 60 + m;
-  }
-  return null;
-}
-
-function extractHHmmFromIso(iso) {
-  if (!iso || typeof iso !== 'string') return '';
-  const m = iso.match(/T(\d{2}:\d{2})/);
-  if (m) return m[1];
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+function isHolidayDate(dateStr, holidays, weeklyHolidays) {
+  return sharedIsHolidayDate(dateStr, holidays, weeklyHolidays).isHoliday;
 }
 
 function loadSettings(db) {
@@ -114,6 +62,39 @@ function loadShifts(db) {
   }
 }
 
+function loadEnrollmentsByStudent(db) {
+  const byStudent = new Map();
+  try {
+    const rows = db.prepare('SELECT rawJson FROM enrollments').all();
+    for (const r of rows) {
+      const enr = JSON.parse(r.rawJson);
+      if (!enr || !enr.studentId) continue;
+      const list = byStudent.get(enr.studentId) || [];
+      list.push(enr);
+      byStudent.set(enr.studentId, list);
+    }
+  } catch {
+    // enrollments table may not exist in isolated minimal test DBs
+  }
+  return byStudent;
+}
+
+function resolveHistoricalEnrollment(enrollmentsByStudent, studentId, eventDate) {
+  const list = enrollmentsByStudent.get(studentId);
+  if (!list || list.length === 0) return null;
+  const yearStr = String(eventDate || '').slice(0, 4);
+  // Prefer enrollment whose date range or academic year matches eventDate
+  const exact = list.find((e) => {
+    const start = (e.enrolledDate || e.admissionDate || '').slice(0, 10);
+    const end = (e.withdrawnDate || e.endDate || '').slice(0, 10);
+    if (start && eventDate < start) return false;
+    if (end && eventDate > end) return false;
+    if (yearStr && e.academicYear && String(e.academicYear).includes(yearStr)) return true;
+    return Boolean(start || end);
+  });
+  return exact || list.find((e) => e.status === 'active') || list[0];
+}
+
 function resolveShift(shifts, personType, settings) {
   const preferredId = personType === 'student' ? settings.defaultStudentShiftId : settings.defaultStaffShiftId;
   if (preferredId) {
@@ -129,121 +110,8 @@ function resolveShift(shifts, personType, settings) {
   );
 }
 
-function isHolidayDate(dateStr, holidays, weeklyHolidays) {
-  const explicit = holidays.find((h) => h.date === dateStr);
-  if (explicit) return !explicit.isWorkingDay;
-  const parts = dateStr.split('-').map(Number);
-  if (parts.length === 3) {
-    const dt = new Date(parts[0], parts[1] - 1, parts[2]);
-    if (weeklyHolidays.includes(dt.getDay())) return true;
-  }
-  return false;
-}
-
-function deriveFromEvents({ date, events, shift, isHoliday, hasApprovedLeave, now, autoMarkAbsentAfterClosing }) {
-  const sorted = [...events]
-    .filter((e) => e.date === date)
-    .sort((a, b) => a.punchedAt.localeCompare(b.punchedAt));
-
-  if (sorted.length === 0) {
-    if (hasApprovedLeave) {
-      return {
-        status: 'leave', inTime: '', outTime: '', isLate: false, lateMinutes: 0,
-        isEarlyLeave: false, earlyLeaveMinutes: 0, missingIn: false, missingOut: false,
-        leaveConflict: false, workedMinutes: null, rawEventCount: 0,
-      };
-    }
-    if (isHoliday) {
-      return {
-        status: 'holiday', inTime: '', outTime: '', isLate: false, lateMinutes: 0,
-        isEarlyLeave: false, earlyLeaveMinutes: 0, missingIn: false, missingOut: false,
-        leaveConflict: false, workedMinutes: null, rawEventCount: 0,
-      };
-    }
-    const todayStr = getLocalDateString(now);
-    const closingMins = parseTimeToMinutes(shift.closingTime) ?? 11 * 60 + 30;
-    const nowMins = now.getHours() * 60 + now.getMinutes();
-    const isPastClosing = date < todayStr || (date === todayStr && nowMins >= closingMins);
-    return {
-      status: autoMarkAbsentAfterClosing && isPastClosing ? 'absent' : 'unmarked',
-      inTime: '', outTime: '', isLate: false, lateMinutes: 0,
-      isEarlyLeave: false, earlyLeaveMinutes: 0, missingIn: false, missingOut: false,
-      leaveConflict: false, workedMinutes: null, rawEventCount: 0,
-    };
-  }
-
-  const dupWindowMs = Math.max(0, Number(shift.duplicatePunchWindowMinutes) || 0) * 60_000;
-  const minOutGapMs = Math.max(Number(shift.duplicatePunchWindowMinutes) || 0, Number(shift.minOutGapMinutes) || 30) * 60_000;
-
-  const deduped = [];
-  for (const ev of sorted) {
-    if (deduped.length === 0) {
-      deduped.push(ev);
-      continue;
-    }
-    const prev = deduped[deduped.length - 1];
-    const diffMs = new Date(ev.punchedAt).getTime() - new Date(prev.punchedAt).getTime();
-    if (ev.punchState === prev.punchState && diffMs >= 0 && diffMs < dupWindowMs) {
-      continue;
-    }
-    deduped.push(ev);
-  }
-
-  const explicitIns = deduped.filter((e) => e.punchState === 0 || e.punchState === 3 || e.punchState === 4);
-  const explicitOuts = deduped.filter((e) => e.punchState === 1 || e.punchState === 5);
-
-  const inEvent = explicitIns[0] || null;
-  let outEvent = null;
-  let isExplicitOut = false;
-
-  if (explicitOuts.length > 0) {
-    const validOuts = inEvent
-      ? explicitOuts.filter((e) => e.id !== inEvent.id && e.punchedAt >= inEvent.punchedAt)
-      : explicitOuts;
-    outEvent = validOuts[validOuts.length - 1] || null;
-    isExplicitOut = Boolean(outEvent);
-  } else if (inEvent && shift.allowFirstLastDerivation && deduped.length >= 2) {
-    const inMs = new Date(inEvent.punchedAt).getTime();
-    const lastEvent = deduped[deduped.length - 1];
-    const gapMs = new Date(lastEvent.punchedAt).getTime() - inMs;
-    if (lastEvent.id !== inEvent.id && gapMs >= minOutGapMs) {
-      outEvent = lastEvent;
-    }
-  }
-
-  const inTime = inEvent ? extractHHmmFromIso(inEvent.punchedAt) : '';
-  const outTime = outEvent ? extractHHmmFromIso(outEvent.punchedAt) : '';
-  const missingIn = !inTime && Boolean(outTime);
-  const missingOut = Boolean(inTime) && !outTime;
-
-  const startMins = parseTimeToMinutes(shift.startTime) ?? 9 * 60;
-  const endMins = parseTimeToMinutes(shift.endTime) ?? 16 * 60;
-  const inMins = parseTimeToMinutes(inTime);
-  const outMins = parseTimeToMinutes(outTime);
-
-  const isLate = inMins !== null && inMins > startMins + (Number(shift.graceMinutes) || 0);
-  const lateMinutes = isLate && inMins !== null ? inMins - startMins : 0;
-  const isEarlyLeave = outMins !== null && outMins < endMins - (Number(shift.earlyLeaveMinutes) || 0);
-  const earlyLeaveMinutes = isEarlyLeave && outMins !== null ? endMins - outMins : 0;
-  const workedMinutes = inMins !== null && outMins !== null && outMins >= inMins ? outMins - inMins : null;
-  const fullShiftMins = Math.max(60, endMins - startMins);
-  const isHalfDay = workedMinutes !== null && workedMinutes > 0 && workedMinutes < Math.floor(fullShiftMins * 0.5);
-
-  return {
-    status: isHalfDay ? 'half_day' : isLate ? 'late' : 'present',
-    inTime,
-    outTime,
-    isExplicitOut,
-    isLate,
-    lateMinutes,
-    isEarlyLeave,
-    earlyLeaveMinutes,
-    missingIn,
-    missingOut,
-    leaveConflict: Boolean(hasApprovedLeave),
-    workedMinutes,
-    rawEventCount: sorted.length,
-  };
+function deriveFromEvents(params) {
+  return deriveDailyAttendanceFromEvents(params);
 }
 
 function enqueueSmsInTx(db, settings, candidate, now) {
@@ -257,7 +125,9 @@ function enqueueSmsInTx(db, settings, candidate, now) {
   if (!phone || phone.length < 10) return;
 
   const idempotencyKey = `att_sms|${candidate.category}|${candidate.personId}|${candidate.attendanceDate}`;
-  const existing = db.prepare('SELECT id FROM messageQueue WHERE rawJson LIKE ? LIMIT 1').get(`%"idempotencyKey":"${idempotencyKey}"%`);
+  const existing = db
+    .prepare('SELECT id FROM messageQueue WHERE rawJson LIKE ? LIMIT 1')
+    .get(`%"idempotencyKey":"${idempotencyKey}"%`);
   if (existing) return;
 
   const tpl =
@@ -300,8 +170,240 @@ function enqueueSmsInTx(db, settings, candidate, now) {
 }
 
 /**
- * Atomically persists raw biometric events, derives daily student/staff attendance,
- * and enqueues durable guardian SMS intent (only for live same-day events when enabled).
+ * Shared atomic derivation helper for a single (personType, personId, date) group inside an active SQLite transaction.
+ */
+function deriveAndUpsertGroupInTx({
+  db,
+  grp,
+  stmts,
+  settings,
+  shifts,
+  holidays,
+  leaves,
+  enrollmentsByStudent,
+  institutionName,
+  now,
+  nowIso,
+  allowSms,
+  recordedByLabel,
+}) {
+  const dayEvents = stmts.selectDayEvents.all(grp.personId, grp.date).map((r) => JSON.parse(r.rawJson));
+  if (dayEvents.length === 0) return false;
+
+  const shift = resolveShift(shifts, grp.personType, settings);
+  const hol = isHolidayDate(grp.date, holidays, settings.weeklyHolidays);
+  const approvedLeave = leaves.some(
+    (l) => l.staffId === grp.personId && l.startDate <= grp.date && l.endDate >= grp.date
+  );
+
+  const derived = deriveFromEvents({
+    date: grp.date,
+    events: dayEvents,
+    shift,
+    isHoliday: hol,
+    hasApprovedLeave: approvedLeave,
+    now,
+    autoMarkAbsentAfterClosing: settings.autoMarkAbsentAfterClosing,
+  });
+
+  if (derived.status === 'unmarked' || derived.status === 'holiday') return false;
+
+  if (grp.personType === 'student') {
+    const stuRow = stmts.selectStudent.get(grp.personId);
+    if (!stuRow) return false;
+    const stu = JSON.parse(stuRow.rawJson);
+    const histEnr = resolveHistoricalEnrollment(enrollmentsByStudent, grp.personId, grp.date);
+
+    // Validate historical enrollment at event date
+    if (!isPersonActiveOnDate('student', stu, grp.date, histEnr)) {
+      return false;
+    }
+
+    const existingRow = stmts.selectStuAtt.get(grp.personId, grp.date);
+    const existing = existingRow ? JSON.parse(existingRow.rawJson) : null;
+
+    // NEVER overwrite an authorized manual correction during biometric sync or reconciliation
+    if (existing && existing.source === 'manual' && existing.correctionReason) {
+      return false;
+    }
+
+    const studentStatus =
+      derived.status === 'late'
+        ? 'late'
+        : derived.status === 'leave'
+        ? 'leave'
+        : derived.status === 'absent'
+        ? 'absent'
+        : 'present';
+
+    const nextRec = {
+      id: existing ? existing.id : `satt_${grp.personId}_${grp.date}`,
+      studentId: grp.personId,
+      classId: histEnr?.classId || stu.classId || '',
+      sectionId: histEnr?.sectionId || stu.sectionId || 'all',
+      date: grp.date,
+      status: studentStatus,
+      inTime: derived.inTime || existing?.inTime || '',
+      outTime: derived.outTime || existing?.outTime || '',
+      source: 'biometric',
+      isLate: derived.isLate,
+      lateMinutes: derived.lateMinutes,
+      isEarlyLeave: derived.isEarlyLeave,
+      earlyLeaveMinutes: derived.earlyLeaveMinutes,
+      shiftId: shift.id,
+      rawEventCount: derived.rawEventCount,
+      note: existing?.note || (derived.missingIn ? 'OUT-only punch (missing IN)' : undefined),
+      recordedBy: recordedByLabel,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    stmts.upsertStuAtt.run(
+      nextRec.id,
+      nextRec.studentId,
+      nextRec.classId,
+      nextRec.sectionId,
+      nextRec.date,
+      nextRec.status,
+      nextRec.note || null,
+      nextRec.createdAt,
+      nextRec.updatedAt,
+      nextRec.recordedBy,
+      JSON.stringify(nextRec)
+    );
+
+    if (allowSms) {
+      const guardianPhone = stu.guardianMobile || stu.fatherMobile || stu.motherMobile || '';
+      if (derived.inTime && (!existing || !existing.inTime)) {
+        enqueueSmsInTx(
+          db,
+          settings,
+          {
+            category: 'attendance_in',
+            personType: 'student',
+            personId: stu.id,
+            personName: stu.nameBn || stu.name,
+            contactNumber: guardianPhone,
+            attendanceDate: grp.date,
+            timeLabel: derived.inTime,
+            institutionName,
+            isHistoricalSync: false,
+          },
+          now
+        );
+      }
+      if (derived.outTime && derived.isExplicitOut && (!existing || !existing.outTime)) {
+        enqueueSmsInTx(
+          db,
+          settings,
+          {
+            category: 'attendance_out',
+            personType: 'student',
+            personId: stu.id,
+            personName: stu.nameBn || stu.name,
+            contactNumber: guardianPhone,
+            attendanceDate: grp.date,
+            timeLabel: derived.outTime,
+            institutionName,
+            isHistoricalSync: false,
+          },
+          now
+        );
+      }
+    }
+    return true;
+  }
+
+  // Staff member
+  if (stmts.selectStaff) {
+    const stfRow = stmts.selectStaff.get(grp.personId);
+    if (stfRow) {
+      const stf = JSON.parse(stfRow.rawJson);
+      if (!isPersonActiveOnDate('staff', stf, grp.date, null)) {
+        return false;
+      }
+    }
+  }
+
+  const existingRow = stmts.selectStfAtt.get(grp.personId, grp.date);
+  const existing = existingRow ? JSON.parse(existingRow.rawJson) : null;
+  if (existing && existing.source === 'manual' && existing.correctionReason) {
+    return false;
+  }
+
+  const staffStatus =
+    derived.status === 'half_day'
+      ? 'half_day'
+      : derived.status === 'late'
+      ? 'late'
+      : derived.status === 'leave'
+      ? 'leave'
+      : derived.status === 'absent'
+      ? 'absent'
+      : 'present';
+
+  const nextRec = {
+    id: existing ? existing.id : `${grp.personId}_${grp.date}`,
+    staffId: grp.personId,
+    date: grp.date,
+    status: staffStatus,
+    inTime: derived.inTime || existing?.inTime || '',
+    outTime: derived.outTime || existing?.outTime || '',
+    source: 'biometric',
+    updatedBy: recordedByLabel,
+    correctionReason: derived.leaveConflict
+      ? 'Leave/punch conflict: attended on approved leave'
+      : existing?.correctionReason || '',
+    isLate: derived.isLate,
+    lateMinutes: derived.lateMinutes,
+    isEarlyLeave: derived.isEarlyLeave,
+    earlyLeaveMinutes: derived.earlyLeaveMinutes,
+    shiftId: shift.id,
+    rawEventCount: derived.rawEventCount,
+    updatedAt: nowIso,
+  };
+
+  stmts.upsertStfAtt.run(nextRec.id, nextRec.staffId, nextRec.date, nextRec.status, JSON.stringify(nextRec));
+  return true;
+}
+
+function prepareStatements(db) {
+  let selectStaff = null;
+  try {
+    selectStaff = db.prepare('SELECT rawJson FROM staff WHERE id = ?');
+  } catch {
+    // staff table may not exist in minimal isolated test DBs
+  }
+  return {
+    insertRaw: db.prepare(`
+      INSERT OR IGNORE INTO attendanceRawEvents (
+        id, idempotencyKey, deviceId, deviceSerial, deviceUserId, personType, personId,
+        date, punchedAt, punchState, verifyMode, source, hostReceivedAt, createdAt, rawJson
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    selectDayEvents: db.prepare(
+      'SELECT rawJson FROM attendanceRawEvents WHERE personId = ? AND date = ? ORDER BY punchedAt ASC'
+    ),
+    selectStudent: db.prepare('SELECT rawJson FROM students WHERE id = ?'),
+    selectStaff,
+    selectStuAtt: db.prepare('SELECT id, rawJson FROM studentAttendance WHERE studentId = ? AND date = ? LIMIT 1'),
+    upsertStuAtt: db.prepare(`
+      INSERT OR REPLACE INTO studentAttendance (
+        id, studentId, classId, sectionId, date, status, note, createdAt, updatedAt, recordedBy, rawJson
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `),
+    selectStfAtt: db.prepare('SELECT id, rawJson FROM staffAttendance WHERE staffId = ? AND date = ? LIMIT 1'),
+    upsertStfAtt: db.prepare(`
+      INSERT OR REPLACE INTO staffAttendance (id, staffId, date, status, rawJson)
+      VALUES (?, ?, ?, ?, ?)
+    `),
+  };
+}
+
+/**
+ * Atomically persists raw biometric events, derives daily student/staff attendance
+ * (including reconciling duplicates from earlier builds that are missing daily records),
+ * and enqueues durable guardian SMS intent ONLY for new live same-day events when enabled.
  */
 function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) {
   const isHistoricalSync = options.isHistoricalSync ?? source !== 'biometric_live';
@@ -309,7 +411,7 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
   const nowIso = now.toISOString();
 
   if (!Array.isArray(rawLogs) || rawLogs.length === 0) {
-    return { newEvents: [], duplicateCount: 0, unknownUserCount: 0, derivedCount: 0, maxPunchedAt: null };
+    return { newEvents: [], duplicateCount: 0, unknownUserCount: 0, derivedCount: 0, reconciledMissingCount: 0, maxPunchedAt: null };
   }
 
   const settings = loadSettings(db);
@@ -317,6 +419,7 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
   const institutionName = loadInstitutionName(db);
   const holidays = db.prepare('SELECT rawJson FROM holidays').all().map((r) => JSON.parse(r.rawJson));
   const leaves = db.prepare("SELECT rawJson FROM leaveRequests WHERE status = 'approved'").all().map((r) => JSON.parse(r.rawJson));
+  const enrollmentsByStudent = loadEnrollmentsByStudent(db);
 
   const mapRows = db
     .prepare('SELECT deviceUserId, personType, personId FROM attendanceDeviceUsers WHERE deviceId = ?')
@@ -326,37 +429,18 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
     userMap.set(String(m.deviceUserId), { personType: m.personType, personId: m.personId });
   }
 
-  const insertRawStmt = db.prepare(`
-    INSERT OR IGNORE INTO attendanceRawEvents (
-      id, idempotencyKey, deviceId, deviceSerial, deviceUserId, personType, personId,
-      date, punchedAt, punchState, verifyMode, source, hostReceivedAt, createdAt, rawJson
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const selectDayEventsStmt = db.prepare(
-    'SELECT rawJson FROM attendanceRawEvents WHERE personId = ? AND date = ? ORDER BY punchedAt ASC'
-  );
-  const selectStudentStmt = db.prepare('SELECT rawJson FROM students WHERE id = ?');
-  const selectStuAttStmt = db.prepare('SELECT id, rawJson FROM studentAttendance WHERE studentId = ? AND date = ? LIMIT 1');
-  const upsertStuAttStmt = db.prepare(`
-    INSERT OR REPLACE INTO studentAttendance (
-      id, studentId, classId, sectionId, date, status, note, createdAt, updatedAt, recordedBy, rawJson
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const selectStfAttStmt = db.prepare('SELECT id, rawJson FROM staffAttendance WHERE staffId = ? AND date = ? LIMIT 1');
-  const upsertStfAttStmt = db.prepare(`
-    INSERT OR REPLACE INTO staffAttendance (id, staffId, date, status, rawJson)
-    VALUES (?, ?, ?, ?, ?)
-  `);
+  const stmts = prepareStatements(db);
 
   const newEvents = [];
   let duplicateCount = 0;
   let unknownUserCount = 0;
   let derivedCount = 0;
+  let reconciledMissingCount = 0;
   let maxPunchedAt = null;
 
   const BATCH_SIZE = 500;
   const runSlice = db.transaction((slice) => {
-    const affected = new Map();
+    const affected = new Map(); // key -> { personType, personId, date, allowSms, isReconcileMissing }
 
     for (const log of slice) {
       const deviceUserId = String(log.userId || '').trim();
@@ -366,7 +450,7 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
       const date = punchedAt.slice(0, 10);
       const punchState = Number(log.punchState) || 0;
       const verifyMode = Number(log.verifyMode) || 0;
-      const idempotencyKey = `${device.id}|${deviceUserId}|${punchedAt}|${punchState}`;
+      const idempotencyKey = buildRawEventIdempotencyKey(device.id, deviceUserId, punchedAt, punchState);
       const mapped = userMap.get(deviceUserId);
       const personType = mapped ? mapped.personType : 'unknown';
       const personId = mapped ? mapped.personId : null;
@@ -391,11 +475,22 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
         createdAt: nowIso,
       };
 
-      const info = insertRawStmt.run(
-        record.id, record.idempotencyKey, record.deviceId, record.deviceSerial || null,
-        record.deviceUserId, record.personType, record.personId || null,
-        record.date, record.punchedAt, record.punchState, record.verifyMode,
-        record.source, record.hostReceivedAt, record.createdAt, JSON.stringify(record)
+      const info = stmts.insertRaw.run(
+        record.id,
+        record.idempotencyKey,
+        record.deviceId,
+        record.deviceSerial || null,
+        record.deviceUserId,
+        record.personType,
+        record.personId || null,
+        record.date,
+        record.punchedAt,
+        record.punchState,
+        record.verifyMode,
+        record.source,
+        record.hostReceivedAt,
+        record.createdAt,
+        JSON.stringify(record)
       );
 
       if (info.changes > 0) {
@@ -403,10 +498,24 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
         if (personType === 'unknown') {
           unknownUserCount++;
         } else if (personId) {
-          affected.set(`${personType}|${personId}|${date}`, { personType, personId, date });
+          const key = `${personType}|${personId}|${date}`;
+          affected.set(key, { personType, personId, date, allowSms: !isHistoricalSync, isReconcileMissing: false });
         }
       } else {
         duplicateCount++;
+        // Even for duplicate raw events (e.g. from earlier builds), ensure daily attendance exists — ZERO SMS!
+        if (personId && (personType === 'student' || personType === 'staff')) {
+          const key = `${personType}|${personId}|${date}`;
+          if (!affected.has(key)) {
+            const hasDaily =
+              personType === 'student'
+                ? Boolean(stmts.selectStuAtt.get(personId, date))
+                : Boolean(stmts.selectStfAtt.get(personId, date));
+            if (!hasDaily) {
+              affected.set(key, { personType, personId, date, allowSms: false, isReconcileMissing: true });
+            }
+          }
+        }
       }
 
       if (!maxPunchedAt || punchedAt > maxPunchedAt) {
@@ -414,136 +523,25 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
       }
     }
 
-    // Derive daily attendance atomically inside the SAME SQLite transaction
     for (const grp of affected.values()) {
-      const dayEvents = selectDayEventsStmt.all(grp.personId, grp.date).map((r) => JSON.parse(r.rawJson));
-      const shift = resolveShift(shifts, grp.personType, settings);
-      const hol = isHolidayDate(grp.date, holidays, settings.weeklyHolidays);
-      const approvedLeave = leaves.some(
-        (l) => l.staffId === grp.personId && l.startDate <= grp.date && l.endDate >= grp.date
-      );
-
-      const derived = deriveFromEvents({
-        date: grp.date,
-        events: dayEvents,
-        shift,
-        isHoliday: hol,
-        hasApprovedLeave: approvedLeave,
+      const ok = deriveAndUpsertGroupInTx({
+        db,
+        grp,
+        stmts,
+        settings,
+        shifts,
+        holidays,
+        leaves,
+        enrollmentsByStudent,
+        institutionName,
         now,
-        autoMarkAbsentAfterClosing: settings.autoMarkAbsentAfterClosing,
+        nowIso,
+        allowSms: grp.allowSms,
+        recordedByLabel: grp.isReconcileMissing ? 'Biometric Reconciliation' : 'Biometric Terminal',
       });
-
-      if (derived.status === 'unmarked' || derived.status === 'holiday') continue;
-
-      if (grp.personType === 'student') {
-        const stuRow = selectStudentStmt.get(grp.personId);
-        if (!stuRow) continue;
-        const stu = JSON.parse(stuRow.rawJson);
-        const existingRow = selectStuAttStmt.get(grp.personId, grp.date);
-        const existing = existingRow ? JSON.parse(existingRow.rawJson) : null;
-
-        // NEVER overwrite an authorized manual correction during biometric sync
-        if (existing && existing.source === 'manual' && existing.correctionReason) {
-          continue;
-        }
-
-        const studentStatus =
-          derived.status === 'late' ? 'late'
-          : derived.status === 'leave' ? 'leave'
-          : derived.status === 'absent' ? 'absent'
-          : 'present';
-
-        const nextRec = {
-          id: existing ? existing.id : `satt_${grp.personId}_${grp.date}`,
-          studentId: grp.personId,
-          classId: stu.classId || '',
-          sectionId: stu.sectionId || 'all',
-          date: grp.date,
-          status: studentStatus,
-          inTime: derived.inTime || existing?.inTime || '',
-          outTime: derived.outTime || existing?.outTime || '',
-          source: 'biometric',
-          isLate: derived.isLate,
-          lateMinutes: derived.lateMinutes,
-          isEarlyLeave: derived.isEarlyLeave,
-          earlyLeaveMinutes: derived.earlyLeaveMinutes,
-          shiftId: shift.id,
-          rawEventCount: derived.rawEventCount,
-          note: existing?.note || (derived.missingIn ? 'OUT-only punch (missing IN)' : undefined),
-          recordedBy: 'Biometric Terminal',
-          createdAt: existing?.createdAt || nowIso,
-          updatedAt: nowIso,
-        };
-
-        upsertStuAttStmt.run(
-          nextRec.id, nextRec.studentId, nextRec.classId, nextRec.sectionId, nextRec.date,
-          nextRec.status, nextRec.note || null, nextRec.createdAt, nextRec.updatedAt,
-          nextRec.recordedBy, JSON.stringify(nextRec)
-        );
+      if (ok) {
         derivedCount++;
-
-        // Durable SMS outbox intent (ONLY live same-day, NEVER historical, NEVER inferred premature OUT)
-        const guardianPhone = stu.guardianMobile || stu.fatherMobile || stu.motherMobile || '';
-        if (derived.inTime && (!existing || !existing.inTime)) {
-          enqueueSmsInTx(db, settings, {
-            category: 'attendance_in',
-            personType: 'student',
-            personId: stu.id,
-            personName: stu.nameBn || stu.name,
-            contactNumber: guardianPhone,
-            attendanceDate: grp.date,
-            timeLabel: derived.inTime,
-            institutionName,
-            isHistoricalSync,
-          }, now);
-        }
-        if (derived.outTime && derived.isExplicitOut && (!existing || !existing.outTime)) {
-          enqueueSmsInTx(db, settings, {
-            category: 'attendance_out',
-            personType: 'student',
-            personId: stu.id,
-            personName: stu.nameBn || stu.name,
-            contactNumber: guardianPhone,
-            attendanceDate: grp.date,
-            timeLabel: derived.outTime,
-            institutionName,
-            isHistoricalSync,
-          }, now);
-        }
-      } else {
-        const existingRow = selectStfAttStmt.get(grp.personId, grp.date);
-        const existing = existingRow ? JSON.parse(existingRow.rawJson) : null;
-        if (existing && existing.source === 'manual' && existing.correctionReason) {
-          continue;
-        }
-        const staffStatus =
-          derived.status === 'half_day' ? 'half_day'
-          : derived.status === 'late' ? 'late'
-          : derived.status === 'leave' ? 'leave'
-          : derived.status === 'absent' ? 'absent'
-          : 'present';
-
-        const nextRec = {
-          id: existing ? existing.id : `${grp.personId}_${grp.date}`,
-          staffId: grp.personId,
-          date: grp.date,
-          status: staffStatus,
-          inTime: derived.inTime || existing?.inTime || '',
-          outTime: derived.outTime || existing?.outTime || '',
-          source: 'biometric',
-          updatedBy: 'Biometric Terminal',
-          correctionReason: derived.leaveConflict ? 'Leave/punch conflict: attended on approved leave' : (existing?.correctionReason || ''),
-          isLate: derived.isLate,
-          lateMinutes: derived.lateMinutes,
-          isEarlyLeave: derived.isEarlyLeave,
-          earlyLeaveMinutes: derived.earlyLeaveMinutes,
-          shiftId: shift.id,
-          rawEventCount: derived.rawEventCount,
-          updatedAt: nowIso,
-        };
-
-        upsertStfAttStmt.run(nextRec.id, nextRec.staffId, nextRec.date, nextRec.status, JSON.stringify(nextRec));
-        derivedCount++;
+        if (grp.isReconcileMissing) reconciledMissingCount++;
       }
     }
   });
@@ -552,12 +550,79 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
     runSlice(rawLogs.slice(i, i + BATCH_SIZE));
   }
 
-  return { newEvents, duplicateCount, unknownUserCount, derivedCount, maxPunchedAt };
+  return { newEvents, duplicateCount, unknownUserCount, derivedCount, reconciledMissingCount, maxPunchedAt };
+}
+
+/**
+ * Startup & maintenance reconciliation:
+ * Finds any mapped raw events in SQLite that are missing a daily record in studentAttendance / staffAttendance
+ * (e.g. from earlier builds or interrupted syncs) and derives them atomically with ZERO historical SMS,
+ * preserving manual corrections and validating historical enrollment/employment at event date.
+ */
+function reconcileMissingDailyAttendanceSqlite(db, options = {}) {
+  const now = options.now || new Date();
+  const nowIso = now.toISOString();
+
+  const missingStudents = db
+    .prepare(`
+      SELECT DISTINCT r.personType, r.personId, r.date
+      FROM attendanceRawEvents r
+      LEFT JOIN studentAttendance s ON s.studentId = r.personId AND s.date = r.date
+      WHERE r.personType = 'student' AND r.personId IS NOT NULL AND s.id IS NULL
+    `)
+    .all();
+
+  const missingStaff = db
+    .prepare(`
+      SELECT DISTINCT r.personType, r.personId, r.date
+      FROM attendanceRawEvents r
+      LEFT JOIN staffAttendance s ON s.staffId = r.personId AND s.date = r.date
+      WHERE r.personType = 'staff' AND r.personId IS NOT NULL AND s.id IS NULL
+    `)
+    .all();
+
+  const allMissing = [...missingStudents, ...missingStaff];
+  if (allMissing.length === 0) {
+    return { scannedGroups: 0, reconciledCount: 0 };
+  }
+
+  const settings = loadSettings(db);
+  const shifts = loadShifts(db);
+  const institutionName = loadInstitutionName(db);
+  const holidays = db.prepare('SELECT rawJson FROM holidays').all().map((r) => JSON.parse(r.rawJson));
+  const leaves = db.prepare("SELECT rawJson FROM leaveRequests WHERE status = 'approved'").all().map((r) => JSON.parse(r.rawJson));
+  const enrollmentsByStudent = loadEnrollmentsByStudent(db);
+  const stmts = prepareStatements(db);
+
+  let reconciledCount = 0;
+  const runTx = db.transaction(() => {
+    for (const grp of allMissing) {
+      const ok = deriveAndUpsertGroupInTx({
+        db,
+        grp,
+        stmts,
+        settings,
+        shifts,
+        holidays,
+        leaves,
+        enrollmentsByStudent,
+        institutionName,
+        now,
+        nowIso,
+        allowSms: false, // Strictly ZERO historical SMS
+        recordedByLabel: 'Biometric Reconciliation',
+      });
+      if (ok) reconciledCount++;
+    }
+  });
+
+  runTx();
+  return { scannedGroups: allMissing.length, reconciledCount };
 }
 
 /**
  * Reconciles previously unmapped raw events for (deviceId, deviceUserId) once mapped
- * to a canonical student or staff member — strictly with isHistoricalSync = true (ZERO historical SMS).
+ * to a canonical student or staff member — strictly with ZERO historical SMS.
  */
 function reconcileUnmappedEventsForUser(db, { deviceId, deviceUserId, personType, personId }) {
   const rows = db
@@ -567,24 +632,18 @@ function reconcileUnmappedEventsForUser(db, { deviceId, deviceUserId, personType
 
   const settings = loadSettings(db);
   const shifts = loadShifts(db);
+  const institutionName = loadInstitutionName(db);
   const holidays = db.prepare('SELECT rawJson FROM holidays').all().map((r) => JSON.parse(r.rawJson));
   const leaves = db.prepare("SELECT rawJson FROM leaveRequests WHERE status = 'approved'").all().map((r) => JSON.parse(r.rawJson));
+  const enrollmentsByStudent = loadEnrollmentsByStudent(db);
+  const stmts = prepareStatements(db);
+  const updateRaw = db.prepare('UPDATE attendanceRawEvents SET personType = ?, personId = ?, rawJson = ? WHERE id = ?');
+
   const now = new Date();
   const nowIso = now.toISOString();
-
-  const updateRaw = db.prepare('UPDATE attendanceRawEvents SET personType = ?, personId = ?, rawJson = ? WHERE id = ?');
-  const selectDayEvents = db.prepare('SELECT rawJson FROM attendanceRawEvents WHERE personId = ? AND date = ? ORDER BY punchedAt ASC');
-  const selectStu = db.prepare('SELECT rawJson FROM students WHERE id = ?');
-  const selectStuAtt = db.prepare('SELECT id, rawJson FROM studentAttendance WHERE studentId = ? AND date = ? LIMIT 1');
-  const upsertStuAtt = db.prepare(`
-    INSERT OR REPLACE INTO studentAttendance (
-      id, studentId, classId, sectionId, date, status, note, createdAt, updatedAt, recordedBy, rawJson
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const selectStfAtt = db.prepare('SELECT id, rawJson FROM staffAttendance WHERE staffId = ? AND date = ? LIMIT 1');
-  const upsertStfAtt = db.prepare('INSERT OR REPLACE INTO staffAttendance (id, staffId, date, status, rawJson) VALUES (?, ?, ?, ?, ?)');
-
   const dates = new Set();
+  let derivedDays = 0;
+
   const runTx = db.transaction(() => {
     for (const r of rows) {
       const obj = JSON.parse(r.rawJson);
@@ -595,77 +654,32 @@ function reconcileUnmappedEventsForUser(db, { deviceId, deviceUserId, personType
     }
 
     for (const date of dates) {
-      const dayEvents = selectDayEvents.all(personId, date).map((x) => JSON.parse(x.rawJson));
-      const shift = resolveShift(shifts, personType, settings);
-      const hol = isHolidayDate(date, holidays, settings.weeklyHolidays);
-      const approvedLeave = leaves.some((l) => l.staffId === personId && l.startDate <= date && l.endDate >= date);
-      const derived = deriveFromEvents({
-        date, events: dayEvents, shift, isHoliday: hol, hasApprovedLeave: approvedLeave, now,
-        autoMarkAbsentAfterClosing: settings.autoMarkAbsentAfterClosing,
+      const ok = deriveAndUpsertGroupInTx({
+        db,
+        grp: { personType, personId, date },
+        stmts,
+        settings,
+        shifts,
+        holidays,
+        leaves,
+        enrollmentsByStudent,
+        institutionName,
+        now,
+        nowIso,
+        allowSms: false, // Strictly ZERO historical SMS
+        recordedByLabel: 'Biometric Reconciliation',
       });
-      if (derived.status === 'unmarked' || derived.status === 'holiday') continue;
-
-      if (personType === 'student') {
-        const stuRow = selectStu.get(personId);
-        if (!stuRow) continue;
-        const stu = JSON.parse(stuRow.rawJson);
-        const existingRow = selectStuAtt.get(personId, date);
-        const existing = existingRow ? JSON.parse(existingRow.rawJson) : null;
-        if (existing && existing.source === 'manual' && existing.correctionReason) continue;
-        const nextRec = {
-          id: existing ? existing.id : `satt_${personId}_${date}`,
-          studentId: personId,
-          classId: stu.classId || '',
-          sectionId: stu.sectionId || 'all',
-          date,
-          status: derived.status === 'late' ? 'late' : derived.status === 'leave' ? 'leave' : derived.status === 'absent' ? 'absent' : 'present',
-          inTime: derived.inTime || existing?.inTime || '',
-          outTime: derived.outTime || existing?.outTime || '',
-          source: 'biometric',
-          isLate: derived.isLate,
-          lateMinutes: derived.lateMinutes,
-          isEarlyLeave: derived.isEarlyLeave,
-          earlyLeaveMinutes: derived.earlyLeaveMinutes,
-          shiftId: shift.id,
-          rawEventCount: derived.rawEventCount,
-          recordedBy: 'Biometric Reconciliation',
-          createdAt: existing?.createdAt || nowIso,
-          updatedAt: nowIso,
-        };
-        upsertStuAtt.run(nextRec.id, nextRec.studentId, nextRec.classId, nextRec.sectionId, nextRec.date, nextRec.status, nextRec.note || null, nextRec.createdAt, nextRec.updatedAt, nextRec.recordedBy, JSON.stringify(nextRec));
-      } else {
-        const existingRow = selectStfAtt.get(personId, date);
-        const existing = existingRow ? JSON.parse(existingRow.rawJson) : null;
-        if (existing && existing.source === 'manual' && existing.correctionReason) continue;
-        const nextRec = {
-          id: existing ? existing.id : `${personId}_${date}`,
-          staffId: personId,
-          date,
-          status: derived.status === 'half_day' ? 'half_day' : derived.status === 'late' ? 'late' : derived.status === 'leave' ? 'leave' : derived.status === 'absent' ? 'absent' : 'present',
-          inTime: derived.inTime || existing?.inTime || '',
-          outTime: derived.outTime || existing?.outTime || '',
-          source: 'biometric',
-          updatedBy: 'Biometric Reconciliation',
-          correctionReason: existing?.correctionReason || '',
-          isLate: derived.isLate,
-          lateMinutes: derived.lateMinutes,
-          isEarlyLeave: derived.isEarlyLeave,
-          earlyLeaveMinutes: derived.earlyLeaveMinutes,
-          shiftId: shift.id,
-          rawEventCount: derived.rawEventCount,
-          updatedAt: nowIso,
-        };
-        upsertStfAtt.run(nextRec.id, nextRec.staffId, nextRec.date, nextRec.status, JSON.stringify(nextRec));
-      }
+      if (ok) derivedDays++;
     }
   });
 
   runTx();
-  return { updatedRawCount: rows.length, derivedDays: dates.size };
+  return { updatedRawCount: rows.length, derivedDays };
 }
 
 module.exports = {
   persistAndDeriveBatchSqlite,
+  reconcileMissingDailyAttendanceSqlite,
   reconcileUnmappedEventsForUser,
   deriveFromEvents,
   getLocalDateString,

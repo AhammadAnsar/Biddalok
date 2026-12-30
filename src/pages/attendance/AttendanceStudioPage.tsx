@@ -61,6 +61,7 @@ export default function AttendanceStudioPage() {
   const staff = useAppStore((s) => s.staff) || [];
   const academicClasses = useAppStore((s) => s.academicClasses) || [];
   const academicSections = useAppStore((s) => s.academicSections) || [];
+  const academicSessions = useAppStore((s) => s.academicSessions) || [];
   const currentUser = useAuthStore((s) => s.currentUser);
   const activeRole = useAuthStore((s) => s.activeRole);
 
@@ -316,6 +317,7 @@ export default function AttendanceStudioPage() {
           staff={staff}
           classes={academicClasses}
           sections={academicSections}
+          sessions={academicSessions}
           settings={settings}
           canManageDevices={canManageDevices}
           onRefreshSettings={loadAll}

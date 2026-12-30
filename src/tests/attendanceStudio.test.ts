@@ -649,4 +649,289 @@ describe('Biddalok Attendance Studio — Rules, Ingestion, Security, SMS Outbox 
       memDb.close();
     });
   });
+
+  // =========================================================================
+  // Suite 6: Reconnect Deadlock, Missing-Daily Reconciliation, Historical
+  //          Scoping, Numerator/Denominator Parity & SMS Dispatcher Lifecycle
+  // =========================================================================
+  describe('6. Reconnect Queue Deadlock, Missing-Daily Reconciliation & Report Policy Parity', () => {
+    it('recovers after failed reconnect retries & LAN drop WITHOUT queue deadlock and runs automatic catch-up on every connect', async () => {
+      const { DeviceSupervisor } = requireCjs(path.join(process.cwd(), 'electron/attendanceDeviceManager.cjs'));
+
+      let connectAttempt = 0;
+      let catchupSyncCalls = 0;
+      let liveCloseTrigger: ((err?: Error) => void) | null = null;
+      let dbRow: any = {
+        id: 'dev_sup_test',
+        vendor: 'zkteco_tcp',
+        host: '192.168.0.201',
+        port: 4370,
+        serialNumber: 'CD5R192460697',
+        status: 'connected', // stale from previous crash
+        isEnabled: true,
+      };
+
+      class MockTcpAdapter {
+        async connect() {
+          connectAttempt++;
+          // Attempts 1 & 2 fail (initial offline + 1st backoff retry), Attempt 3 succeeds, Attempt 4 succeeds after LAN drop
+          if (connectAttempt <= 2) {
+            throw new Error('ETIMEDOUT: terminal unreachable');
+          }
+        }
+        async getDeviceInfo() {
+          return {
+            serialNumber: 'CD5R192460697',
+            model: 'K50-A',
+            firmware: 'Ver 6.60',
+            totalUsersOnDevice: 19,
+            totalFingersOnDevice: 18,
+            totalLogsOnDevice: 1199,
+            clockOffsetSec: 0,
+            deviceTimeIso: new Date().toISOString(),
+          };
+        }
+        async startLiveCapture(_onEvent: any, onClose: any) {
+          liveCloseTrigger = onClose;
+        }
+        async readSizes() {
+          return { users: 19, fingers: 18, records: 1199 };
+        }
+        async disconnect() {}
+      }
+
+      const sup = new DeviceSupervisor('dev_sup_test', {
+        getDeviceRow: () => ({ ...dbRow }),
+        updateDeviceInDb: (_id: string, patch: any) => {
+          dbRow = { ...dbRow, ...patch };
+          return dbRow;
+        },
+        getAdapterClass: () => MockTcpAdapter,
+        loadDeviceCommKey: () => '0',
+        syncDeviceLogs: async () => {
+          catchupSyncCalls++;
+          return { ok: true, newEventsCount: 1 };
+        },
+        emitToRenderer: () => {},
+        keepaliveIntervalMs: 60_000,
+        backoffBaseMs: 25,
+        backoffMaxMs: 50,
+      });
+
+      // 1. Initial startup connect fails -> schedules backoff retry
+      await expect(sup.startLive({ resetRetry: true, syncCatchUp: true })).rejects.toThrow(/ETIMEDOUT/);
+      expect(sup.state).toBe('reconnecting');
+
+      // 2. Wait for retry #1 (fails) and retry #2 (succeeds + auto catch-up) — MUST NOT deadlock!
+      const waitUntil = async (pred: () => boolean, timeoutMs = 1500) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!pred()) {
+          if (Date.now() > deadline) throw new Error('Timed out waiting for DeviceSupervisor recovery (possible queue deadlock!)');
+          await new Promise((r) => setTimeout(r, 15));
+        }
+      };
+
+      await waitUntil(() => sup.state === 'connected' && catchupSyncCalls === 1);
+
+      // 3. Prove queue is NOT deadlocked by executing a serialized op immediately with a strict timeout
+      const opResult = await Promise.race([
+        sup.runSerializedOp(async () => 'SERIALIZED_OK'),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('QUEUE_DEADLOCK_TIMEOUT')), 500)),
+      ]);
+      expect(opResult).toBe('SERIALIZED_OK');
+      expect(sup.state).toBe('connected');
+
+      // 4. Simulate LAN unplug/replug (live socket closes) -> auto reconnects + runs catch-up #2!
+      expect(liveCloseTrigger).toBeTypeOf('function');
+      liveCloseTrigger!(new Error('ECONNRESET: LAN unplugged'));
+      expect(sup.state).toBe('reconnecting');
+      await waitUntil(() => sup.state === 'connected' && catchupSyncCalls === 2);
+
+      // 5. Manual disconnect cancels all retries cleanly
+      await sup.stopManual();
+      expect(sup.state).toBe('disconnected');
+      expect(sup.manualDisconnect).toBe(true);
+    });
+
+    it('reconciles existing raw events missing daily records (including duplicates from earlier builds) with ZERO historical SMS and validates enrollment dates', () => {
+      const {
+        persistAndDeriveBatchSqlite,
+        reconcileMissingDailyAttendanceSqlite,
+      } = requireCjs(path.join(process.cwd(), 'electron/attendanceDerivation.cjs'));
+
+      const memDb = new Database(':memory:');
+      memDb.exec(`
+        CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE attendanceShifts (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE holidays (id TEXT PRIMARY KEY, date TEXT, type TEXT, rawJson TEXT);
+        CREATE TABLE leaveRequests (id TEXT PRIMARY KEY, staffId TEXT, startDate TEXT, endDate TEXT, status TEXT, rawJson TEXT);
+        CREATE TABLE attendanceDeviceUsers (id TEXT PRIMARY KEY, deviceId TEXT, personType TEXT, personId TEXT, deviceUid INTEGER, deviceUserId TEXT, displayName TEXT, isDeviceAdmin INTEGER, enrollmentStatus TEXT, createdAt TEXT, updatedAt TEXT, rawJson TEXT);
+        CREATE TABLE attendanceRawEvents (id TEXT PRIMARY KEY, idempotencyKey TEXT UNIQUE, deviceId TEXT, deviceSerial TEXT, deviceUserId TEXT, personType TEXT, personId TEXT, date TEXT, punchedAt TEXT, punchState INTEGER, verifyMode INTEGER, source TEXT, hostReceivedAt TEXT, createdAt TEXT, rawJson TEXT);
+        CREATE TABLE students (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE enrollments (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE staff (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE studentAttendance (id TEXT PRIMARY KEY, studentId TEXT, classId TEXT, sectionId TEXT, date TEXT, status TEXT, note TEXT, createdAt TEXT, updatedAt TEXT, recordedBy TEXT, rawJson TEXT);
+        CREATE TABLE staffAttendance (id TEXT PRIMARY KEY, staffId TEXT, date TEXT, status TEXT, rawJson TEXT);
+        CREATE TABLE messageQueue (id TEXT PRIMARY KEY, recipientId TEXT, status TEXT, createdAt TEXT, rawJson TEXT);
+      `);
+
+      // Enable SMS to prove reconciliation NEVER queues historical SMS
+      memDb.prepare('INSERT INTO system_settings (key, value) VALUES (?, ?)').run(
+        'attendanceStudioSettings',
+        JSON.stringify({ smsEnabled: true, smsProviderType: 'test_stub', smsTriggerOnIn: true, smsTriggerOnOut: true })
+      );
+
+      // Student admitted 2026-12-10, withdrawn 2026-12-20
+      memDb.prepare('INSERT INTO students (id, rawJson) VALUES (?, ?)').run(
+        'stu_rec_1',
+        JSON.stringify({
+          id: 'stu_rec_1',
+          name: 'Reconcile Student',
+          classId: 'cls_7',
+          sectionId: 'sec_a',
+          admissionDate: '2026-12-10',
+          withdrawalDate: '2026-12-20',
+          guardianMobile: '01711999888',
+          status: 'withdrawn',
+        })
+      );
+      memDb.prepare(
+        'INSERT INTO attendanceDeviceUsers (id, deviceId, personType, personId, deviceUid, deviceUserId, displayName, isDeviceAdmin, enrollmentStatus, createdAt, updatedAt, rawJson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run('dm_rec_1', 'dev_rec', 'student', 'stu_rec_1', 1, '80001', 'Reconcile Student', 0, 'enrolled', '2026-12-10', '2026-12-10', '{}');
+
+      // Insert 3 pre-existing raw events from an earlier build WITHOUT daily records:
+      // 1) 2026-12-08 (BEFORE admissionDate -> MUST NOT derive!)
+      // 2) 2026-12-14 (VALID tenure -> MUST derive!)
+      // 3) 2026-12-22 (AFTER withdrawalDate -> MUST NOT derive!)
+      const rawFixtures = [
+        { id: 'raw_old_1', key: 'dev_rec|80001|2026-12-08T08:55:00|0', date: '2026-12-08', ts: '2026-12-08T08:55:00' },
+        { id: 'raw_old_2', key: 'dev_rec|80001|2026-12-14T08:55:00|0', date: '2026-12-14', ts: '2026-12-14T08:55:00' },
+        { id: 'raw_old_3', key: 'dev_rec|80001|2026-12-22T08:55:00|0', date: '2026-12-22', ts: '2026-12-22T08:55:00' },
+      ];
+      for (const r of rawFixtures) {
+        const obj = { id: r.id, idempotencyKey: r.key, deviceId: 'dev_rec', deviceUserId: '80001', personType: 'student', personId: 'stu_rec_1', date: r.date, punchedAt: r.ts, punchState: 0, verifyMode: 0, source: 'biometric_sync' };
+        memDb.prepare(`
+          INSERT INTO attendanceRawEvents (id, idempotencyKey, deviceId, deviceSerial, deviceUserId, personType, personId, date, punchedAt, punchState, verifyMode, source, hostReceivedAt, createdAt, rawJson)
+          VALUES (?, ?, ?, NULL, ?, 'student', ?, ?, ?, 0, 0, 'biometric_sync', ?, ?, ?)
+        `).run(r.id, r.key, 'dev_rec', '80001', 'stu_rec_1', r.date, r.ts, r.ts, r.ts, JSON.stringify(obj));
+      }
+
+      // First test duplicate re-sync reconciling missing daily record on 2026-12-14
+      const dupSync = persistAndDeriveBatchSqlite(
+        memDb,
+        { id: 'dev_rec', serialNumber: 'SN1', clockOffsetSec: 0 },
+        [{ userId: '80001', punchedAt: '2026-12-14T08:55:00', punchState: 0, verifyMode: 0 }],
+        'biometric_sync',
+        { isHistoricalSync: true }
+      );
+      expect(dupSync.duplicateCount).toBe(1);
+      expect(dupSync.reconciledMissingCount).toBe(1);
+
+      // Run full missing-daily reconciliation sweep -> pre-admission & post-withdrawal dates MUST stay skipped
+      const sweep = reconcileMissingDailyAttendanceSqlite(memDb);
+      expect(sweep.reconciledCount).toBe(0);
+
+      const attRows = memDb.prepare('SELECT date, status FROM studentAttendance ORDER BY date').all() as any[];
+      expect(attRows).toEqual([{ date: '2026-12-14', status: 'present' }]);
+
+      // Strictly ZERO historical SMS queued
+      const smsCount = (memDb.prepare('SELECT COUNT(*) AS cnt FROM messageQueue').get() as any).cnt;
+      expect(smsCount).toBe(0);
+      memDb.close();
+    });
+
+    it('excludes future/pre-enrollment/post-withdrawal/holiday dates from BOTH numerator and denominator and enforces half-day, consecutive-absence, and historical session scoping', async () => {
+      await saveAttendanceStudioSettings({ weeklyHolidays: [5, 6], stipendMinAttendancePct: 75 });
+
+      const stu: Student = {
+        id: 'stu_scope_1',
+        studentId: '2608001',
+        name: 'Scoped Student',
+        nameBn: 'স্কোপড শিক্ষার্থী',
+        roll: '001',
+        classId: 'cls_9', // promoted later, but historical enrollment was cls_8
+        sectionId: 'sec_a',
+        status: 'active',
+      } as any;
+
+      const historicalEnrollments = [
+        {
+          id: 'enr_2026_1',
+          studentId: 'stu_scope_1',
+          academicSessionId: 'sess_2026',
+          academicYear: '2026',
+          classId: 'cls_8',
+          sectionId: 'sec_a',
+          roll: '001',
+          enrolledDate: '2026-11-02', // Monday Nov 2
+          withdrawnDate: '2026-11-10', // Tuesday Nov 10
+          status: 'completed',
+        },
+      ];
+
+      // Applicable working days in 2026-11 for [Nov 2 .. Nov 10] with Fri(6)/Sat(7) off:
+      // Nov 2 (Mon), Nov 3 (Tue), Nov 4 (Wed), Nov 5 (Thu), Nov 8 (Sun), Nov 9 (Mon), Nov 10 (Tue) = 7 working days
+      await dexieDb.studentAttendance.bulkPut([
+        { id: 'sa_pre', studentId: 'stu_scope_1', classId: 'cls_8', sectionId: 'sec_a', date: '2026-11-01', status: 'present', createdAt: '', updatedAt: '' }, // PRE-ENROLLMENT -> must be excluded from numerator!
+        { id: 'sa_1', studentId: 'stu_scope_1', classId: 'cls_8', sectionId: 'sec_a', date: '2026-11-02', status: 'present', createdAt: '', updatedAt: '' },
+        { id: 'sa_2', studentId: 'stu_scope_1', classId: 'cls_8', sectionId: 'sec_a', date: '2026-11-03', status: 'absent', createdAt: '', updatedAt: '' },
+        // Nov 4 left UNMARKED -> must reset consecutive absence streak!
+        { id: 'sa_4', studentId: 'stu_scope_1', classId: 'cls_8', sectionId: 'sec_a', date: '2026-11-05', status: 'absent', createdAt: '', updatedAt: '' },
+        { id: 'sa_hol', studentId: 'stu_scope_1', classId: 'cls_8', sectionId: 'sec_a', date: '2026-11-06', status: 'present', createdAt: '', updatedAt: '' }, // FRIDAY HOLIDAY -> excluded from numerator!
+        { id: 'sa_5', studentId: 'stu_scope_1', classId: 'cls_8', sectionId: 'sec_a', date: '2026-11-08', status: 'absent', createdAt: '', updatedAt: '' }, // Consecutive with Nov 5 across Fri/Sat holiday -> streak = 2!
+        { id: 'sa_6', studentId: 'stu_scope_1', classId: 'cls_8', sectionId: 'sec_a', date: '2026-11-09', status: 'present', createdAt: '', updatedAt: '' },
+        { id: 'sa_7', studentId: 'stu_scope_1', classId: 'cls_8', sectionId: 'sec_a', date: '2026-11-10', status: 'present', createdAt: '', updatedAt: '' },
+        { id: 'sa_post', studentId: 'stu_scope_1', classId: 'cls_8', sectionId: 'sec_a', date: '2026-11-11', status: 'present', createdAt: '', updatedAt: '' }, // POST-WITHDRAWAL -> excluded from numerator!
+      ]);
+
+      const report = await buildMonthlyRegisterReport({
+        personType: 'student',
+        yearMonth: '2026-11',
+        students: [stu],
+        staff: [],
+        classId: 'cls_8',
+        academicSessionId: 'sess_2026',
+        enrollments: historicalEnrollments,
+        now: new Date(2026, 10, 30),
+      });
+
+      expect(report.rows).toHaveLength(1);
+      const row = report.rows[0];
+      expect(row.classId).toBe('cls_8'); // Historical class resolved!
+      expect(row.workingDays).toBe(7);
+      expect(row.presentDays).toBe(3); // Pre-enrollment, Holiday, Post-withdrawal ALL excluded from numerator!
+      expect(row.absentDays).toBe(3);
+      expect(row.unmarkedDays).toBe(1);
+      expect(row.consecutiveAbsences).toBe(2); // Nov 5 + Nov 8 across Fri/Sat holiday (Nov 3 separated by unmarked Nov 4)
+      expect(row.isIncomplete).toBe(true);
+      expect(row.stipendStatus).toBe('incomplete');
+
+      // Staff half-day (0.5) test
+      const stf: StaffMember = {
+        id: 'stf_hd_1',
+        name: 'Half Day Teacher',
+        nameBn: 'শিক্ষক',
+        joiningDate: '2026-11-02',
+        status: 'active',
+      } as any;
+      await dexieDb.staffAttendance.bulkPut([
+        { id: 'stf_hd_1_2026-11-02', staffId: 'stf_hd_1', date: '2026-11-02', status: 'present' },
+        { id: 'stf_hd_1_2026-11-03', staffId: 'stf_hd_1', date: '2026-11-03', status: 'half_day' },
+      ]);
+      const stfRep = await buildMonthlyRegisterReport({
+        personType: 'staff',
+        yearMonth: '2026-11',
+        students: [],
+        staff: [stf],
+        now: new Date(2026, 10, 3), // capAtDate = Nov 3 -> exactly 2 working days (Nov 2, Nov 3)
+      });
+      expect(stfRep.rows[0].workingDays).toBe(2);
+      expect(stfRep.rows[0].presentDays).toBe(1);
+      expect(stfRep.rows[0].halfDays).toBe(1);
+      expect(stfRep.rows[0].days[3]).toBe('HD');
+      expect(stfRep.rows[0].effectivePresentDays).toBe(1.5);
+      expect(stfRep.rows[0].percentage).toBe(75); // 1.5 / 2 = 75%
+    });
+  });
 });
+

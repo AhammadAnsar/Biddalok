@@ -142,7 +142,7 @@ export async function processAttendanceSmsOutbox(
     return { processed: 0, succeeded: 0, failed: 0, skippedOffline: 0, expired: 0 };
   }
 
-  const all = await db.messageQueue.toArray();
+  const all = await db.messageQueue.where('status').anyOf(['queued', 'failed']).toArray();
   const maxRetries = Math.max(1, settings.smsMaxRetries || 3);
   const due = all.filter((m) => {
     if (!m.category || !m.category.startsWith('attendance_')) return false;

@@ -3,6 +3,7 @@ import { Download, FileSpreadsheet, MessageSquare, RefreshCw, Save } from 'lucid
 import type {
   AcademicClass,
   AcademicSection,
+  AcademicSession,
   AttendancePersonType,
   AttendanceStudioSettings,
   Institution,
@@ -31,6 +32,7 @@ interface AttendanceReportsTabProps {
   staff: StaffMember[];
   classes: AcademicClass[];
   sections: AcademicSection[];
+  sessions?: AcademicSession[];
   settings: AttendanceStudioSettings;
   canManageDevices: boolean;
   onRefreshSettings: () => Promise<void>;
@@ -51,6 +53,7 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
   staff,
   classes,
   sections,
+  sessions = [],
   settings,
   canManageDevices,
   onRefreshSettings,
@@ -60,6 +63,7 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
   const [reportType, setReportType] = useState<ReportType>('monthly_register');
   const [personType, setPersonType] = useState<AttendancePersonType>('student');
   const [yearMonth, setYearMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [academicSessionId, setAcademicSessionId] = useState<string>('all');
   const [classId, setClassId] = useState<string>('all');
   const [sectionId, setSectionId] = useState<string>('all');
   const [minAbsences, setMinAbsences] = useState<number>(3);
@@ -99,6 +103,7 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
         staff,
         classId,
         sectionId,
+        academicSessionId,
       });
       setRows(res.rows);
       setDaysInMonth(res.daysInMonth);
@@ -113,17 +118,20 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
 
   useEffect(() => {
     loadReport();
-  }, [reportType, personType, yearMonth, classId, sectionId]);
+  }, [reportType, personType, yearMonth, academicSessionId, classId, sectionId]);
 
   const classSummaryRows = useMemo(() => {
     if (reportType !== 'class_summary') return [];
-    const stuClassMap = new Map(students.map((s) => [s.id, s.classId]));
-    const byClass = new Map<string, { count: number; presentSum: number; workingSum: number; absentSum: number; unmarkedSum: number }>();
+    const byClass = new Map<
+      string,
+      { count: number; presentSum: number; effPresentSum: number; workingSum: number; absentSum: number; unmarkedSum: number }
+    >();
     for (const r of rows) {
-      const cid = stuClassMap.get(r.personId) || 'unassigned';
-      const cur = byClass.get(cid) || { count: 0, presentSum: 0, workingSum: 0, absentSum: 0, unmarkedSum: 0 };
+      const cid = r.classId || 'unassigned';
+      const cur = byClass.get(cid) || { count: 0, presentSum: 0, effPresentSum: 0, workingSum: 0, absentSum: 0, unmarkedSum: 0 };
       cur.count++;
       cur.presentSum += r.presentDays;
+      cur.effPresentSum += r.effectivePresentDays ?? r.presentDays;
       cur.workingSum += r.workingDays;
       cur.absentSum += r.absentDays;
       cur.unmarkedSum += r.unmarkedDays;
@@ -139,7 +147,7 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
     return Array.from(byClass.entries())
       .map(([cid, stats]) => {
         const cls = classes.find((c) => c.id === cid);
-        const avgPct = stats.workingSum > 0 ? Math.round((stats.presentSum / stats.workingSum) * 1000) / 10 : 0;
+        const avgPct = stats.workingSum > 0 ? Math.min(100, Math.round((stats.effPresentSum / stats.workingSum) * 1000) / 10) : 0;
         return {
           classId: cid,
           order: classOrder.get(cid) ?? 999,
@@ -148,16 +156,33 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
           presentDays: stats.presentSum,
           absentDays: stats.absentSum,
           unmarkedDays: stats.unmarkedSum,
+          workingSum: stats.workingSum,
+          effPresentSum: stats.effPresentSum,
           avgPct,
         };
       })
       .sort((a, b) => a.order - b.order || a.className.localeCompare(b.className));
-  }, [reportType, rows, students, classes, isBn]);
+  }, [reportType, rows, classes, isBn]);
 
   const irregularRows = useMemo(
     () => rows.filter((r) => r.absentDays >= minAbsences),
     [rows, minAbsences]
   );
+
+  const activeRows = reportType === 'irregular_absence' ? irregularRows : rows;
+
+  const activeTotals = useMemo(() => {
+    const work = activeRows.reduce((s, r) => s + r.workingDays, 0);
+    const present = activeRows.reduce((s, r) => s + r.presentDays, 0);
+    const late = activeRows.reduce((s, r) => s + r.lateDays, 0);
+    const half = activeRows.reduce((s, r) => s + (r.halfDays || 0), 0);
+    const eff = activeRows.reduce((s, r) => s + (r.effectivePresentDays ?? r.presentDays), 0);
+    const absent = activeRows.reduce((s, r) => s + r.absentDays, 0);
+    const leave = activeRows.reduce((s, r) => s + r.leaveDays, 0);
+    const unmarked = activeRows.reduce((s, r) => s + r.unmarkedDays, 0);
+    const pct = work > 0 ? Math.min(100, Math.round((eff / work) * 1000) / 10) : 0;
+    return { work, present, late, half, absent, leave, unmarked, pct };
+  }, [activeRows]);
 
   const stipendStatusLabel = (st: MonthlyRegisterRow['stipendStatus']) => {
     if (st === 'eligible') return isBn ? 'যোগ্য' : 'Eligible';
@@ -213,23 +238,60 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
       return;
     }
 
-    const displayRows = reportType === 'irregular_absence' ? irregularRows : rows;
+    const displayRows = activeRows;
     const baseCols = [
-      { header: isBn ? 'রোল/আইডি' : 'Roll/ID', width: '70px', align: 'center' as const },
-      { header: isBn ? 'নাম' : 'Name', width: '160px', align: 'left' as const },
-      { header: isBn ? 'কার্য.' : 'Work', width: '50px', align: 'center' as const },
-      { header: isBn ? 'উপ.' : 'P', width: '48px', align: 'center' as const },
-      { header: isBn ? 'বিলম্ব' : 'L', width: '48px', align: 'center' as const },
-      { header: isBn ? 'অনু.' : 'A', width: '48px', align: 'center' as const },
-      { header: isBn ? 'ছুটি' : 'LV', width: '48px', align: 'center' as const },
-      { header: isBn ? 'অচিহ্নিত' : 'Unm.', width: '52px', align: 'center' as const },
-      { header: '%', width: '55px', align: 'right' as const },
+      { header: isBn ? 'রোল/আইডি' : 'Roll/ID', width: '65px', align: 'center' as const },
+      { header: isBn ? 'নাম' : 'Name', width: '150px', align: 'left' as const },
+      { header: isBn ? 'কার্য.' : 'Work', width: '44px', align: 'center' as const },
+      { header: isBn ? 'উপ.' : 'P', width: '42px', align: 'center' as const },
+      { header: isBn ? 'বিলম্ব' : 'L', width: '42px', align: 'center' as const },
+      { header: isBn ? 'অর্ধ.' : 'HD', width: '42px', align: 'center' as const },
+      { header: isBn ? 'অনু.' : 'A', width: '42px', align: 'center' as const },
+      { header: isBn ? 'ছুটি' : 'LV', width: '42px', align: 'center' as const },
+      { header: isBn ? 'অচিহ্নিত' : 'Unm.', width: '46px', align: 'center' as const },
+      { header: '%', width: '50px', align: 'right' as const },
     ];
     if (reportType === 'irregular_absence') {
-      baseCols.push({ header: isBn ? 'টানা অনু.' : 'Streak', width: '60px', align: 'center' as const });
+      baseCols.push({ header: isBn ? 'টানা অনু.' : 'Streak', width: '56px', align: 'center' as const });
     }
     if (reportType === 'stipend_attendance') {
-      baseCols.push({ header: isBn ? 'যোগ্যতা' : 'Status', width: '85px', align: 'center' as const });
+      baseCols.push({ header: isBn ? 'যোগ্যতা' : 'Status', width: '82px', align: 'center' as const });
+    }
+
+    const pdfRows = displayRows.map((r) => {
+      const line: (string | number)[] = [
+        fmt(r.code),
+        r.name,
+        fmt(r.workingDays),
+        fmt(r.presentDays),
+        fmt(r.lateDays),
+        fmt(r.halfDays || 0),
+        fmt(r.absentDays),
+        fmt(r.leaveDays),
+        fmt(r.unmarkedDays),
+        `${fmt(r.percentage)}%`,
+      ];
+      if (reportType === 'irregular_absence') line.push(fmt(r.consecutiveAbsences));
+      if (reportType === 'stipend_attendance') line.push(stipendStatusLabel(r.stipendStatus));
+      return line;
+    });
+
+    if (displayRows.length > 0) {
+      const totalLine: (string | number)[] = [
+        '',
+        isBn ? 'মোট / গড়' : 'Total / Avg',
+        fmt(activeTotals.work),
+        fmt(activeTotals.present),
+        fmt(activeTotals.late),
+        fmt(activeTotals.half),
+        fmt(activeTotals.absent),
+        fmt(activeTotals.leave),
+        fmt(activeTotals.unmarked),
+        `${fmt(activeTotals.pct)}%`,
+      ];
+      if (reportType === 'irregular_absence') totalLine.push('');
+      if (reportType === 'stipend_attendance') totalLine.push('');
+      pdfRows.push(totalLine);
     }
 
     await exportAttendanceSummaryPdf({
@@ -251,93 +313,137 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
           ? `মাস: ${fmt(yearMonth)} • কার্যদিবস: ${fmt(totalWorkingDays)}`
           : `Month: ${yearMonth} • Working Days: ${totalWorkingDays}`,
       columns: baseCols,
-      rows: displayRows.map((r) => {
-        const line: (string | number)[] = [
-          fmt(r.code),
-          r.name,
-          fmt(r.workingDays),
-          fmt(r.presentDays),
-          fmt(r.lateDays),
-          fmt(r.absentDays),
-          fmt(r.leaveDays),
-          fmt(r.unmarkedDays),
-          `${fmt(r.percentage)}%`,
-        ];
-        if (reportType === 'irregular_absence') line.push(fmt(r.consecutiveAbsences));
-        if (reportType === 'stipend_attendance') line.push(stipendStatusLabel(r.stipendStatus));
-        return line;
-      }),
+      rows: pdfRows,
       filename: `attendance-${reportType}-${yearMonth}.pdf`,
     });
   };
 
   const handleExportExcel = async () => {
     if (reportType === 'class_summary') {
+      const excelRows = classSummaryRows.map((c) => ({
+        Class: c.className,
+        Students: c.students,
+        PresentDays: c.presentDays,
+        AbsentDays: c.absentDays,
+        UnmarkedDays: c.unmarkedDays,
+        AveragePercentage: `${c.avgPct}%`,
+      }));
+      if (classSummaryRows.length > 0) {
+        const totStu = classSummaryRows.reduce((s, c) => s + c.students, 0);
+        const totP = classSummaryRows.reduce((s, c) => s + c.presentDays, 0);
+        const totA = classSummaryRows.reduce((s, c) => s + c.absentDays, 0);
+        const totU = classSummaryRows.reduce((s, c) => s + c.unmarkedDays, 0);
+        const totW = classSummaryRows.reduce((s, c) => s + c.workingSum, 0);
+        const totEff = classSummaryRows.reduce((s, c) => s + c.effPresentSum, 0);
+        excelRows.push({
+          Class: isBn ? 'মোট / গড়' : 'Total / Avg',
+          Students: totStu,
+          PresentDays: totP,
+          AbsentDays: totA,
+          UnmarkedDays: totU,
+          AveragePercentage: `${totW > 0 ? Math.min(100, Math.round((totEff / totW) * 1000) / 10) : 0}%`,
+        });
+      }
       await exportAttendanceExcel({
         filename: `class-attendance-summary-${yearMonth}.xlsx`,
         sheetName: 'ClassSummary',
-        rows: classSummaryRows.map((c) => ({
-          Class: c.className,
-          Students: c.students,
-          PresentDays: c.presentDays,
-          AbsentDays: c.absentDays,
-          UnmarkedDays: c.unmarkedDays,
-          AveragePercentage: `${c.avgPct}%`,
-        })),
+        rows: excelRows,
       });
       return;
     }
 
     if (reportType === 'monthly_register') {
+      const excelRows = rows.map((r) => {
+        const obj: Record<string, string | number> = {
+          Code: r.code,
+          Name: r.name,
+        };
+        for (let d = 1; d <= daysInMonth; d++) {
+          obj[`D${String(d).padStart(2, '0')}`] = r.days[d] || '';
+        }
+        obj.WorkingDays = r.workingDays;
+        obj.Present = r.presentDays;
+        obj.Late = r.lateDays;
+        obj.HalfDay = r.halfDays || 0;
+        obj.Absent = r.absentDays;
+        obj.Leave = r.leaveDays;
+        obj.Unmarked = r.unmarkedDays;
+        obj.Percentage = `${r.percentage}%`;
+        return obj;
+      });
+      if (rows.length > 0) {
+        const totObj: Record<string, string | number> = {
+          Code: '',
+          Name: isBn ? 'মোট / গড়' : 'Total / Avg',
+        };
+        for (let d = 1; d <= daysInMonth; d++) {
+          totObj[`D${String(d).padStart(2, '0')}`] = '';
+        }
+        totObj.WorkingDays = activeTotals.work;
+        totObj.Present = activeTotals.present;
+        totObj.Late = activeTotals.late;
+        totObj.HalfDay = activeTotals.half;
+        totObj.Absent = activeTotals.absent;
+        totObj.Leave = activeTotals.leave;
+        totObj.Unmarked = activeTotals.unmarked;
+        totObj.Percentage = `${activeTotals.pct}%`;
+        excelRows.push(totObj);
+      }
       await exportAttendanceExcel({
         filename: `attendance-register-${personType}-${yearMonth}.xlsx`,
         sheetName: 'MonthlyRegister',
-        rows: rows.map((r) => {
-          const obj: Record<string, string | number> = {
-            Code: r.code,
-            Name: r.name,
-          };
-          for (let d = 1; d <= daysInMonth; d++) {
-            obj[`D${String(d).padStart(2, '0')}`] = r.days[d] || '';
-          }
-          obj.WorkingDays = r.workingDays;
-          obj.Present = r.presentDays;
-          obj.Late = r.lateDays;
-          obj.Absent = r.absentDays;
-          obj.Leave = r.leaveDays;
-          obj.Unmarked = r.unmarkedDays;
-          obj.Percentage = `${r.percentage}%`;
-          return obj;
-        }),
+        rows: excelRows,
       });
       return;
     }
 
-    const displayRows = reportType === 'irregular_absence' ? irregularRows : rows;
+    const displayRows = activeRows;
+    const excelRows = displayRows.map((r) => {
+      const obj: Record<string, string | number> = {
+        Code: r.code,
+        Name: r.name,
+        WorkingDays: r.workingDays,
+        Present: r.presentDays,
+        Late: r.lateDays,
+        HalfDay: r.halfDays || 0,
+        Absent: r.absentDays,
+        Leave: r.leaveDays,
+        Unmarked: r.unmarkedDays,
+        Percentage: `${r.percentage}%`,
+      };
+      if (reportType === 'irregular_absence') {
+        obj.ConsecutiveAbsences = r.consecutiveAbsences;
+      }
+      if (reportType === 'stipend_attendance') {
+        obj.ThresholdPct = stipendThreshold ?? 'Not Configured';
+        obj.Eligibility = stipendStatusLabel(r.stipendStatus);
+      }
+      return obj;
+    });
+    if (displayRows.length > 0) {
+      const totObj: Record<string, string | number> = {
+        Code: '',
+        Name: isBn ? 'মোট / গড়' : 'Total / Avg',
+        WorkingDays: activeTotals.work,
+        Present: activeTotals.present,
+        Late: activeTotals.late,
+        HalfDay: activeTotals.half,
+        Absent: activeTotals.absent,
+        Leave: activeTotals.leave,
+        Unmarked: activeTotals.unmarked,
+        Percentage: `${activeTotals.pct}%`,
+      };
+      if (reportType === 'irregular_absence') totObj.ConsecutiveAbsences = '';
+      if (reportType === 'stipend_attendance') {
+        totObj.ThresholdPct = stipendThreshold ?? 'Not Configured';
+        totObj.Eligibility = '';
+      }
+      excelRows.push(totObj);
+    }
     await exportAttendanceExcel({
       filename: `attendance-${reportType}-${yearMonth}.xlsx`,
       sheetName: 'AttendanceReport',
-      rows: displayRows.map((r) => {
-        const obj: Record<string, string | number> = {
-          Code: r.code,
-          Name: r.name,
-          WorkingDays: r.workingDays,
-          Present: r.presentDays,
-          Late: r.lateDays,
-          Absent: r.absentDays,
-          Leave: r.leaveDays,
-          Unmarked: r.unmarkedDays,
-          Percentage: `${r.percentage}%`,
-        };
-        if (reportType === 'irregular_absence') {
-          obj.ConsecutiveAbsences = r.consecutiveAbsences;
-        }
-        if (reportType === 'stipend_attendance') {
-          obj.ThresholdPct = stipendThreshold ?? 'Not Configured';
-          obj.Eligibility = stipendStatusLabel(r.stipendStatus);
-        }
-        return obj;
-      }),
+      rows: excelRows,
     });
   };
 
@@ -506,8 +612,16 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                   <option value="staff">{isBn ? 'শিক্ষক ও কর্মচারী' : 'Teachers & Staff'}</option>
                 </select>
               )}
-              {(personType === 'student' || reportType === 'stipend_attendance') && reportType !== 'staff_punctuality' && (
+              {(personType === 'student' || reportType === 'stipend_attendance' || reportType === 'class_summary') && reportType !== 'staff_punctuality' && (
                 <>
+                  {sessions.length > 0 && (
+                    <select value={academicSessionId} onChange={(e) => setAcademicSessionId(e.target.value)} className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg">
+                      <option value="all">{isBn ? 'সকল শিক্ষাবর্ষ/সেশন' : 'All Sessions'}</option>
+                      {sessions.map((s) => (
+                        <option key={s.id} value={s.id}>{isBn ? s.nameBn || s.name : s.name}</option>
+                      ))}
+                    </select>
+                  )}
                   <select value={classId} onChange={(e) => setClassId(e.target.value)} className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg">
                     <option value="all">{isBn ? 'সকল শ্রেণি' : 'All Classes'}</option>
                     {classes.map((c) => (
@@ -570,6 +684,7 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                     <th className="px-4 py-2.5 text-center">{isBn ? 'শিক্ষার্থী' : 'Students'}</th>
                     <th className="px-4 py-2.5 text-center">{isBn ? 'উপস্থিত দিন' : 'Present Days'}</th>
                     <th className="px-4 py-2.5 text-center">{isBn ? 'অনুপস্থিত দিন' : 'Absent Days'}</th>
+                    <th className="px-4 py-2.5 text-center">{isBn ? 'অচিহ্নিত' : 'Unmarked'}</th>
                     <th className="px-4 py-2.5 text-right">{isBn ? 'গড় উপস্থিতি %' : 'Average %'}</th>
                   </tr>
                 </thead>
@@ -580,10 +695,31 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                       <td className="px-4 py-2.5 text-center">{fmt(c.students)}</td>
                       <td className="px-4 py-2.5 text-center text-emerald-700">{fmt(c.presentDays)}</td>
                       <td className="px-4 py-2.5 text-center text-rose-700">{fmt(c.absentDays)}</td>
+                      <td className="px-4 py-2.5 text-center text-slate-500">{fmt(c.unmarkedDays)}</td>
                       <td className="px-4 py-2.5 text-right font-semibold">{fmt(c.avgPct)}%</td>
                     </tr>
                   ))}
                 </tbody>
+                {classSummaryRows.length > 0 && (
+                  <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-slate-900">
+                    <tr>
+                      <td className="px-4 py-2.5">{isBn ? 'মোট / গড়' : 'Total / Avg'}</td>
+                      <td className="px-4 py-2.5 text-center">{fmt(classSummaryRows.reduce((s, c) => s + c.students, 0))}</td>
+                      <td className="px-4 py-2.5 text-center text-emerald-700">{fmt(classSummaryRows.reduce((s, c) => s + c.presentDays, 0))}</td>
+                      <td className="px-4 py-2.5 text-center text-rose-700">{fmt(classSummaryRows.reduce((s, c) => s + c.absentDays, 0))}</td>
+                      <td className="px-4 py-2.5 text-center text-slate-600">{fmt(classSummaryRows.reduce((s, c) => s + c.unmarkedDays, 0))}</td>
+                      <td className="px-4 py-2.5 text-right">
+                        {fmt(
+                          (() => {
+                            const w = classSummaryRows.reduce((s, c) => s + c.workingSum, 0);
+                            const e = classSummaryRows.reduce((s, c) => s + c.effPresentSum, 0);
+                            return w > 0 ? Math.min(100, Math.round((e / w) * 1000) / 10) : 0;
+                          })()
+                        )}%
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             ) : (
               <table className="w-full text-xs text-left">
@@ -595,26 +731,31 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                       Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => (
                         <th key={d} className="px-1 py-2.5 text-center font-medium w-6">{fmt(d)}</th>
                       ))}
-                    <th className="px-2.5 py-2.5 text-center">{isBn ? 'কার্য.' : 'Work'}</th>
-                    <th className="px-2.5 py-2.5 text-center">{isBn ? 'উপ.' : 'P'}</th>
-                    <th className="px-2.5 py-2.5 text-center">{isBn ? 'বিলম্ব' : 'L'}</th>
-                    <th className="px-2.5 py-2.5 text-center">{isBn ? 'অনু.' : 'A'}</th>
-                    <th className="px-2.5 py-2.5 text-center">{isBn ? 'ছুটি' : 'LV'}</th>
+                    <th className="px-2 py-2.5 text-center">{isBn ? 'কার্য.' : 'Work'}</th>
+                    <th className="px-2 py-2.5 text-center">{isBn ? 'উপ.' : 'P'}</th>
+                    <th className="px-2 py-2.5 text-center">{isBn ? 'বিলম্ব' : 'L'}</th>
+                    <th className="px-2 py-2.5 text-center">{isBn ? 'অর্ধ.' : 'HD'}</th>
+                    <th className="px-2 py-2.5 text-center">{isBn ? 'অনু.' : 'A'}</th>
+                    <th className="px-2 py-2.5 text-center">{isBn ? 'ছুটি' : 'LV'}</th>
+                    <th className="px-2 py-2.5 text-center">{isBn ? 'অচি.' : 'Unm.'}</th>
                     <th className="px-3 py-2.5 text-right">%</th>
+                    {reportType === 'irregular_absence' && (
+                      <th className="px-2.5 py-2.5 text-center">{isBn ? 'টানা অনু.' : 'Streak'}</th>
+                    )}
                     {reportType === 'stipend_attendance' && stipendThreshold !== null && (
                       <th className="px-3 py-2.5 text-center">{isBn ? 'যোগ্যতা' : 'Eligibility'}</th>
                     )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {(reportType === 'irregular_absence' ? irregularRows : rows).length === 0 ? (
+                  {activeRows.length === 0 ? (
                     <tr>
-                      <td colSpan={40} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={44} className="px-4 py-8 text-center text-slate-500">
                         {isBn ? 'এই ফিল্টারে কোনো তথ্য পাওয়া যায়নি।' : 'No attendance data for selected filter.'}
                       </td>
                     </tr>
                   ) : (
-                    (reportType === 'irregular_absence' ? irregularRows : rows).map((r) => (
+                    activeRows.map((r) => (
                       <tr key={r.personId} className="hover:bg-slate-50/70">
                         <td className="px-3 py-2 font-mono text-slate-600">{fmt(r.code)}</td>
                         <td className="px-3 py-2 font-medium text-slate-900 whitespace-nowrap">{r.name}</td>
@@ -624,20 +765,34 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                             const color =
                               v === 'P' ? 'text-emerald-700' :
                               v === 'L' ? 'text-amber-700' :
+                              v === 'HD' ? 'text-indigo-700 font-medium' :
                               v === 'A' ? 'text-rose-700 font-semibold' :
                               v === 'LV' ? 'text-sky-700' : 'text-slate-300';
                             return <td key={d} className={`px-1 py-2 text-center ${color}`}>{v || '·'}</td>;
                           })}
-                        <td className="px-2.5 py-2 text-center text-slate-600">{fmt(r.workingDays)}</td>
-                        <td className="px-2.5 py-2 text-center text-emerald-700 font-medium">{fmt(r.presentDays)}</td>
-                        <td className="px-2.5 py-2 text-center text-amber-700">{fmt(r.lateDays)}</td>
-                        <td className="px-2.5 py-2 text-center text-rose-700">{fmt(r.absentDays)}</td>
-                        <td className="px-2.5 py-2 text-center text-sky-700">{fmt(r.leaveDays)}</td>
+                        <td className="px-2 py-2 text-center text-slate-600">{fmt(r.workingDays)}</td>
+                        <td className="px-2 py-2 text-center text-emerald-700 font-medium">{fmt(r.presentDays)}</td>
+                        <td className="px-2 py-2 text-center text-amber-700">{fmt(r.lateDays)}</td>
+                        <td className="px-2 py-2 text-center text-indigo-700">{fmt(r.halfDays || 0)}</td>
+                        <td className="px-2 py-2 text-center text-rose-700">{fmt(r.absentDays)}</td>
+                        <td className="px-2 py-2 text-center text-sky-700">{fmt(r.leaveDays)}</td>
+                        <td className="px-2 py-2 text-center text-slate-500">{fmt(r.unmarkedDays)}</td>
                         <td className="px-3 py-2 text-right font-semibold text-slate-900">{fmt(r.percentage)}%</td>
+                        {reportType === 'irregular_absence' && (
+                          <td className="px-2.5 py-2 text-center font-semibold text-rose-700">{fmt(r.consecutiveAbsences)}</td>
+                        )}
                         {reportType === 'stipend_attendance' && stipendThreshold !== null && (
                           <td className="px-3 py-2 text-center">
-                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${r.meetsStipendThreshold ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
-                              {r.meetsStipendThreshold ? (isBn ? 'যোগ্য' : 'Eligible') : isBn ? 'কম' : 'Below'}
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                r.stipendStatus === 'eligible'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : r.stipendStatus === 'incomplete'
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-rose-50 text-rose-700'
+                              }`}
+                            >
+                              {stipendStatusLabel(r.stipendStatus)}
                             </span>
                           </td>
                         )}
@@ -645,6 +800,28 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                     ))
                   )}
                 </tbody>
+                {activeRows.length > 0 && (
+                  <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-slate-900">
+                    <tr>
+                      <td className="px-3 py-2" />
+                      <td className="px-3 py-2">{isBn ? 'মোট / গড়' : 'Total / Avg'}</td>
+                      {reportType === 'monthly_register' &&
+                        Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => (
+                          <td key={d} className="px-1 py-2" />
+                        ))}
+                      <td className="px-2 py-2 text-center">{fmt(activeTotals.work)}</td>
+                      <td className="px-2 py-2 text-center text-emerald-700">{fmt(activeTotals.present)}</td>
+                      <td className="px-2 py-2 text-center text-amber-700">{fmt(activeTotals.late)}</td>
+                      <td className="px-2 py-2 text-center text-indigo-700">{fmt(activeTotals.half)}</td>
+                      <td className="px-2 py-2 text-center text-rose-700">{fmt(activeTotals.absent)}</td>
+                      <td className="px-2 py-2 text-center text-sky-700">{fmt(activeTotals.leave)}</td>
+                      <td className="px-2 py-2 text-center text-slate-600">{fmt(activeTotals.unmarked)}</td>
+                      <td className="px-3 py-2 text-right">{fmt(activeTotals.pct)}%</td>
+                      {reportType === 'irregular_absence' && <td className="px-2.5 py-2" />}
+                      {reportType === 'stipend_attendance' && stipendThreshold !== null && <td className="px-3 py-2" />}
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             )}
           </div>
