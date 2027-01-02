@@ -31,6 +31,7 @@ function verifyAppAsar(asarPath) {
     'electron/preload.cjs',
     'electron/database.cjs',
     'electron/ipcMedia.cjs',
+    'electron/mobileScannerServer.cjs',
     'electron/zktecoAdapter.cjs',
     'electron/attendanceDerivation.cjs',
     'electron/attendanceDeviceManager.cjs',

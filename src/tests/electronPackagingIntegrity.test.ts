@@ -94,6 +94,7 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'ipcMedia.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'mobileScannerServer.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'zktecoAdapter.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'attendanceDerivation.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'attendanceDeviceManager.cjs'), '');
@@ -121,6 +122,7 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'ipcMedia.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'mobileScannerServer.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'zktecoAdapter.cjs'), '');
     fs.writeFileSync(
       path.join(appDir, 'electron', 'attendanceDerivation.cjs'),
@@ -151,6 +153,7 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'ipcMedia.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'mobileScannerServer.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'zktecoAdapter.cjs'), '');
     fs.writeFileSync(
       path.join(appDir, 'electron', 'attendanceDerivation.cjs'),

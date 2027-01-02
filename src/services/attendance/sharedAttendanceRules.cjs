@@ -90,8 +90,21 @@ function normalizeDatePrefix(raw) {
   return undefined;
 }
 
-function isHolidayDate(dateStr, holidays, weeklyHolidays) {
-  const explicit = (holidays || []).find((h) => h.date === dateStr);
+function holidayAppliesToPerson(holiday, personType) {
+  if (!holiday) return false;
+  const scope = holiday.appliesTo || 'all';
+  if (scope === 'all' || !personType) return true;
+  if (personType === 'student') return scope === 'students';
+  if (personType === 'staff') return scope === 'staff';
+  return true;
+}
+
+function isHolidayDate(dateStr, holidays, weeklyHolidays, personType) {
+  const matching = (holidays || []).filter((h) => h.date === dateStr && holidayAppliesToPerson(h, personType));
+  // Prefer a person-specific entry over a generic 'all' entry if both exist on the same date
+  const explicit =
+    matching.find((h) => h.appliesTo && h.appliesTo !== 'all') ||
+    matching[0];
   if (explicit) {
     if (explicit.isWorkingDay) return { isHoliday: false };
     return { isHoliday: true, holidayName: explicit.nameBn || explicit.name };
@@ -257,7 +270,11 @@ function deriveDailyAttendanceFromEvents(params) {
     }
     const prev = deduped[deduped.length - 1];
     const diffMs = new Date(ev.punchedAt).getTime() - new Date(prev.punchedAt).getTime();
-    if (ev.punchState === prev.punchState && diffMs >= 0 && diffMs < dupWindowMs) {
+    const sameLogicalState =
+      ev.punchState === prev.punchState ||
+      (ev.punchState === 255 && (prev.punchState === 0 || prev.punchState === 255)) ||
+      (prev.punchState === 255 && (ev.punchState === 0 || ev.punchState === 255));
+    if (sameLogicalState && diffMs >= 0 && diffMs < dupWindowMs) {
       ignoredDuplicateCount++;
       continue;
     }
@@ -266,8 +283,10 @@ function deriveDailyAttendanceFromEvents(params) {
 
   const explicitIns = deduped.filter((e) => e.punchState === 0 || e.punchState === 3 || e.punchState === 4);
   const explicitOuts = deduped.filter((e) => e.punchState === 1 || e.punchState === 5);
+  const autoPunches = deduped.filter((e) => e.punchState === 255);
 
-  const inEvent = explicitIns[0] || null;
+  // First explicit IN wins; if none, first auto (punchState=255) punch serves as IN
+  const inEvent = explicitIns[0] || autoPunches[0] || null;
   let outEvent = null;
   let isExplicitOut = false;
 
@@ -331,9 +350,28 @@ function deriveDailyAttendanceFromEvents(params) {
 }
 
 /**
+ * Resolves the authoritative daily attendance source from raw events without falsely
+ * attributing QR or Mobile QR scans to a biometric terminal.
+ */
+function deriveDailySourceFromEvents(events) {
+  const list = Array.isArray(events) ? events : [];
+  if (list.some((e) => e.source === 'biometric_live' || e.source === 'biometric_sync')) {
+    return { source: 'biometric', label: 'Biometric Terminal' };
+  }
+  if (list.some((e) => e.source === 'qr_remote')) {
+    return { source: 'qr_mobile', label: 'Mobile QR Scanner' };
+  }
+  if (list.some((e) => e.source === 'qr_camera' || e.source === 'qr_usb')) {
+    const isUsb = list.some((e) => e.source === 'qr_usb');
+    return { source: 'qr', label: isUsb ? 'USB QR Scanner' : 'QR Camera Scanner' };
+  }
+  return { source: 'manual', label: 'Manual Entry' };
+}
+
+/**
  * Computes actual applicable working days between startDate and endDate (inclusive),
  * excluding dates before enrollment/joining, after withdrawal/termination, future dates (capAtDate),
- * and holidays/weeklyHolidays.
+ * and holidays/weeklyHolidays scoped to personType when provided.
  */
 function computeApplicableWorkingDays(params) {
   const {
@@ -344,6 +382,7 @@ function computeApplicableWorkingDays(params) {
     holidays = [],
     weeklyHolidays = [],
     capAtDate,
+    personType,
   } = params;
 
   const effStart =
@@ -363,7 +402,7 @@ function computeApplicableWorkingDays(params) {
 
   while (cursor <= endDt) {
     const ds = getLocalDateString(cursor);
-    if (!isHolidayDate(ds, holidays, weeklyHolidays).isHoliday) {
+    if (!isHolidayDate(ds, holidays, weeklyHolidays, personType).isHoliday) {
       result.push(ds);
     }
     cursor.setDate(cursor.getDate() + 1);
@@ -379,9 +418,11 @@ module.exports = {
   extractHHmmFromIso,
   getLocalDateString,
   normalizeDatePrefix,
+  holidayAppliesToPerson,
   isHolidayDate,
   hasApprovedLeaveOnDate,
   isPersonActiveOnDate,
   deriveDailyAttendanceFromEvents,
+  deriveDailySourceFromEvents,
   computeApplicableWorkingDays,
 };

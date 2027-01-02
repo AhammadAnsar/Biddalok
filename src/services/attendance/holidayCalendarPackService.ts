@@ -69,16 +69,82 @@ const BD_NATIONAL_FIXED_HOLIDAYS = (year: number): Array<Omit<Holiday, 'id'>> =>
   },
 ];
 
+const buildRange = (
+  year: number,
+  month: number,
+  startDay: number,
+  endDay: number,
+  name: string,
+  nameBn: string,
+  appliesTo: 'all' | 'students' | 'staff',
+  packId: string
+): Array<Omit<Holiday, 'id'>> => {
+  const out: Array<Omit<Holiday, 'id'>> = [];
+  for (let d = startDay; d <= endDay; d += 1) {
+    out.push({
+      date: `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`,
+      name,
+      nameBn,
+      type: 'institution',
+      isWorkingDay: false,
+      appliesTo,
+      sourcePackId: `${packId}_${year}`,
+    });
+  }
+  return out;
+};
+
 export const OFFICIAL_HOLIDAY_PACKS: HolidayPackTemplate[] = [
   {
     id: 'bd_national_fixed',
-    nameBn: 'বাংলাদেশ সরকারি জাতীয় ছুটি (নির্ধারিত তারিখ)',
-    nameEn: 'Bangladesh Official National Holidays (Fixed Dates)',
+    nameBn: 'বাংলাদেশ সরকারি জাতীয় ছুটি (নির্ধারিত তারিখ — সকল প্রতিষ্ঠান)',
+    nameEn: 'Bangladesh Official National Holidays (Fixed Dates — All)',
     descriptionBn: '২১ ফেব্রুয়ারি, ২৬ মার্চ, পহেলা বৈশাখ, ১ মে, ১৬ ডিসেম্বর ও ২৫ ডিসেম্বর (চাঁদ দেখা সাপেক্ষে ধর্মীয় ছুটি আলাদাভাবে যোগ করা যাবে)।',
     descriptionEn: 'Feb 21, Mar 26, Apr 14, May 1, Dec 16 & Dec 25 (lunar/religious dates can be added individually).',
     buildEntries: BD_NATIONAL_FIXED_HOLIDAYS,
   },
+  {
+    id: 'bd_secondary_dshe',
+    nameBn: 'মাধ্যমিক ও স্কুল অ্যান্ড কলেজ বার্ষিক ছুটি (মাউশি/DSHE)',
+    nameEn: 'Secondary / School & College Annual Calendar (DSHE)',
+    descriptionBn: 'জাতীয় ছুটি + শিক্ষার্থী-নির্দিষ্ট শীতকালীন অবকাশ (ডিসেম্বর ২১–৩১, শুধু শিক্ষার্থীদের জন্য; অফিস খোলা)।',
+    descriptionEn: 'Fixed national holidays + student-scoped winter recess (Dec 21–31, applies to students only; staff/office remains open).',
+    buildEntries: (year: number) => [
+      ...BD_NATIONAL_FIXED_HOLIDAYS(year),
+      ...buildRange(year, 12, 21, 31, 'Winter Recess (Students)', 'শীতকালীন অবকাশ (শিক্ষার্থী)', 'students', 'bd_secondary_dshe'),
+    ],
+  },
+  {
+    id: 'bd_madrasa_bmeb',
+    nameBn: 'মাদ্রাসা বার্ষিক ছুটির ক্যালেন্ডার (বামাবো/BMEB)',
+    nameEn: 'Madrasa Annual Holiday Calendar (BMEB)',
+    descriptionBn: 'জাতীয় ছুটি + মাদ্রাসা শিক্ষার্থী শীতকালীন অবকাশ (ডিসেম্বর ২২–৩১, শুধু শিক্ষার্থী; চাঁদ দেখা সাপেক্ষে রমজান/ঈদ ছুটি আলাদাভাবে যুক্ত করুন)।',
+    descriptionEn: 'Fixed national holidays + Madrasa student winter recess (Dec 22–31, students only; add lunar Ramadan/Eid dates separately).',
+    buildEntries: (year: number) => [
+      ...BD_NATIONAL_FIXED_HOLIDAYS(year),
+      ...buildRange(year, 12, 22, 31, 'Madrasa Winter Vacation (Students)', 'মাদ্রাসা শীতকালীন অবকাশ (শিক্ষার্থী)', 'students', 'bd_madrasa_bmeb'),
+    ],
+  },
+  {
+    id: 'bd_primary_dpe',
+    nameBn: 'প্রাথমিক বিদ্যালয় বার্ষিক ছুটি (প্রাশিঅ/DPE)',
+    nameEn: 'Primary School Annual Calendar (DPE)',
+    descriptionBn: 'জাতীয় ছুটি + প্রাথমিক বিদ্যালয় শিক্ষার্থী শীতকালীন ছুটি (ডিসেম্বর ২০–৩১, শুধু শিক্ষার্থী)।',
+    descriptionEn: 'Fixed national holidays + Primary student winter vacation (Dec 20–31, students only).',
+    buildEntries: (year: number) => [
+      ...BD_NATIONAL_FIXED_HOLIDAYS(year),
+      ...buildRange(year, 12, 20, 31, 'Primary Winter Vacation (Students)', 'প্রাথমিক শীতকালীন ছুটি (শিক্ষার্থী)', 'students', 'bd_primary_dpe'),
+    ],
+  },
 ];
+
+export function recommendHolidayPackForInstitution(institutionType?: string | null): string {
+  const t = String(institutionType || '').toLowerCase();
+  if (t.includes('madrasa')) return 'bd_madrasa_bmeb';
+  if (t.includes('primary')) return 'bd_primary_dpe';
+  if (t.includes('secondary') || t.includes('school') || t.includes('college')) return 'bd_secondary_dshe';
+  return 'bd_national_fixed';
+}
 
 /**
  * Non-destructively applies a holiday pack for the given year.

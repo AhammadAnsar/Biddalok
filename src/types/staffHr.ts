@@ -20,7 +20,7 @@ export interface StaffAttendanceRecord {
   status: AttendanceStatus;
   inTime?: string; // HH:mm
   outTime?: string; // HH:mm
-  source: 'biometric' | 'manual' | 'bulk';
+  source: 'biometric' | 'manual' | 'bulk' | 'qr' | 'qr_mobile';
   updatedBy: string; // userId or staffId of actor
   correctionReason?: string; // If manually corrected later
   isLate?: boolean;

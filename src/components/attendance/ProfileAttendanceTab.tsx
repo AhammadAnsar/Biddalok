@@ -213,6 +213,7 @@ export const ProfileAttendanceTab: React.FC<ProfileAttendanceTabProps> = ({
             holidays,
             weeklyHolidays: settings.weeklyHolidays,
             capAtDate: today,
+            personType,
           }).filter((d) => isPersonActiveOnDate(personType, personType === 'student' ? student : staff, d))
         : [];
 

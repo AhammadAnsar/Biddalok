@@ -63,10 +63,45 @@ export interface HighestAttendanceRow {
   isIncomplete: boolean;
 }
 
+function shiftCalendarDays(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(y, (m || 1) - 1, (d || 1) + deltaDays);
+  return getLocalDateString(dt);
+}
+
+/**
+ * Resolves absence preset thresholds dynamically using the institution's actual applicable
+ * working days (accounting for configurable weekly holidays and person-scoped annual holidays)
+ * instead of hardcoded 6 / 12 / 22 day assumptions.
+ */
 export function resolveConsecutivePresetThreshold(
   preset: ConsecutiveAbsencePreset,
-  customDays = 3
+  customDays = 3,
+  calendarContext?: {
+    referenceDate?: string;
+    holidays?: Holiday[];
+    weeklyHolidays?: number[];
+    personType?: AttendancePersonType;
+  }
 ): { minWorkingDays: number; lookbackCalendarDays: number; labelBn: string; labelEn: string } {
+  const refDate = calendarContext?.referenceDate || getLocalDateString();
+  const holidays = calendarContext?.holidays || [];
+  const weeklyHolidays = calendarContext?.weeklyHolidays ?? [5, 6];
+  const personType = calendarContext?.personType;
+
+  const countWorkingDaysInLast = (calendarSpan: number): number => {
+    const start = shiftCalendarDays(refDate, -(calendarSpan - 1));
+    const days = computeApplicableWorkingDays({
+      startDate: start,
+      endDate: refDate,
+      holidays,
+      weeklyHolidays,
+      capAtDate: refDate,
+      personType,
+    });
+    return Math.max(1, days.length);
+  };
+
   switch (preset) {
     case '3d':
       return { minWorkingDays: 3, lookbackCalendarDays: 30, labelBn: 'টানা ৩ কার্যদিবস', labelEn: '3 Working Days' };
@@ -74,12 +109,33 @@ export function resolveConsecutivePresetThreshold(
       return { minWorkingDays: 4, lookbackCalendarDays: 30, labelBn: 'টানা ৪ কার্যদিবস', labelEn: '4 Working Days' };
     case '5d':
       return { minWorkingDays: 5, lookbackCalendarDays: 30, labelBn: 'টানা ৫ কার্যদিবস', labelEn: '5 Working Days' };
-    case '1w':
-      return { minWorkingDays: 6, lookbackCalendarDays: 30, labelBn: 'টানা ১ সপ্তাহ (৬ কার্যদিবস)', labelEn: '1 Week (6 Working Days)' };
-    case '15d':
-      return { minWorkingDays: 12, lookbackCalendarDays: 45, labelBn: 'টানা ১৫ দিন (১২ কার্যদিবস)', labelEn: '15 Days (12 Working Days)' };
-    case '1m':
-      return { minWorkingDays: 22, lookbackCalendarDays: 60, labelBn: 'টানা ১ মাস (২২ কার্যদিবস)', labelEn: '1 Month (22 Working Days)' };
+    case '1w': {
+      const wd = countWorkingDaysInLast(7);
+      return {
+        minWorkingDays: wd,
+        lookbackCalendarDays: 30,
+        labelBn: `টানা ১ সপ্তাহ (${wd} কার্যদিবস)`,
+        labelEn: `1 Week (${wd} Working Days)`,
+      };
+    }
+    case '15d': {
+      const wd = countWorkingDaysInLast(15);
+      return {
+        minWorkingDays: wd,
+        lookbackCalendarDays: 45,
+        labelBn: `টানা ১৫ দিন (${wd} কার্যদিবস)`,
+        labelEn: `15 Days (${wd} Working Days)`,
+      };
+    }
+    case '1m': {
+      const wd = countWorkingDaysInLast(30);
+      return {
+        minWorkingDays: wd,
+        lookbackCalendarDays: 60,
+        labelBn: `টানা ১ মাস (${wd} কার্যদিবস)`,
+        labelEn: `1 Month (${wd} Working Days)`,
+      };
+    }
     case 'custom':
     default: {
       const days = Math.max(1, Math.min(180, Math.floor(Number(customDays) || 3)));
@@ -199,6 +255,7 @@ export async function buildConsecutiveAbsenceReport(params: {
   startDate: string;
   endDate: string;
   mode: 'consecutive' | 'total';
+  streakScope?: 'current' | 'historical';
   minThreshold: number;
   students: Student[];
   staff: StaffMember[];
@@ -227,11 +284,20 @@ export async function buildConsecutiveAbsenceReport(params: {
     holidays,
     weeklyHolidays: settings.weeklyHolidays,
     capAtDate: today,
+    personType: params.personType,
   });
 
   if (baseWorkingDays.length === 0) {
     return { rows: [], workingDaysCount: 0 };
   }
+
+  const streakScope = params.streakScope || 'historical';
+  const pickMetric = (streak: ReturnType<typeof evaluateAbsenceStreaks>) =>
+    params.mode === 'consecutive'
+      ? streakScope === 'current'
+        ? streak.currentConsecutiveAbsent
+        : streak.maxConsecutiveAbsent
+      : streak.totalAbsentDays;
 
   if (params.personType === 'student') {
     const rawRows = (await db.studentAttendance
@@ -272,7 +338,7 @@ export async function buildConsecutiveAbsenceReport(params: {
       const statusMap = byStudent.get(st.id) || new Map<string, string>();
       const streak = evaluateAbsenceStreaks(personWorkingDays, statusMap);
 
-      const metric = params.mode === 'consecutive' ? streak.maxConsecutiveAbsent : streak.totalAbsentDays;
+      const metric = pickMetric(streak);
       if (metric < params.minThreshold) continue;
 
       const cls = findClass(st.classId || st.class, params.classes);
@@ -294,7 +360,9 @@ export async function buildConsecutiveAbsenceReport(params: {
 
     out.sort((a, b) =>
       params.mode === 'consecutive'
-        ? b.maxConsecutiveAbsent - a.maxConsecutiveAbsent || b.totalAbsentDays - a.totalAbsentDays
+        ? streakScope === 'current'
+          ? b.currentConsecutiveAbsent - a.currentConsecutiveAbsent || b.maxConsecutiveAbsent - a.maxConsecutiveAbsent
+          : b.maxConsecutiveAbsent - a.maxConsecutiveAbsent || b.totalAbsentDays - a.totalAbsentDays
         : b.totalAbsentDays - a.totalAbsentDays || b.maxConsecutiveAbsent - a.maxConsecutiveAbsent
     );
     return { rows: out, workingDaysCount: baseWorkingDays.length };
@@ -330,7 +398,7 @@ export async function buildConsecutiveAbsenceReport(params: {
       }
     }
     const streak = evaluateAbsenceStreaks(personWorkingDays, statusMap);
-    const metric = params.mode === 'consecutive' ? streak.maxConsecutiveAbsent : streak.totalAbsentDays;
+    const metric = pickMetric(streak);
     if (metric < params.minThreshold) continue;
 
     out.push({
@@ -348,7 +416,9 @@ export async function buildConsecutiveAbsenceReport(params: {
 
   out.sort((a, b) =>
     params.mode === 'consecutive'
-      ? b.maxConsecutiveAbsent - a.maxConsecutiveAbsent || b.totalAbsentDays - a.totalAbsentDays
+      ? streakScope === 'current'
+        ? b.currentConsecutiveAbsent - a.currentConsecutiveAbsent || b.maxConsecutiveAbsent - a.maxConsecutiveAbsent
+        : b.maxConsecutiveAbsent - a.maxConsecutiveAbsent || b.totalAbsentDays - a.totalAbsentDays
       : b.totalAbsentDays - a.totalAbsentDays || b.maxConsecutiveAbsent - a.maxConsecutiveAbsent
   );
   return { rows: out, workingDaysCount: baseWorkingDays.length };
@@ -387,6 +457,7 @@ export async function buildHighestAttendanceReport(params: {
     holidays,
     weeklyHolidays: settings.weeklyHolidays,
     capAtDate: today,
+    personType: params.personType,
   });
 
   if (baseWorkingDays.length === 0) {
@@ -558,4 +629,113 @@ export async function buildHighestAttendanceReport(params: {
   });
 
   return { rows: ranked, workingDaysCount: baseWorkingDays.length };
+}
+
+export type AttendanceReportPeriod = 'daily' | 'weekly' | 'monthly' | 'annual';
+
+export function resolvePeriodDateRange(
+  period: AttendanceReportPeriod,
+  referenceDate: string = getLocalDateString()
+): { startDate: string; endDate: string } {
+  const [y, m, d] = referenceDate.split('-').map(Number);
+  if (period === 'daily') {
+    return { startDate: referenceDate, endDate: referenceDate };
+  }
+  if (period === 'weekly') {
+    return { startDate: shiftCalendarDays(referenceDate, -6), endDate: referenceDate };
+  }
+  if (period === 'monthly') {
+    const ym = `${y}-${String(m || 1).padStart(2, '0')}`;
+    const lastDay = new Date(y, m || 1, 0).getDate();
+    return { startDate: `${ym}-01`, endDate: `${ym}-${String(lastDay).padStart(2, '0')}` };
+  }
+  return { startDate: `${y}-01-01`, endDate: `${y}-12-31` };
+}
+
+/**
+ * Unified Daily / Weekly / Monthly / Annual Attendance Summary Report builder.
+ * Uses the exact same working-day engine, person-scoped holidays, and weighted attendance %
+ * across Dashboard, Student Profile, Staff Profile, Reports, PDF, and Excel.
+ */
+export async function buildPeriodAttendanceSummaryReport(params: {
+  period: AttendanceReportPeriod;
+  referenceDate?: string;
+  personType: AttendancePersonType;
+  students: Student[];
+  staff: StaffMember[];
+  classes: AcademicClass[];
+  sections: AcademicSection[];
+  classId?: string;
+  sectionId?: string;
+  academicSessionId?: string;
+  isBn?: boolean;
+}): Promise<{
+  period: AttendanceReportPeriod;
+  startDate: string;
+  endDate: string;
+  workingDaysCount: number;
+  rows: HighestAttendanceRow[];
+  aggregate: {
+    totalPeople: number;
+    totalPresent: number;
+    totalLate: number;
+    totalHalfDay: number;
+    totalAbsent: number;
+    totalLeave: number;
+    totalUnmarked: number;
+    averageAttendancePct: number;
+  };
+}> {
+  const { startDate, endDate } = resolvePeriodDateRange(params.period, params.referenceDate);
+  const res = await buildHighestAttendanceReport({
+    personType: params.personType,
+    startDate,
+    endDate,
+    students: params.students,
+    staff: params.staff,
+    classes: params.classes,
+    sections: params.sections,
+    classId: params.classId,
+    sectionId: params.sectionId,
+    academicSessionId: params.academicSessionId,
+    minCoveragePct: 0,
+    excludeIncomplete: false,
+    isBn: params.isBn,
+  });
+
+  let totalPresent = 0;
+  let totalLate = 0;
+  let totalHalfDay = 0;
+  let totalAbsent = 0;
+  let totalLeave = 0;
+  let totalUnmarked = 0;
+  let pctSum = 0;
+
+  for (const r of res.rows) {
+    totalPresent += r.presentDays;
+    totalLate += r.lateDays;
+    totalHalfDay += r.halfDays;
+    totalAbsent += r.absentDays;
+    totalLeave += r.leaveDays;
+    totalUnmarked += r.unmarkedDays;
+    pctSum += r.attendancePct;
+  }
+
+  return {
+    period: params.period,
+    startDate,
+    endDate,
+    workingDaysCount: res.workingDaysCount,
+    rows: res.rows,
+    aggregate: {
+      totalPeople: res.rows.length,
+      totalPresent,
+      totalLate,
+      totalHalfDay,
+      totalAbsent,
+      totalLeave,
+      totalUnmarked,
+      averageAttendancePct: res.rows.length > 0 ? Math.round((pctSum / res.rows.length) * 10) / 10 : 0,
+    },
+  };
 }

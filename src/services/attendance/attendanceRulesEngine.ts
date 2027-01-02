@@ -48,9 +48,10 @@ export function normalizeDatePrefix(raw: string | undefined): string | undefined
 export function isHolidayDate(
   dateStr: string,
   holidays: Holiday[],
-  weeklyHolidays: number[]
+  weeklyHolidays: number[],
+  personType?: 'student' | 'staff'
 ): { isHoliday: boolean; holidayName?: string } {
-  return sharedRules.isHolidayDate(dateStr, holidays, weeklyHolidays);
+  return sharedRules.isHolidayDate(dateStr, holidays, weeklyHolidays, personType);
 }
 
 export function hasApprovedLeaveOnDate(
@@ -82,6 +83,16 @@ export function deriveDailyAttendanceFromEvents(params: {
   return sharedRules.deriveDailyAttendanceFromEvents(params) as DerivedDailyAttendance;
 }
 
+export function deriveDailySourceFromEvents(events: AttendanceRawEvent[]): {
+  source: 'biometric' | 'qr' | 'qr_mobile' | 'manual';
+  label: string;
+} {
+  return sharedRules.deriveDailySourceFromEvents(events) as {
+    source: 'biometric' | 'qr' | 'qr_mobile' | 'manual';
+    label: string;
+  };
+}
+
 export function computeApplicableWorkingDays(params: {
   startDate: string;
   endDate: string;
@@ -90,6 +101,7 @@ export function computeApplicableWorkingDays(params: {
   holidays: Holiday[];
   weeklyHolidays: number[];
   capAtDate?: string;
+  personType?: 'student' | 'staff';
 }): string[] {
   return sharedRules.computeApplicableWorkingDays(params);
 }

@@ -11,6 +11,7 @@ let mainWindow;
 const { initDatabase, closeDatabase } = require('./database.cjs');
 const { initMediaIpc } = require('./ipcMedia.cjs');
 const { initAttendanceDeviceIpc, shutdownAttendanceDevices } = require('./attendanceDeviceManager.cjs');
+const { initMobileScannerIpc, shutdownMobileScannerServer } = require('./mobileScannerServer.cjs');
 
 function logStartupError(context, detail) {
   try {
@@ -112,17 +113,20 @@ if (!gotTheLock) {
   });
 
   app.on('before-quit', () => {
+    shutdownMobileScannerServer().catch(() => {});
     shutdownAttendanceDevices().catch(() => {});
     closeDatabase();
   });
 
   app.on('will-quit', () => {
+    shutdownMobileScannerServer().catch(() => {});
     shutdownAttendanceDevices().catch(() => {});
     closeDatabase();
   });
 
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
+      shutdownMobileScannerServer().catch(() => {});
       shutdownAttendanceDevices().catch(() => {});
       closeDatabase();
       app.quit();
@@ -199,6 +203,7 @@ function createWindow() {
   initDatabase(mainWindow);
   initMediaIpc();
   initAttendanceDeviceIpc(mainWindow);
+  initMobileScannerIpc();
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
     mainWindow.focus();

@@ -27,6 +27,7 @@ import {
   createDefaultShiftRule,
   DEFAULT_ATTENDANCE_STUDIO_SETTINGS,
   deriveDailyAttendanceFromEvents,
+  deriveDailySourceFromEvents,
   getLocalDateString,
   hasApprovedLeaveOnDate,
   isHolidayDate,
@@ -648,6 +649,11 @@ export async function ingestRawEventsAndDeriveDaily(
     hostReceivedAt?: string;
     personType?: AttendancePersonType;
     personId?: string;
+    eventId?: string;
+    scannerId?: string;
+    operatorId?: string;
+    sessionId?: string;
+    attendanceScope?: 'gate' | 'class' | 'staff_inout';
   }>,
   context: {
     students: Student[];
@@ -660,7 +666,11 @@ export async function ingestRawEventsAndDeriveDaily(
   assertPermission('attendance:manage');
   if (rawInputs.length === 0) return { inserted: [], duplicates: 0, unknownUsers: 0 };
 
-  const mappings = await db.attendanceDeviceUsers.toArray();
+  const [mappings, shifts, settings] = await Promise.all([
+    db.attendanceDeviceUsers.toArray(),
+    getAttendanceShifts(),
+    getAttendanceStudioSettings(),
+  ]);
   const mapByDeviceUser = new Map<string, AttendanceDeviceUserMap>();
   for (const m of mappings) {
     mapByDeviceUser.set(`${m.deviceId}|${m.deviceUserId}`, m);
@@ -668,6 +678,7 @@ export async function ingestRawEventsAndDeriveDaily(
 
   // Indexed per-key deduplication (zero full-table attendanceRawEvents.toArray() scan!)
   const seenInBatch = new Set<string>();
+  const seenEventIdsInBatch = new Set<string>();
   const nowIso = (context.now || new Date()).toISOString();
   const inserted: AttendanceRawEvent[] = [];
   const duplicateMappedForReconcile: AttendanceRawEvent[] = [];
@@ -686,7 +697,12 @@ export async function ingestRawEventsAndDeriveDaily(
       duplicates++;
       continue;
     }
+    if (inp.eventId && seenEventIdsInBatch.has(inp.eventId)) {
+      duplicates++;
+      continue;
+    }
     seenInBatch.add(idempotencyKey);
+    if (inp.eventId) seenEventIdsInBatch.add(inp.eventId);
 
     const existingHit = await db.attendanceRawEvents
       .where('idempotencyKey')
@@ -704,6 +720,50 @@ export async function ingestRawEventsAndDeriveDaily(
     const mapped = mapByDeviceUser.get(`${inp.deviceId}|${inp.deviceUserId}`);
     const resolvedPersonType = inp.personType || (mapped ? mapped.personType : 'unknown');
     const resolvedPersonId = inp.personId || mapped?.personId;
+    const eventDate = inp.punchedAt.slice(0, 10);
+
+    // Cross-scanner & replay duplicate suppression:
+    // If the same person was already scanned (or same eventId submitted) on the same date
+    // within the shift's duplicatePunchWindowMinutes with the same logical punch state, treat as duplicate.
+    if (resolvedPersonId && (resolvedPersonType === 'student' || resolvedPersonType === 'staff')) {
+      const existingPersonDay = await db.attendanceRawEvents
+        .where('[personId+date]')
+        .equals([resolvedPersonId, eventDate])
+        .toArray();
+      if (inp.eventId && existingPersonDay.some((e) => e.eventId === inp.eventId)) {
+        duplicates++;
+        continue;
+      }
+      const shift = resolveShiftForTarget(
+        shifts,
+        resolvedPersonType,
+        resolvedPersonType === 'student' ? settings.defaultStudentShiftId : settings.defaultStaffShiftId
+      );
+      const dupWindowMs = Math.max(0, Number(shift.duplicatePunchWindowMinutes) || 0) * 60_000;
+      const incomingMs = new Date(inp.punchedAt).getTime();
+      const isCrossScannerDup =
+        dupWindowMs > 0 &&
+        !Number.isNaN(incomingMs) &&
+        existingPersonDay.some((ex) => {
+          if (ex.deviceId === inp.deviceId && ex.punchedAt === inp.punchedAt) return true;
+          // Only suppress cross-device/scanner duplicates within the duplicate window when logical state matches
+          if (ex.deviceId === inp.deviceId && (inp.source === 'biometric_live' || inp.source === 'biometric_sync')) {
+            return false; // Same biometric terminal raw log is kept for raw-event audit & derived dedup
+          }
+          const exMs = new Date(ex.punchedAt).getTime();
+          if (Number.isNaN(exMs)) return false;
+          const sameLogical =
+            ex.punchState === punchState ||
+            (ex.punchState === 255 && (punchState === 0 || punchState === 255)) ||
+            (punchState === 255 && (ex.punchState === 0 || ex.punchState === 255));
+          return sameLogical && Math.abs(incomingMs - exMs) < dupWindowMs;
+        });
+      if (isCrossScannerDup) {
+        duplicates++;
+        continue;
+      }
+    }
+
     if (resolvedPersonType === 'unknown') unknownUsers++;
 
     const ev: AttendanceRawEvent = {
@@ -714,12 +774,17 @@ export async function ingestRawEventsAndDeriveDaily(
       deviceUserId: inp.deviceUserId,
       personType: resolvedPersonType,
       personId: resolvedPersonId,
-      date: inp.punchedAt.slice(0, 10),
+      date: eventDate,
       punchedAt: inp.punchedAt,
       punchState,
       verifyMode: Number(inp.verifyMode) || 0,
       source: inp.source || 'biometric_live',
       hostReceivedAt: inp.hostReceivedAt || nowIso,
+      eventId: inp.eventId,
+      scannerId: inp.scannerId,
+      operatorId: inp.operatorId,
+      sessionId: inp.sessionId,
+      attendanceScope: inp.attendanceScope,
       createdAt: nowIso,
     };
     inserted.push(ev);
@@ -792,7 +857,7 @@ export async function deriveDailyAttendanceForEvents(
       g.personType,
       g.personType === 'student' ? settings.defaultStudentShiftId : settings.defaultStaffShiftId
     );
-    const hol = isHolidayDate(g.date, holidays, settings.weeklyHolidays);
+    const hol = isHolidayDate(g.date, holidays, settings.weeklyHolidays, g.personType);
     const leave = hasApprovedLeaveOnDate(g.personId, g.date, leaves);
 
     const derived = deriveDailyAttendanceFromEvents({
@@ -806,6 +871,11 @@ export async function deriveDailyAttendanceForEvents(
     });
 
     if (derived.status === 'unmarked' || derived.status === 'holiday') continue;
+
+    const sourceInfo = deriveDailySourceFromEvents(dayEvents);
+    const effectiveRecordedBy = context.onlyIfDailyMissing
+      ? `${sourceInfo.label} (Reconciled)`
+      : sourceInfo.label;
 
     if (g.personType === 'student') {
       const stu = studentById.get(g.personId);
@@ -829,10 +899,20 @@ export async function deriveDailyAttendanceForEvents(
         classId: stu.classId || '',
         sectionId: stu.sectionId || 'all',
         date: g.date,
-        status: derived.status === 'late' ? 'late' : derived.status === 'leave' ? 'leave' : derived.status === 'absent' ? 'absent' : 'present',
+        status:
+          derived.status === 'half_day'
+            ? 'half_day'
+            : derived.status === 'late'
+            ? 'late'
+            : derived.status === 'leave'
+            ? 'leave'
+            : derived.status === 'absent'
+            ? 'absent'
+            : 'present',
         inTime: derived.inTime || existing?.inTime,
         outTime: derived.outTime || existing?.outTime,
-        source: 'biometric',
+        source: sourceInfo.source,
+        attendanceScope: dayEvents.find((e) => e.attendanceScope)?.attendanceScope || existing?.attendanceScope,
         isLate: derived.isLate,
         lateMinutes: derived.lateMinutes,
         isEarlyLeave: derived.isEarlyLeave,
@@ -840,7 +920,7 @@ export async function deriveDailyAttendanceForEvents(
         shiftId: shift.id,
         rawEventCount: derived.rawEventCount,
         note: existing?.note || (derived.missingIn ? 'OUT-only punch (missing IN)' : undefined),
-        recordedBy: context.onlyIfDailyMissing ? 'Biometric Reconciliation' : 'Biometric Terminal',
+        recordedBy: effectiveRecordedBy,
         createdAt: existing?.createdAt || nowIso,
         updatedAt: nowIso,
       };
@@ -911,8 +991,8 @@ export async function deriveDailyAttendanceForEvents(
         mappedStatus,
         derived.inTime,
         derived.outTime,
-        'biometric',
-        context.onlyIfDailyMissing ? 'Biometric Reconciliation' : 'Biometric Terminal'
+        sourceInfo.source,
+        effectiveRecordedBy
       );
       await db.staffAttendance.put({
         ...baseRec,
@@ -1096,6 +1176,7 @@ export async function buildMonthlyRegisterReport(params: {
     holidays,
     weeklyHolidays: settings.weeklyHolidays,
     capAtDate: capDate,
+    personType: params.personType,
   });
 
   const rows: MonthlyRegisterRow[] = [];

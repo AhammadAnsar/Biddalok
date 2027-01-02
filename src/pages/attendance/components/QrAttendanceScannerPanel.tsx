@@ -3,17 +3,38 @@ import {
   Camera,
   CameraOff,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Keyboard,
   QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
   Volume2,
   VolumeX,
   XCircle,
 } from 'lucide-react';
-import type { Institution, StaffMember, Student } from '../../../types';
+import { QRCodeSVG } from 'qrcode.react';
+import type {
+  Institution,
+  MobilePairingOffer,
+  MobileScannerSessionRecord,
+  StaffMember,
+  Student,
+} from '../../../types';
 import {
   recordQrAttendanceScan,
   type ResolvedQrPerson,
 } from '../../../services/attendance/qrCredentialService';
+import {
+  approveHostMobileScanner,
+  decodeQrFromVideoFrame,
+  isDesktopMobileHostAvailable,
+  listHostMobileScanners,
+  revokeHostMobileScanner,
+  startHostMobilePairing,
+} from '../../../services/attendance/mobileScannerService';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { toast } from '../../../utils/toast';
 
@@ -70,18 +91,79 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
   const [processing, setProcessing] = useState(false);
   const [feed, setFeed] = useState<ScanFeedItem[]>([]);
 
+  // Mobile QR Scanner Pairing & Multi-Scanner Host Management
+  const [showPairingPanel, setShowPairingPanel] = useState(false);
+  const [pairingOffer, setPairingOffer] = useState<MobilePairingOffer | null>(null);
+  const [pairingBusy, setPairingBusy] = useState(false);
+  const [mobileSessions, setMobileSessions] = useState<MobileScannerSessionRecord[]>([]);
+  const isDesktopHost = isDesktopMobileHostAvailable();
+
   const inputRef = useRef<HTMLInputElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastScannedRef = useRef<{ payload: string; at: number }>({ payload: '', at: 0 });
+
+  const refreshMobileSessions = useCallback(async () => {
+    if (!isDesktopHost || !canManage) return;
+    try {
+      const list = await listHostMobileScanners();
+      setMobileSessions(list);
+    } catch {
+      // ignore transient poll errors
+    }
+  }, [isDesktopHost, canManage]);
+
+  useEffect(() => {
+    if (!showPairingPanel || !isDesktopHost) return;
+    void refreshMobileSessions();
+    const timer = window.setInterval(() => {
+      void refreshMobileSessions();
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [showPairingPanel, isDesktopHost, refreshMobileSessions]);
+
+  const handleStartMobilePairing = async () => {
+    setShowPairingPanel(true);
+    if (!isDesktopHost) return;
+    setPairingBusy(true);
+    try {
+      const offer = await startHostMobilePairing();
+      setPairingOffer(offer);
+      await refreshMobileSessions();
+    } catch (err: any) {
+      toast.error(err?.message || (isBn ? 'পেয়ারিং QR তৈরি করা যায়নি' : 'Failed to start mobile scanner pairing'));
+    } finally {
+      setPairingBusy(false);
+    }
+  };
+
+  const handleApproveScanner = async (scannerId: string) => {
+    try {
+      await approveHostMobileScanner(scannerId);
+      toast.success(isBn ? 'মোবাইল স্ক্যানার অনুমোদিত হয়েছে' : 'Mobile scanner approved');
+      await refreshMobileSessions();
+    } catch (err: any) {
+      toast.error(err?.message || 'Approval failed');
+    }
+  };
+
+  const handleRevokeScanner = async (scannerId: string) => {
+    try {
+      await revokeHostMobileScanner(scannerId);
+      toast.success(isBn ? 'মোবাইল স্ক্যানার বিচ্ছিন্ন/বাতিল করা হয়েছে' : 'Mobile scanner disconnected/revoked');
+      await refreshMobileSessions();
+    } catch (err: any) {
+      toast.error(err?.message || 'Revoke failed');
+    }
+  };
 
   const processPayload = useCallback(
     async (raw: string, source: 'qr_camera' | 'qr_usb') => {
       const trimmed = raw.trim();
       if (!trimmed || !canManage) return;
 
-      // Cooldown 2.5s for identical camera frames to avoid rapid double triggers
       const nowMs = Date.now();
       if (
         source === 'qr_camera' &&
@@ -114,6 +196,8 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
             invalid_format: { bn: 'অবৈধ QR ফরম্যাট', en: 'Invalid QR format' },
             wrong_institution: { bn: 'ভিন্ন প্রতিষ্ঠানের আইডি কার্ড', en: 'ID card belongs to another institution' },
             revoked: { bn: 'এই আইডি কার্ডটি বাতিল (Revoked) করা হয়েছে', en: 'This ID card token has been revoked' },
+            inactive_person: { bn: 'নিষ্ক্রিয় বা বদলি শিক্ষার্থী/স্টাফ', en: 'Inactive or withdrawn person' },
+            ambiguous: { bn: 'একাধিক মিল পাওয়া গেছে — ভার্সনড কার্ড ব্যবহার করুন', en: 'Ambiguous ID — use versioned QR card' },
             not_found: { bn: 'ডাটাবেজে কোনো শিক্ষার্থী বা স্টাফ পাওয়া যায়নি', en: 'No matching student or staff found' },
           };
           const msg = reasonMap[res.reason || 'not_found']?.[isBn ? 'bn' : 'en'] || 'Scan rejected';
@@ -183,19 +267,10 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
       );
       return;
     }
-    const BarcodeDetectorCtor = (window as any).BarcodeDetector;
-    if (!BarcodeDetectorCtor) {
-      setCameraError(
-        isBn
-          ? 'এই ব্রাউজারে বিল্ট-ইন ক্যামেরা QR ডিকোডার সমর্থিত নয়। USB QR স্ক্যানার (Keyboard Wedge) সরাসরি ব্যবহার করুন।'
-          : 'Built-in camera BarcodeDetector is not supported in this runtime. Use a USB QR scanner directly.'
-      );
-      return;
-    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
+        video: { facingMode: { ideal: 'environment' } },
         audio: false,
       });
       streamRef.current = stream;
@@ -204,26 +279,29 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
         await videoRef.current.play();
       }
       setCameraActive(true);
-      const detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
+      const BarcodeDetectorCtor = (window as any).BarcodeDetector;
+      const nativeDetector = BarcodeDetectorCtor ? new BarcodeDetectorCtor({ formats: ['qr_code'] }) : null;
 
-      const tick = async () => {
-        if (!streamRef.current || !videoRef.current) return;
-        try {
-          if (videoRef.current.readyState >= 2) {
-            const codes = await detector.detect(videoRef.current);
-            if (Array.isArray(codes) && codes.length > 0 && codes[0]?.rawValue) {
-              void processPayload(codes[0].rawValue, 'qr_camera');
+      let lastTick = 0;
+      const tick = async (ts: number) => {
+        if (!streamRef.current || !videoRef.current || !canvasRef.current) return;
+        if (ts - lastTick >= 180) {
+          lastTick = ts;
+          try {
+            const decoded = await decodeQrFromVideoFrame(videoRef.current, canvasRef.current, nativeDetector);
+            if (decoded) {
+              void processPayload(decoded, 'qr_camera');
             }
+          } catch {
+            // Ignore transient frame decode errors
           }
-        } catch {
-          // Ignore transient frame decode errors
         }
-        rafRef.current = requestAnimationFrame(() => {
-          void tick();
+        rafRef.current = requestAnimationFrame((nextTs) => {
+          void tick(nextTs);
         });
       };
-      rafRef.current = requestAnimationFrame(() => {
-        void tick();
+      rafRef.current = requestAnimationFrame((nextTs) => {
+        void tick(nextTs);
       });
     } catch (err: any) {
       stopCamera();
@@ -265,7 +343,7 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
             <QrCode className="w-4 h-4 text-indigo-600" />
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                {isBn ? 'QR কোড হাজিরা স্ক্যানার (USB / ওয়েবক্যাম)' : 'QR Code Attendance Scanner (USB / Webcam)'}
+                {isBn ? 'QR কোড হাজিরা স্ক্যানার (USB / ওয়েবক্যাম / মোবাইল)' : 'QR Code Attendance Scanner (USB / Webcam / Mobile)'}
               </h3>
               <p className="text-xs text-slate-500">
                 {isBn
@@ -275,7 +353,24 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
             </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={handleStartMobilePairing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>{isBn ? 'মোবাইল স্ক্যানার সংযুক্ত করুন' : 'Connect Mobile Scanner'}</span>
+            </button>
+            <a
+              href="#/mobile-scanner"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>{isBn ? 'মোবাইল ভিউ' : 'Mobile View'}</span>
+            </a>
             <select
               value={scanMode}
               onChange={(e) => setScanMode(e.target.value as 'auto' | 'in' | 'out')}
@@ -296,6 +391,152 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
           </div>
         </div>
 
+        {/* Mobile Scanner Pairing & Multi-Scanner Host Management Panel */}
+        {showPairingPanel && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                <h4 className="text-xs font-bold text-emerald-950">
+                  {isBn
+                    ? 'মোবাইল QR স্ক্যানার পেয়ারিং ও সংযুক্ত ডিভাইস নিয়ন্ত্রণ'
+                    : 'Mobile QR Scanner Pairing & Connected Device Control'}
+                </h4>
+              </div>
+              <div className="flex items-center gap-2">
+                {isDesktopHost && (
+                  <button
+                    type="button"
+                    disabled={pairingBusy}
+                    onClick={handleStartMobilePairing}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${pairingBusy ? 'animate-spin' : ''}`} />
+                    <span>{isBn ? 'নতুন QR তৈরি' : 'New Pairing QR'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowPairingPanel(false)}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  {isBn ? 'লুকান' : 'Hide'}
+                </button>
+              </div>
+            </div>
+
+            {!isDesktopHost ? (
+              <div className="text-xs text-slate-700 bg-white border border-slate-200 rounded-lg p-3 space-y-1.5">
+                <p className="font-semibold">
+                  {isBn
+                    ? 'ডেস্কটপ-কানেক্টেড LAN পেয়ারিংয়ের জন্য Biddalok Windows Desktop অ্যাপ প্রয়োজন।'
+                    : 'Desktop-connected LAN pairing requires the Biddalok Windows Desktop app.'}
+                </p>
+                <p className="text-slate-500">
+                  {isBn
+                    ? 'ওয়েব/PWA মোডে যেকোনো Android বা iOS ফোনে সরাসরি "#/mobile-scanner" খুলে স্ট্যান্ডঅ্যালোন মোবাইল স্ক্যানার হিসেবে ব্যবহার করতে পারবেন (HTTPS-এ ক্যামেরা অটো কাজ করবে)।'
+                    : 'In Web/PWA mode, open "#/mobile-scanner" directly on any Android/iOS smartphone for Standalone Mobile Scanner mode (camera requires HTTPS).'}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                {pairingOffer && (
+                  <div className="bg-white border border-emerald-200 rounded-xl p-3.5 flex flex-col items-center text-center space-y-2">
+                    <QRCodeSVG value={pairingOffer.scannerUrl} size={156} level="M" includeMargin />
+                    <div className="text-[11px] font-bold text-slate-800">
+                      {isBn ? 'এককালীন পেয়ারিং QR (৫ মিনিট মেয়াদ)' : 'Single-Use Pairing QR (5 min TTL)'}
+                    </div>
+                    <div className="text-[10px] text-slate-500 font-mono break-all">
+                      {pairingOffer.hostUrl}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(pairingOffer.scannerUrl);
+                        toast.success(isBn ? 'স্ক্যানার লিংক কপি হয়েছে' : 'Scanner URL copied');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                    >
+                      <Copy className="w-3 h-3" />
+                      <span>{isBn ? 'লিংক কপি' : 'Copy Link'}</span>
+                    </button>
+                    {!pairingOffer.isHttps && (
+                      <p className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-1.5 text-left">
+                        {isBn
+                          ? 'দ্রষ্টব্য: লোকাল Wi-Fi HTTP-তে মোবাইল ব্রাউজার ক্যামেরা ব্লক করতে পারে। ক্যামেরার জন্য HTTPS (TLS) ব্যবহার করুন অথবা স্ট্যান্ডঅ্যালোন PWA / USB ইনপুট ব্যবহার করুন।'
+                          : 'Note: Mobile browsers restrict camera access on plain HTTP LAN URLs. Configure TLS (HTTPS) for LAN camera scanning, or use Standalone HTTPS PWA / USB input.'}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                  <div className="text-xs font-bold text-slate-800">
+                    {isBn
+                      ? `সংযুক্ত ও অনুমোদনের অপেক্ষায় থাকা মোবাইল স্ক্যানার (${toBengaliNumber(mobileSessions.length)})`
+                      : `Paired & Pending Mobile Scanners (${mobileSessions.length})`}
+                  </div>
+                  {mobileSessions.length === 0 ? (
+                    <div className="text-xs text-slate-500 py-6 text-center">
+                      {isBn
+                        ? 'এখনো কোনো মোবাইল স্ক্যানার সংযুক্ত হয়নি। বামের QR কোড ফোন দিয়ে স্ক্যান করুন।'
+                        : 'No mobile scanners connected yet. Scan the pairing QR on the left with a smartphone.'}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {mobileSessions.map((s) => (
+                        <div key={s.scannerId} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div>
+                            <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                              <span>{s.deviceName}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  s.status === 'approved'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : s.status === 'pending_approval'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {s.status}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500">
+                              {isBn ? 'সফল স্ক্যান' : 'Scans'}: {s.successfulScans} • {isBn ? 'পেন্ডিং' : 'Pending'}: {s.pendingCount} •{' '}
+                              {isBn ? 'সর্বশেষ' : 'Last'}: {new Date(s.lastActivityAt).toLocaleTimeString()}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {s.status === 'pending_approval' && (
+                              <button
+                                type="button"
+                                onClick={() => handleApproveScanner(s.scannerId)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer"
+                              >
+                                {isBn ? 'অনুমোদন করুন' : 'Approve'}
+                              </button>
+                            )}
+                            {s.status !== 'revoked' && (
+                              <button
+                                type="button"
+                                onClick={() => handleRevokeScanner(s.scannerId)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{isBn ? 'বিচ্ছিন্ন' : 'Revoke'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* USB HID / Manual QR Input */}
           <form onSubmit={handleUsbSubmit} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
@@ -314,64 +555,60 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                 type="text"
                 value={usbInput}
                 onChange={(e) => setUsbInput(e.target.value)}
-                placeholder={isBn ? 'BDLK:1:... অথবা শিক্ষার্থী/স্টাফ আইডি' : 'BDLK:1:... or Student/Staff ID'}
-                className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-mono"
-                autoFocus
+                placeholder={isBn ? 'BDLK:2:... বা আইডি স্ক্যান করুন' : 'Scan BDLK:2:... or ID'}
+                className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white font-mono"
+                autoComplete="off"
               />
               <button
                 type="submit"
                 disabled={processing || !usbInput.trim()}
                 className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
-                {isBn ? 'নথিভুক্ত করুন' : 'Record'}
+                {isBn ? 'জমা দিন' : 'Record'}
               </button>
             </div>
           </form>
 
-          {/* Webcam QR Scanner */}
+          {/* Webcam QR Scanner (Native BarcodeDetector + Bundled jsQR Fallback) */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
-                <Camera className="w-4 h-4 text-indigo-600" />
-                <span>{isBn ? 'ওয়েবক্যাম QR স্ক্যানার' : 'Webcam QR Scanner'}</span>
+                <Camera className="w-4 h-4 text-emerald-600" />
+                <span>{isBn ? 'ক্যামেরা QR স্ক্যানার (অফলাইন ডিকোডারসহ)' : 'Camera QR Scanner (Bundled Offline Decoder)'}</span>
               </div>
               {cameraActive ? (
                 <button
                   type="button"
                   onClick={stopCamera}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer"
                 >
                   <CameraOff className="w-3.5 h-3.5" />
-                  <span>{isBn ? 'ক্যামেরা বন্ধ করুন' : 'Stop Camera'}</span>
+                  <span>{isBn ? 'ক্যামেরা বন্ধ' : 'Stop Camera'}</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={startCamera}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                 >
                   <Camera className="w-3.5 h-3.5" />
-                  <span>{isBn ? 'ক্যামেরা চালু করুন' : 'Start Camera'}</span>
+                  <span>{isBn ? 'ক্যামেরা চালু' : 'Start Camera'}</span>
                 </button>
               )}
             </div>
 
             {cameraError && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                 {cameraError}
               </div>
             )}
 
-            <div className="relative rounded-lg overflow-hidden bg-slate-900 h-44 flex items-center justify-center">
-              <video
-                ref={videoRef}
-                muted
-                playsInline
-                className={`w-full h-full object-cover ${cameraActive ? 'block' : 'hidden'}`}
-              />
+            <div className="relative rounded-lg overflow-hidden bg-slate-900 aspect-video max-h-52 flex items-center justify-center">
+              <video ref={videoRef} playsInline muted className={`w-full h-full object-cover ${cameraActive ? '' : 'hidden'}`} />
+              <canvas ref={canvasRef} className="hidden" />
               {!cameraActive && (
                 <span className="text-xs text-slate-400">
-                  {isBn ? 'ক্যামেরা বন্ধ আছে' : 'Camera is off'}
+                  {isBn ? 'ক্যামেরা চালু করতে উপরের বোতামে ক্লিক করুন' : 'Click Start Camera to scan ID cards'}
                 </span>
               )}
             </div>
@@ -379,23 +616,29 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
         </div>
       </div>
 
-      {/* Live QR Scan Feed */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-4 py-2.5 border-b border-slate-200 text-xs font-semibold text-slate-700">
+      {/* Live Scan Feed */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+        <div className="text-xs font-bold text-slate-700">
           {isBn
             ? `সাম্প্রতিক QR স্ক্যান (${toBengaliNumber(feed.length)})`
             : `Recent QR Scans (${feed.length})`}
         </div>
         {feed.length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-400">
-            {isBn ? 'এখনও কোনো QR স্ক্যান করা হয়নি।' : 'No QR scans recorded in this session yet.'}
+          <div className="text-xs text-slate-400 py-4 text-center">
+            {isBn ? 'এখনো কোনো QR কার্ড স্ক্যান করা হয়নি।' : 'No QR cards scanned yet.'}
           </div>
         ) : (
-          <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+          <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
             {feed.map((item) => (
-              <div key={item.id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+              <div key={item.id} className="py-2 flex items-center justify-between gap-3 text-xs">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  {item.status === 'ok' ? (
+                  {item.person?.photo ? (
+                    <img
+                      src={item.person.photo}
+                      alt={item.person.displayName}
+                      className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : item.status === 'ok' ? (
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   ) : item.status === 'duplicate' ? (
                     <CheckCircle2 className="w-4 h-4 text-amber-500 shrink-0" />
@@ -403,22 +646,28 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                     <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
                   )}
                   <div className="min-w-0">
-                    <div className="font-semibold text-slate-900 truncate">
-                      {item.person
-                        ? `${item.person.displayName} (${item.person.code})`
-                        : item.message}
-                    </div>
-                    <div className="text-[11px] text-slate-500 truncate">
-                      {item.person ? item.message : ''}
+                    {item.person && (
+                      <div className="font-bold text-slate-900 truncate">
+                        {item.person.displayName}{' '}
+                        <span className="font-normal text-slate-500">
+                          ({item.person.code} • {item.person.personType === 'student' ? (isBn ? 'শিক্ষার্থী' : 'Student') : isBn ? 'স্টাফ' : 'Staff'})
+                        </span>
+                      </div>
+                    )}
+                    <div
+                      className={
+                        item.status === 'error'
+                          ? 'text-rose-700'
+                          : item.status === 'duplicate'
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                      }
+                    >
+                      {item.message}
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0 font-mono text-[11px] text-slate-500">
-                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                    {item.source === 'qr_camera' ? 'QR Camera' : 'QR USB'}
-                  </span>
-                  <span>{item.time}</span>
-                </div>
+                <span className="text-[11px] font-mono text-slate-400 shrink-0">{item.time}</span>
               </div>
             ))}
           </div>

@@ -92,7 +92,12 @@ export const DashboardAttendanceSummary: React.FC<DashboardAttendanceSummaryProp
         leaveRequests: [] as LeaveRequest[],
         settings: DEFAULT_ATTENDANCE_STUDIO_SETTINGS,
       };
-      const holidayCheck = isHolidayDate(today, holidays, settings.weeklyHolidays);
+      const studentHolidayCheck = isHolidayDate(today, holidays, settings.weeklyHolidays, 'student');
+      const staffHolidayCheck = isHolidayDate(today, holidays, settings.weeklyHolidays, 'staff');
+      const holidayCheck =
+        studentHolidayCheck.isHoliday && staffHolidayCheck.isHoliday
+          ? studentHolidayCheck
+          : { isHoliday: false, holidayName: studentHolidayCheck.holidayName || staffHolidayCheck.holidayName };
 
       // Student summary (strictly active students eligible on today's date)
       const eligibleStudents = students.filter(

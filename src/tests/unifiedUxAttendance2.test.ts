@@ -69,9 +69,14 @@ describe('Unified UX, Admission & Attendance Studio 2.0 — Core Regression Suit
       expect(resolveConsecutivePresetThreshold('3d').minWorkingDays).toBe(3);
       expect(resolveConsecutivePresetThreshold('4d').minWorkingDays).toBe(4);
       expect(resolveConsecutivePresetThreshold('5d').minWorkingDays).toBe(5);
-      expect(resolveConsecutivePresetThreshold('1w').minWorkingDays).toBe(6);
-      expect(resolveConsecutivePresetThreshold('15d').minWorkingDays).toBe(12);
-      expect(resolveConsecutivePresetThreshold('1m').minWorkingDays).toBe(22);
+      // Dynamic working-day presets reflect actual applicable working days (default Fri/Sat off -> 5 in 7d)
+      const oneWeek = resolveConsecutivePresetThreshold('1w', 3, { referenceDate: '2026-06-20', weeklyHolidays: [5, 6] });
+      expect(oneWeek.minWorkingDays).toBe(5);
+      const fifteenDays = resolveConsecutivePresetThreshold('15d', 3, { referenceDate: '2026-06-20', weeklyHolidays: [5, 6] });
+      expect(fifteenDays.minWorkingDays).toBe(10);
+      const oneMonth = resolveConsecutivePresetThreshold('1m', 3, { referenceDate: '2026-06-20', weeklyHolidays: [5, 6] });
+      expect(oneMonth.minWorkingDays).toBeGreaterThanOrEqual(20);
+      expect(oneMonth.minWorkingDays).toBeLessThanOrEqual(23);
       expect(resolveConsecutivePresetThreshold('custom', 9).minWorkingDays).toBe(9);
     });
   });

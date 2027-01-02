@@ -214,5 +214,67 @@ describe('Institution profile confirmation persists across restarts (electron/da
     (DatabaseProvider as any).saveSettings = origSave;
     (DatabaseProvider as any).getSettings = origGet;
   });
+
+  it('persists confirmed institution profile across a true SQLite cold restart (closeDatabase -> re-initDatabase from disk)', () => {
+    const setup = handlers.get('auth:setup')!;
+    const invoke = handlers.get('db:invoke')!;
+    const pass = ['Cold', 'Restart', 'Profile', '2027'].join('-');
+    const { token } = setup(validEvent, 'headmaster', pass);
+
+    const confirmed = {
+      id: 'inst_cold_restart',
+      name: 'Cold Restart High School',
+      nameBn: 'কোল্ড রিস্টার্ট উচ্চ বিদ্যালয়',
+      eiin: '109988',
+      mobile: '01711000000',
+      institutionType: 'secondary',
+      institutionSubtype: 'mpo',
+      institutionProfileConfirmed: true,
+      institutionProfileConfirmedAt: '2027-01-02T10:00:00.000Z',
+    };
+    const writeRes = invoke(
+      validEvent,
+      'insertOrReplace',
+      'system_settings',
+      { key: 'institution', value: JSON.stringify(confirmed) },
+      token
+    );
+    expect(writeRes.success).toBe(true);
+
+    // Close SQLite DB handle completely and re-initialize fresh from disk
+    const dbModulePath = path.resolve(process.cwd(), 'electron/database.cjs');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const firstMod = require(dbModulePath);
+    firstMod.closeDatabase();
+
+    delete require.cache[dbModulePath];
+    handlers.clear();
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const freshMod = require(dbModulePath);
+    freshMod.initDatabase({});
+
+    // Re-login after cold restart and verify both public branding and authenticated full institution
+    const freshLogin = handlers.get('auth:login')!;
+    const freshInvoke = handlers.get('db:invoke')!;
+
+    const preLoginPublic = readInstitution(freshInvoke);
+    expect(preLoginPublic.institutionType).toBe('secondary');
+    expect(preLoginPublic.institutionSubtype).toBe('mpo');
+    expect(preLoginPublic.institutionProfileConfirmed).toBe(true);
+    expect(needsInstitutionProfileConfirmation(preLoginPublic)).toBe(false);
+
+    const relog = freshLogin(validEvent, 'headmaster', pass);
+    expect(relog.success).toBe(true);
+
+    const postRestartFull = readInstitution(freshInvoke, relog.token);
+    expect(postRestartFull.institutionType).toBe('secondary');
+    expect(postRestartFull.institutionSubtype).toBe('mpo');
+    expect(postRestartFull.institutionProfileConfirmed).toBe(true);
+    expect(postRestartFull.mobile).toBe('01711000000');
+    expect(needsInstitutionProfileConfirmation(postRestartFull)).toBe(false);
+
+    freshMod.closeDatabase();
+  });
 });
+
 

@@ -15,9 +15,11 @@ import {
 } from '../../../services/attendance/attendanceStudioService';
 import {
   printStaffAttendanceBook,
+  printStudentAnnualAttendanceBook,
   printStudentHajiraKhata,
   type BookFillMode,
   type BookPaperSize,
+  type StaffRegisterCategory,
 } from '../../../services/attendance/attendanceBookPrintService';
 import { canonicalDb as db } from '../../../db/canonicalClient';
 import type { StaffAttendanceRecord } from '../../../types/staffHr';
@@ -45,10 +47,13 @@ export const AttendanceBookStudioPanel: React.FC<AttendanceBookStudioPanelProps>
   settings,
 }) => {
   const [bookType, setBookType] = useState<'student_khata' | 'staff_book'>('student_khata');
+  const [studentBookScope, setStudentBookScope] = useState<'monthly' | 'annual'>('monthly');
+  const [studentBookYear, setStudentBookYear] = useState(() => new Date().getFullYear());
   const [yearMonth, setYearMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [staffBookYear, setStaffBookYear] = useState(() => new Date().getFullYear());
   const [staffMonthScope, setStaffMonthScope] = useState<'single' | 'full_year'>('single');
   const [staffSingleMonth, setStaffSingleMonth] = useState(() => new Date().getMonth() + 1);
+  const [staffCategory, setStaffCategory] = useState<StaffRegisterCategory>('all');
   const [classId, setClassId] = useState<string>(classes[0]?.id || 'all');
   const [sectionId, setSectionId] = useState<string>('all');
   const [academicSessionId, setAcademicSessionId] = useState<string>('all');
@@ -64,6 +69,45 @@ export const AttendanceBookStudioPanel: React.FC<AttendanceBookStudioPanelProps>
     setBusy(true);
     try {
       const holidays = await getHolidays();
+      const classObj = classes.find((c) => c.id === classId) || null;
+      const sectionObj = sections.find((s) => s.id === sectionId) || null;
+
+      if (studentBookScope === 'annual') {
+        const monthlyRowsByMonth: Record<number, Awaited<ReturnType<typeof buildMonthlyRegisterReport>>['rows']> = {};
+        if (fillMode !== 'fully_blank') {
+          for (let m = 1; m <= 12; m += 1) {
+            const ym = `${studentBookYear}-${String(m).padStart(2, '0')}`;
+            const res = await buildMonthlyRegisterReport({
+              personType: 'student',
+              yearMonth: ym,
+              students,
+              staff,
+              classId,
+              sectionId,
+              academicSessionId,
+            });
+            monthlyRowsByMonth[m] = res.rows;
+          }
+        }
+
+        printStudentAnnualAttendanceBook({
+          institution,
+          isBn,
+          year: studentBookYear,
+          classObj,
+          sectionObj,
+          monthlyRowsByMonth,
+          holidays,
+          weeklyHolidays: settings.weeklyHolidays,
+          fillMode,
+          blankRowCount: blankRows,
+          paperSize: studentPaper,
+          includeCover,
+          includeHolidayPage,
+        });
+        return;
+      }
+
       let rows: Awaited<ReturnType<typeof buildMonthlyRegisterReport>>['rows'] = [];
       if (fillMode !== 'fully_blank') {
         const res = await buildMonthlyRegisterReport({
@@ -77,9 +121,6 @@ export const AttendanceBookStudioPanel: React.FC<AttendanceBookStudioPanelProps>
         });
         rows = res.rows;
       }
-
-      const classObj = classes.find((c) => c.id === classId) || null;
-      const sectionObj = sections.find((s) => s.id === sectionId) || null;
 
       printStudentHajiraKhata({
         institution,
@@ -147,6 +188,7 @@ export const AttendanceBookStudioPanel: React.FC<AttendanceBookStudioPanelProps>
         year: staffBookYear,
         months,
         staffList: activeStaff,
+        staffCategory,
         holidays,
         weeklyHolidays: settings.weeklyHolidays,
         fillMode,
@@ -205,15 +247,42 @@ export const AttendanceBookStudioPanel: React.FC<AttendanceBookStudioPanelProps>
 
       {bookType === 'student_khata' ? (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">{isBn ? 'মাস ও সাল' : 'Month & Year'}</label>
-              <input
-                type="month"
-                value={yearMonth}
-                onChange={(e) => setYearMonth(e.target.value)}
+              <label className="block font-semibold text-slate-700 mb-1">{isBn ? 'বইয়ের ধরন' : 'Book Scope'}</label>
+              <select
+                value={studentBookScope}
+                onChange={(e) => setStudentBookScope(e.target.value as 'monthly' | 'annual')}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-              />
+              >
+                <option value="monthly">{isBn ? 'মাসিক হাজিরা খাতা' : 'Monthly Register'}</option>
+                <option value="annual">{isBn ? 'সম্পূর্ণ বার্ষিক বহি (১২ মাস)' : 'Complete Annual Book (12 Months)'}</option>
+              </select>
+            </div>
+            <div>
+              {studentBookScope === 'monthly' ? (
+                <>
+                  <label className="block font-semibold text-slate-700 mb-1">{isBn ? 'মাস ও সাল' : 'Month & Year'}</label>
+                  <input
+                    type="month"
+                    value={yearMonth}
+                    onChange={(e) => setYearMonth(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </>
+              ) : (
+                <>
+                  <label className="block font-semibold text-slate-700 mb-1">{isBn ? 'শিক্ষাবর্ষ / সাল' : 'Academic Year'}</label>
+                  <input
+                    type="number"
+                    min={2020}
+                    max={2040}
+                    value={studentBookYear}
+                    onChange={(e) => setStudentBookYear(Number(e.target.value) || new Date().getFullYear())}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </>
+              )}
             </div>
             <div>
               <label className="block font-semibold text-slate-700 mb-1">{isBn ? 'শ্রেণি' : 'Class'}</label>
@@ -364,6 +433,16 @@ export const AttendanceBookStudioPanel: React.FC<AttendanceBookStudioPanelProps>
           </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700">
+            <select
+              aria-label={isBn ? 'রেজিস্টারের ধরন' : 'Register Type'}
+              value={staffCategory}
+              onChange={(e) => setStaffCategory(e.target.value as StaffRegisterCategory)}
+              className="px-3 py-2 border border-slate-300 rounded-lg font-semibold"
+            >
+              <option value="all">{isBn ? 'যৌথ রেজিস্টার (শিক্ষক ও কর্মচারী)' : 'Joint Register (Teachers & Staff)'}</option>
+              <option value="teachers">{isBn ? 'শুধু শিক্ষক হাজিরা বহি' : 'Teachers Only Register'}</option>
+              <option value="staff">{isBn ? 'শুধু কর্মচারী হাজিরা বহি' : 'Non-Teaching Staff Only Register'}</option>
+            </select>
             <select
               value={fillMode}
               onChange={(e) => setFillMode(e.target.value as BookFillMode)}
