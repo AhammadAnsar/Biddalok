@@ -95,11 +95,13 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     );
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'ipcMedia.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'localTlsCertManager.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'mobileScannerServer.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'zktecoAdapter.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'attendanceDerivation.cjs'), '');
@@ -129,11 +131,13 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     );
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'ipcMedia.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'localTlsCertManager.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'mobileScannerServer.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'zktecoAdapter.cjs'), '');
     fs.writeFileSync(
@@ -165,6 +169,7 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     );
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.css'), 'body{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'mobile-ok.js'), 'console.log(2);');
@@ -172,6 +177,7 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'ipcMedia.cjs'), '');
+    fs.writeFileSync(path.join(appDir, 'electron', 'localTlsCertManager.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'mobileScannerServer.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'zktecoAdapter.cjs'), '');
     fs.writeFileSync(

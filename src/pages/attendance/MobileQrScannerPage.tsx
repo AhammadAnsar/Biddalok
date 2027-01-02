@@ -177,6 +177,21 @@ export const MobileQrScannerPage: React.FC = () => {
   const autoCameraAttemptedRef = useRef(false);
   const hidBufferRef = useRef<{ buf: string; lastTs: number }>({ buf: '', lastTs: 0 });
 
+  // Stable refs prevent reactive sync loops and stale closures in continuous camera scanning
+  const trustedSessionRef = useRef<PersistentTrustedScannerSession | null>(trustedSession);
+  trustedSessionRef.current = trustedSession;
+  const connectionModeRef = useRef<ConnectionMode>(connectionMode);
+  connectionModeRef.current = connectionMode;
+  const isBnRef = useRef<boolean>(isBn);
+  isBnRef.current = isBn;
+  const handleDecodedPayloadRef = useRef<(raw: string) => Promise<void>>(async () => {});
+  const stopCameraRef = useRef<() => void>(() => {});
+  const retryAttemptRef = useRef<number>(0);
+  const syncTimerRef = useRef<number | null>(null);
+
+  const [offlinePwaReady, setOfflinePwaReady] = useState(false);
+  const [hostRecoveryUrl, setHostRecoveryUrl] = useState('');
+
   const isTrustedMode = Boolean(trustedSession);
   const isSecure = typeof window === 'undefined' ? true : window.isSecureContext;
   const canUseLiveCamera =
@@ -204,6 +219,14 @@ export const MobileQrScannerPage: React.FC = () => {
         class_not_permitted: { bn: 'এই শ্রেণির হাজিরার অনুমতি নেই', en: 'Class not permitted for this scanner' },
         ambiguous: { bn: 'একাধিক মিল পাওয়া গেছে — ভার্সনড কার্ড ব্যবহার করুন', en: 'Ambiguous ID — use versioned QR card' },
         unauthorized_session: { bn: 'স্ক্যানার সেশন নবায়ন প্রয়োজন', en: 'Scanner session needs renewal' },
+        offline_auth_expired: {
+          bn: 'অফলাইন অনুমোদনের মেয়াদ শেষ হয়েছে — হোস্টের সাথে পুনঃসংযোগ করুন',
+          en: 'Offline authorization window expired — reconnect to host to refresh',
+        },
+        roster_not_provisioned: {
+          bn: 'অফলাইন তালিকা এখনো সিঙ্ক হয়নি — প্রথমে হোস্টের সাথে সিঙ্ক করুন',
+          en: 'Offline roster not provisioned yet — sync with host first',
+        },
         premature_out: {
           bn: 'প্রবেশের পর ন্যূনতম সময় পার হয়নি — দুর্ঘটনাবশত প্রস্থান (OUT) আটকানো হয়েছে',
           en: 'Minimum interval after IN has not elapsed — accidental OUT blocked',
@@ -219,44 +242,65 @@ export const MobileQrScannerPage: React.FC = () => {
     [isBn]
   );
 
-  // Trigger non-blocking single-flight sync without ever stopping the camera
+  // Stable, non-looping single-flight sync callback (reads latest refs; never restarts camera unless revoked)
   const triggerSync = useCallback(
-    async (sessionOverride?: PersistentTrustedScannerSession | null, pullRoster = true) => {
-      const active = sessionOverride || trustedSession;
-      if (!active) return;
+    async (
+      sessionOverride?: PersistentTrustedScannerSession | null,
+      pullRoster = true,
+      overrideHostUrl?: string
+    ): Promise<{ ok: boolean; revoked?: boolean; offline?: boolean }> => {
+      const active = sessionOverride || trustedSessionRef.current;
+      if (!active) return { ok: false, offline: true };
+      if (connectionModeRef.current === 'revoked') return { ok: false, revoked: true };
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setConnectionMode('offline');
-        return;
+        return { ok: false, offline: true };
       }
+
       setConnectionMode((prev) => (prev === 'revoked' ? 'revoked' : 'syncing'));
       try {
-        const res = await runSingleFlightOutboxSync(active, { batchSize: 50, pullRoster });
+        const res = await runSingleFlightOutboxSync(active, {
+          batchSize: 50,
+          pullRoster,
+          overrideHostUrl,
+        });
         setOutboxStats(res.stats);
         setRejectedItems(await listRejectedOrConflictOutbox());
         if (res.roster) setRosterCache(res.roster);
-        if (res.session) setTrustedSession(res.session);
+        if (res.session) {
+          trustedSessionRef.current = res.session;
+          setTrustedSession(res.session);
+        }
 
         if (res.revoked) {
+          connectionModeRef.current = 'revoked';
           setConnectionMode('revoked');
+          stopCameraRef.current();
           setPairingState('error');
           setPairingError(
-            isBn
+            isBnRef.current
               ? 'ডেস্কটপ হোস্ট থেকে এই স্ক্যানারটি স্থায়ীভাবে বাতিল (Revoked) করা হয়েছে। অসিঙ্কড তথ্য সুরক্ষিত রয়েছে।'
               : 'This scanner was permanently revoked by the desktop host. Unsynced local records remain preserved.'
           );
-          return;
+          return { ok: false, revoked: true };
         }
-        if (res.offline) {
+        if (!res.ok || res.offline) {
+          retryAttemptRef.current = Math.min(retryAttemptRef.current + 1, 5);
           setConnectionMode('offline');
-          return;
+          return { ok: false, offline: true };
         }
+
+        retryAttemptRef.current = 0;
         if (res.lastSyncedAt) setLastSyncedAt(res.lastSyncedAt);
         setConnectionMode('live');
+        return { ok: true };
       } catch {
+        retryAttemptRef.current = Math.min(retryAttemptRef.current + 1, 5);
         setConnectionMode('offline');
+        return { ok: false, offline: true };
       }
     },
-    [trustedSession, isBn]
+    []
   );
 
   // 1. Cold-start bootstrap: migrate legacy localStorage -> IndexedDB, recover interrupted syncs, load trusted session & roster
@@ -277,13 +321,30 @@ export const MobileQrScannerPage: React.FC = () => {
       ]);
       if (!active) return;
       if (sess) {
+        trustedSessionRef.current = sess;
         setTrustedSession(sess);
+        setHostRecoveryUrl(sess.hostUrl || '');
         if (sess.lastSyncedAt) setLastSyncedAt(sess.lastSyncedAt);
       }
       if (roster) setRosterCache(roster);
       setOutboxStats(stats);
       setRejectedItems(rejected);
       setBootLoaded(true);
+
+      // Verify actual Service Worker precache completeness before declaring offline PWA ready
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        try {
+          const reg = await navigator.serviceWorker.ready;
+          const sw = reg.active || navigator.serviceWorker.controller;
+          if (sw && typeof MessageChannel !== 'undefined') {
+            const ch = new MessageChannel();
+            ch.port1.onmessage = (ev) => {
+              if (active && ev.data?.ready) setOfflinePwaReady(true);
+            };
+            sw.postMessage({ type: 'BIDDALOK_CHECK_OFFLINE_READY' }, [ch.port2]);
+          }
+        } catch {}
+      }
     };
     void init();
     return () => {
@@ -301,24 +362,50 @@ export const MobileQrScannerPage: React.FC = () => {
     return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
   }, []);
 
-  // 2. Background automatic sync on boot, online/offline transitions, visibility change, SW sync message, and periodic timer
+  // 2. Non-looping background sync scheduler with exponential retry/backoff
+  const trustedScannerId = trustedSession?.scannerId || null;
   useEffect(() => {
-    if (!bootLoaded || !trustedSession) return;
-    void triggerSync(trustedSession, true);
+    if (!bootLoaded || !trustedScannerId) return;
+    let cancelled = false;
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = window.setTimeout(async () => {
+        if (cancelled || connectionModeRef.current === 'revoked') return;
+        const res = await triggerSync(undefined, true);
+        if (cancelled || res.revoked) return;
+        const nextDelay = res.ok
+          ? 15_000
+          : Math.min(30_000, 2000 * Math.pow(2, Math.max(0, retryAttemptRef.current - 1)));
+        scheduleNext(nextDelay);
+      }, delayMs);
+    };
+
+    // Initial sync once on boot/device pairing
+    void (async () => {
+      const res = await triggerSync(undefined, true);
+      if (cancelled || res.revoked) return;
+      scheduleNext(res.ok ? 15_000 : 4000);
+    })();
 
     const onOnline = () => {
+      if (connectionModeRef.current === 'revoked') return;
+      retryAttemptRef.current = 0;
       setConnectionMode('reconnecting');
-      void triggerSync(trustedSession, true);
+      void triggerSync(undefined, true);
     };
-    const onOffline = () => setConnectionMode('offline');
+    const onOffline = () => {
+      if (connectionModeRef.current !== 'revoked') setConnectionMode('offline');
+    };
     const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void triggerSync(trustedSession, true);
+      if (document.visibilityState === 'visible' && connectionModeRef.current !== 'revoked') {
+        void triggerSync(undefined, true);
       }
     };
     const onSwMessage = (ev: MessageEvent) => {
-      if (ev.data?.type === 'BIDDALOK_TRIGGER_OUTBOX_SYNC') {
-        void triggerSync(trustedSession, false);
+      if (ev.data?.type === 'BIDDALOK_TRIGGER_OUTBOX_SYNC' && connectionModeRef.current !== 'revoked') {
+        void triggerSync(undefined, false);
       }
     };
 
@@ -329,22 +416,20 @@ export const MobileQrScannerPage: React.FC = () => {
       navigator.serviceWorker.addEventListener('message', onSwMessage);
     }
 
-    const interval = window.setInterval(() => {
-      if (typeof navigator === 'undefined' || navigator.onLine) {
-        void triggerSync(trustedSession, true);
-      }
-    }, 15_000);
-
     return () => {
+      cancelled = true;
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       document.removeEventListener('visibilitychange', onVisible);
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.removeEventListener('message', onSwMessage);
       }
-      window.clearInterval(interval);
     };
-  }, [bootLoaded, trustedSession?.scannerId, triggerSync]);
+  }, [bootLoaded, trustedScannerId, triggerSync]);
 
   // 3. One-time pairing flow (?pair=...&host=...)
   useEffect(() => {
@@ -645,6 +730,9 @@ export const MobileQrScannerPage: React.FC = () => {
     ]
   );
 
+  // Keep latest decoded handler & stopCamera in refs so continuous camera loop never uses stale closures
+  handleDecodedPayloadRef.current = handleDecodedPayload;
+
   // 5. Global USB / Bluetooth HID QR Scanner keyboard-wedge listener (zero manual click needed)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -663,7 +751,7 @@ export const MobileQrScannerPage: React.FC = () => {
         hidBufferRef.current.buf = '';
         if (candidate.length >= 4) {
           e.preventDefault();
-          void handleDecodedPayload(candidate);
+          void handleDecodedPayloadRef.current(candidate);
         }
         return;
       }
@@ -673,9 +761,9 @@ export const MobileQrScannerPage: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleDecodedPayload]);
+  }, []);
 
-  // 6. Continuous Auto Camera Scanner Loop (adaptive frame pacing for low-end devices)
+  // 6. Continuous Auto Camera Scanner Loop (adaptive frame pacing, zero stale closures, instant stop on revocation)
   const stopCamera = useCallback(() => {
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
@@ -692,15 +780,25 @@ export const MobileQrScannerPage: React.FC = () => {
     setTorchOn(false);
     setTorchSupported(false);
   }, []);
+  stopCameraRef.current = stopCamera;
 
   const startCamera = useCallback(
     async (preferredFacing: 'environment' | 'user' = facingMode) => {
       setCameraError(null);
       stopCamera();
 
+      if (connectionModeRef.current === 'revoked') {
+        setCameraError(
+          isBnRef.current
+            ? 'এই স্ক্যানারটি বাতিল (Revoked) করা হয়েছে — ক্যামেরা চালু করা যাবে না।'
+            : 'This scanner has been revoked — unauthorized scanning is blocked.'
+        );
+        return;
+      }
+
       if (!canUseLiveCamera) {
         setCameraError(
-          isBn
+          isBnRef.current
             ? 'লাইভ ক্যামেরার জন্য বিশ্বস্ত HTTPS সংযোগ প্রয়োজন। নিচের ফটো মোড বা ম্যানুয়াল/HID স্ক্যানার ব্যবহার করুন।'
             : 'Continuous live camera requires a trusted HTTPS connection. Use Photo Mode fallback or USB/Bluetooth HID scanner below.'
         );
@@ -738,13 +836,17 @@ export const MobileQrScannerPage: React.FC = () => {
 
         const tick = async (ts: number) => {
           if (!streamRef.current) return;
+          if (connectionModeRef.current === 'revoked') {
+            stopCamera();
+            return;
+          }
           // Adaptive 120ms frame interval (~8 FPS) keeps decoding instant while staying cool on low-end phones
           if (ts - lastFrameTimeRef.current >= 120 && videoRef.current && canvasRef.current && !busyScanRef.current) {
             lastFrameTimeRef.current = ts;
             try {
               const code = await decodeQrFromVideoFrame(videoRef.current, canvasRef.current, nativeDetector);
-              if (code) {
-                void handleDecodedPayload(code);
+              if (code && (connectionModeRef.current as ConnectionMode) !== 'revoked') {
+                void handleDecodedPayloadRef.current(code);
               }
             } catch {}
           }
@@ -754,24 +856,25 @@ export const MobileQrScannerPage: React.FC = () => {
       } catch (err: any) {
         setCameraError(
           err?.name === 'NotAllowedError'
-            ? isBn
+            ? isBnRef.current
               ? 'ক্যামেরা অনুমতি পাওয়া যায়নি। ব্রাউজার সেটিংস থেকে ক্যামেরা Allow করুন।'
               : 'Camera permission denied. Allow camera access in browser settings.'
-            : err?.message || (isBn ? 'ক্যামেরা চালু করা যায়নি।' : 'Unable to start camera.')
+            : err?.message || (isBnRef.current ? 'ক্যামেরা চালু করা যায়নি।' : 'Unable to start camera.')
         );
       }
     },
-    [facingMode, stopCamera, canUseLiveCamera, isBn, handleDecodedPayload]
+    [facingMode, stopCamera, canUseLiveCamera]
   );
 
-  // Auto-start continuous live camera as soon as device is trusted & secure context is available
+  // Auto-start continuous live camera once when device is trusted & secure context is available
   useEffect(() => {
     if (!bootLoaded || !canUseLiveCamera || cameraActive || autoCameraAttemptedRef.current) return;
+    if (connectionMode === 'revoked') return;
     if (trustedSession || isAuthenticated) {
       autoCameraAttemptedRef.current = true;
       void startCamera('environment');
     }
-  }, [bootLoaded, canUseLiveCamera, cameraActive, trustedSession, isAuthenticated, startCamera]);
+  }, [bootLoaded, canUseLiveCamera, cameraActive, connectionMode, trustedSession, isAuthenticated, startCamera]);
 
   useEffect(() => {
     return () => stopCamera();
@@ -1152,12 +1255,68 @@ export const MobileQrScannerPage: React.FC = () => {
           </div>
         )}
 
-        {/* Origin / Outbox Migration & Device Tools Drawer */}
+        {/* Origin / Outbox Migration, Endpoint Recovery & Device Tools Drawer */}
         {showMigrationTools && (
-          <div className="rounded-xl bg-slate-900 border border-slate-700 p-3 space-y-2 text-xs">
-            <div className="font-bold text-slate-200">
-              {isBn ? 'অফলাইন ডেটা সুরক্ষা ও ডিভাইস টুলস' : 'Offline Outbox & Device Tools'}
+          <div className="rounded-xl bg-slate-900 border border-slate-700 p-3 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <div className="font-bold text-slate-200">
+                {isBn ? 'অফলাইন ডেটা সুরক্ষা ও হোস্ট রিকভারি' : 'Offline Outbox & Host Recovery'}
+              </div>
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                  offlinePwaReady && rosterCache
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-amber-500/20 text-amber-200'
+                }`}
+              >
+                {offlinePwaReady && rosterCache
+                  ? isBn
+                    ? 'অফলাইন PWA প্রস্তুত'
+                    : 'Offline PWA Verified'
+                  : isBn
+                  ? 'ক্যাশ যাচাই বাকি'
+                  : 'Cache Pending'}
+              </span>
             </div>
+
+            {isTrustedMode && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const clean = validateHostOrigin(hostRecoveryUrl);
+                  if (!clean) {
+                    setMigrationMessage(isBn ? 'সঠিক হোস্ট URL দিন (যেমন https://192.168.1.20:18443)' : 'Enter a valid host URL (e.g. https://192.168.1.20:18443)');
+                    return;
+                  }
+                  const res = await triggerSync(undefined, true, clean);
+                  setMigrationMessage(
+                    res.ok
+                      ? isBn
+                        ? 'নতুন হোস্ট ঠিকানায় পুনঃসংযোগ সফল (সব পেন্ডিং ডেটা সুরক্ষিত)।'
+                        : 'Reconnected on updated host endpoint (all pending records preserved).'
+                      : isBn
+                      ? 'এই ঠিকানায় হোস্ট পাওয়া যায়নি।'
+                      : 'Could not reach host at that URL.'
+                  );
+                }}
+                className="flex gap-1.5"
+              >
+                <input
+                  type="text"
+                  value={hostRecoveryUrl}
+                  onChange={(e) => setHostRecoveryUrl(e.target.value)}
+                  placeholder="https://192.168.1.x:18443"
+                  className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[11px] font-mono text-slate-100"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {isBn ? 'রিকানেক্ট' : 'Reconnect'}
+                </button>
+              </form>
+            )}
+
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"

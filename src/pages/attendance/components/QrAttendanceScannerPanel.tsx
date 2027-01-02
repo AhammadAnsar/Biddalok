@@ -31,9 +31,11 @@ import {
   approveHostMobileScanner,
   configureHostMobileTls,
   decodeQrFromVideoFrame,
+  exportHostRootCa,
   getHostMobileTlsStatus,
   isDesktopMobileHostAvailable,
   listHostMobileScanners,
+  provisionHostLocalHttps,
   revokeHostMobileScanner,
   startHostMobilePairing,
   type MobileScannerTlsStatus,
@@ -541,25 +543,77 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                     {showTlsConfig && (
                       <div className="w-full text-left bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-2 text-[11px]">
                         <div className="font-bold text-slate-800">
-                          {isBn ? 'এককালীন বিশ্বস্ত LAN HTTPS সার্টিফিকেট সেটআপ' : 'One-Time Trusted LAN HTTPS Setup'}
+                          {isBn ? 'এক-ক্লিকে বিশ্বস্ত LAN HTTPS সেটআপ (অটো ক্যামেরা + অফলাইন PWA)' : 'One-Click Trusted LAN HTTPS Setup (Auto Camera + Offline PWA)'}
                         </div>
-                        <ol className="list-decimal pl-4 space-y-0.5 text-[10px] text-slate-600">
-                          <li>
-                            {isBn
-                              ? 'লোকাল CA (যেমন mkcert) দিয়ে এই পিসির LAN IP-র জন্য .pem ও -key.pem তৈরি করুন।'
-                              : 'Generate a LAN IP certificate (.pem + -key.pem) with a local CA (e.g. mkcert).'}
-                          </li>
-                          <li>
-                            {isBn
-                              ? 'ফোনে একবার rootCA.pem ইনস্টল ও ট্রাস্ট করুন (স্ব-স্বাক্ষরিত অবিশ্বস্ত সার্টিফিকেট ব্রাউজার ব্লক করে)।'
-                              : 'Install & trust the local rootCA.pem once on each scanner phone (untrusted self-signed certs are rejected).'}
-                          </li>
-                          <li>
-                            {isBn
-                              ? 'নিচে ফাইল পাথ দিয়ে "যাচাই ও সংরক্ষণ" চাপুন — স্থায়ী পোর্ট 18443-এ অটো HTTPS চালু হবে।'
-                              : 'Paste paths below and click Validate & Enable — stable port 18443 will serve HTTPS + Offline PWA.'}
-                          </li>
-                        </ol>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={tlsSaving}
+                            onClick={async () => {
+                              setTlsSaving(true);
+                              try {
+                                const res = await provisionHostLocalHttps();
+                                setTlsStatus(res);
+                                if (res.certPath) setTlsCertPath(res.certPath);
+                                if (res.keyPath) setTlsKeyPath(res.keyPath);
+                                const freshOffer = await startHostMobilePairing();
+                                setPairingOffer(freshOffer);
+                                toast.success(
+                                  isBn
+                                    ? 'বিশ্বস্ত লোকাল CA ও LAN HTTPS চালু হয়েছে! এখন ফোনে একবার Root CA ইনস্টল করুন।'
+                                    : 'Local Trusted CA & LAN HTTPS enabled! Install the Root CA once on your scanner phone.'
+                                );
+                              } catch (err: any) {
+                                toast.error(err?.message || 'Failed to provision local HTTPS');
+                              } finally {
+                                setTlsSaving(false);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {tlsStatus?.caCertAvailable
+                              ? isBn
+                                ? 'বর্তমান LAN IP-র জন্য HTTPS নবায়ন করুন'
+                                : 'Refresh LAN HTTPS for Current IP'
+                              : isBn
+                              ? 'বিশ্বস্ত LAN HTTPS তৈরি ও চালু করুন'
+                              : 'Generate & Enable Trusted LAN HTTPS'}
+                          </button>
+                          {tlsStatus?.caCertAvailable && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await exportHostRootCa();
+                                  if (res.saved) {
+                                    toast.success(isBn ? 'Root CA (.crt) সংরক্ষিত হয়েছে।' : `Root CA saved to ${res.filePath}`);
+                                  }
+                                } catch (err: any) {
+                                  toast.error(err?.message || 'Failed to export Root CA');
+                                }
+                              }}
+                              className="px-2.5 py-1.5 rounded border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold cursor-pointer"
+                            >
+                              {isBn ? 'Root CA (.crt) সেভ করুন' : 'Save Root CA (.crt)'}
+                            </button>
+                          )}
+                        </div>
+                        {tlsStatus?.caDownloadUrl && (
+                          <div className="text-[10px] text-slate-600 bg-white border border-slate-200 rounded p-1.5 space-y-0.5">
+                            <div className="font-semibold text-slate-800">
+                              {isBn ? 'ফোনে এককালীন Root CA ইনস্টল লিংক:' : 'One-time phone Root CA download URL:'}
+                            </div>
+                            <div className="font-mono break-all text-indigo-700">{tlsStatus.caDownloadUrl}</div>
+                            <div>
+                              {isBn
+                                ? 'Android: Settings → Security → Install CA certificate | iOS: Profile ইনস্টল → About → Certificate Trust Settings চালু করুন।'
+                                : 'Android: Settings → Security → Install CA certificate | iOS: Install Profile → General → About → Enable full trust.'}
+                            </div>
+                          </div>
+                        )}
+                        <div className="text-[10px] font-semibold text-slate-500 pt-1 border-t border-slate-200">
+                          {isBn ? 'অথবা কাস্টম .pem ও .key ফাইল ব্যবহার করুন:' : 'Or configure custom external .pem & .key paths:'}
+                        </div>
                         <input
                           type="text"
                           value={tlsCertPath}

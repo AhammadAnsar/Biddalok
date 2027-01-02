@@ -42,6 +42,8 @@ export interface PersistentTrustedScannerSession {
   allowedPersonTypes: AttendancePersonType[];
   allowedScopes: AttendanceScopeMode[];
   allowedClassIds?: string[];
+  authorizationVersion?: number;
+  offlineAuthorizationExpiresAt?: string;
   expiresAt: string;
   lastSyncedAt?: string;
   rosterVersion?: string;

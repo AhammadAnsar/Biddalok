@@ -332,6 +332,8 @@ export async function pollMobilePairingStatus(params: {
   allowedPersonTypes?: AttendancePersonType[];
   allowedScopes?: AttendanceScopeMode[];
   allowedClassIds?: string[];
+  authorizationVersion?: number;
+  offlineAuthorizationExpiresAt?: string;
   expiresAt?: string;
 }> {
   const base = params.hostUrl.replace(/\/+$/, '');
@@ -711,63 +713,78 @@ export async function captureMobileAttendanceToOutbox(params: {
   const scanMs = Number.isNaN(scanDate.getTime()) ? Date.now() : scanDate.getTime();
   const dateStr = scannedAt.slice(0, 10);
 
-  let resolvedIdentity: MobileOutboxRecord['identity'];
-  let personType: AttendancePersonType | undefined;
-  let personId: string | undefined;
-  let localValidated = false;
-
-  if (params.roster) {
-    const localCheck = resolveOfflineProvisionedQr(
-      params.qrPayload,
-      params.roster,
-      params.session.allowedPersonTypes,
-      params.session.allowedClassIds,
-      params.personFilter
-    );
-    if (!localCheck.ok) {
-      return { ok: false, reason: 'reason' in localCheck ? localCheck.reason : 'not_found' };
+  // Enforce time-bounded offline authorization window
+  if (params.session.offlineAuthorizationExpiresAt) {
+    const offExpMs = Date.parse(params.session.offlineAuthorizationExpiresAt);
+    if (Number.isFinite(offExpMs) && Date.now() > offExpMs) {
+      return { ok: false, reason: 'offline_auth_expired' };
     }
-    localValidated = true;
-    resolvedIdentity = localCheck.identity;
-    personType = localCheck.identity.personType;
-    personId = localCheck.identity.personId;
+  }
 
-    const dupCheck = await checkLocalDuplicateOrPrematureOut({
-      personType,
-      personId,
-      dateStr,
-      scanMs,
-      scanMode: params.scanMode,
-      roster: params.roster,
-    });
-    if (dupCheck.blocked) {
-      if (dupCheck.reason === 'premature_out') {
-        return { ok: false, reason: 'premature_out' };
-      }
-      // Within duplicate window: return duplicate without writing a redundant event
-      return {
-        ok: true,
-        duplicate: true,
-        localValidated: true,
-        record: {
-          eventId: generateMobileEventId(params.session.scannerId),
-          qrPayload: params.qrPayload,
-          scanMode: params.scanMode,
-          personFilter: params.personFilter,
-          attendanceScope: params.attendanceScope,
-          scannedAt,
-          date: dateStr,
-          scannerId: params.session.scannerId,
-          institutionKey: params.session.institutionKey,
-          personType,
-          personId,
-          identity: resolvedIdentity,
-          syncStatus: 'synced',
-          retryCount: 0,
-          createdAt: scannedAt,
-        },
-      };
+  // Require provisioned roster so unvalidated scans are never presented as verified attendance
+  if (!params.roster) {
+    return { ok: false, reason: 'roster_not_provisioned' };
+  }
+
+  // Enforce institution ownership match between trusted device and cached roster
+  if (
+    params.session.institutionKey &&
+    params.roster.institutionKey &&
+    params.session.institutionKey !== params.roster.institutionKey
+  ) {
+    return { ok: false, reason: 'wrong_institution' };
+  }
+
+  const localCheck = resolveOfflineProvisionedQr(
+    params.qrPayload,
+    params.roster,
+    params.session.allowedPersonTypes,
+    params.session.allowedClassIds,
+    params.personFilter
+  );
+  if (!localCheck.ok) {
+    return { ok: false, reason: 'reason' in localCheck ? localCheck.reason : 'not_found' };
+  }
+
+  const localValidated = true;
+  const resolvedIdentity = localCheck.identity;
+  const personType = localCheck.identity.personType;
+  const personId = localCheck.identity.personId;
+
+  const dupCheck = await checkLocalDuplicateOrPrematureOut({
+    personType,
+    personId,
+    dateStr,
+    scanMs,
+    scanMode: params.scanMode,
+    roster: params.roster,
+  });
+  if (dupCheck.blocked) {
+    if (dupCheck.reason === 'premature_out') {
+      return { ok: false, reason: 'premature_out' };
     }
+    return {
+      ok: true,
+      duplicate: true,
+      localValidated: true,
+      record: {
+        eventId: generateMobileEventId(params.session.scannerId),
+        qrPayload: params.qrPayload,
+        scanMode: params.scanMode,
+        personFilter: params.personFilter,
+        attendanceScope: params.attendanceScope,
+        scannedAt,
+        date: dateStr,
+        scannerId: params.session.scannerId,
+        institutionKey: params.session.institutionKey,
+        personType,
+        personId,
+        identity: resolvedIdentity,
+        syncStatus: 'synced',
+        retryCount: 0,
+        createdAt: scannedAt,
+      },
+    };
   }
 
   const eventId = generateMobileEventId(params.session.scannerId);
@@ -816,7 +833,8 @@ export async function registerBackgroundSyncIfSupported(): Promise<boolean> {
  * if the PC's LAN IP changed.
  */
 export async function renewTrustedScannerSession(
-  session: PersistentTrustedScannerSession
+  session: PersistentTrustedScannerSession,
+  options: { overrideHostUrl?: string } = {}
 ): Promise<{
   ok: boolean;
   revoked?: boolean;
@@ -827,10 +845,12 @@ export async function renewTrustedScannerSession(
     return { ok: false, error: 'Missing trusted device secret.' };
   }
 
+  const windowOrigin =
+    typeof window !== 'undefined' && window.location?.origin ? validateHostOrigin(window.location.origin) : null;
   const candidates = Array.from(
     new Set(
-      [session.hostUrl, ...(session.knownHosts || [])]
-        .map((u) => validateHostOrigin(u))
+      [options.overrideHostUrl, session.hostUrl, windowOrigin, ...(session.knownHosts || [])]
+        .map((u) => validateHostOrigin(String(u || '')))
         .filter((u): u is string => Boolean(u))
     )
   );
@@ -864,6 +884,9 @@ export async function renewTrustedScannerSession(
           sessionId: data.sessionId || session.sessionId,
           sessionToken: data.sessionToken,
           expiresAt: data.expiresAt || session.expiresAt,
+          authorizationVersion: Number(data.authorizationVersion) || session.authorizationVersion || 1,
+          offlineAuthorizationExpiresAt:
+            data.offlineAuthorizationExpiresAt || session.offlineAuthorizationExpiresAt,
           institutionName: data.institutionName || session.institutionName,
           institutionKey: data.institutionKey || session.institutionKey,
           allowedPersonTypes: data.allowedPersonTypes || session.allowedPersonTypes,
@@ -949,6 +972,7 @@ export interface BidirectionalSyncResult {
   ok: boolean;
   offline?: boolean;
   revoked?: boolean;
+  rosterSyncFailed?: boolean;
   syncedCount: number;
   rejectedCount: number;
   stats: MobileOutboxStats;
@@ -967,10 +991,11 @@ let activeSingleFlightSync: Promise<BidirectionalSyncResult> | null = null;
  * - Uploads pending outbox events in bounded batches of 50 with verified host ACKs.
  * - Preserves rejected/conflicting events for review (never silently deleted).
  * - Pulls incremental authorized roster + policy + todayCommitted updates.
+ * - NEVER returns ok: true unless an authenticated host request actually succeeded!
  */
 export async function runSingleFlightOutboxSync(
   initialSession: PersistentTrustedScannerSession,
-  options: { batchSize?: number; pullRoster?: boolean } = {}
+  options: { batchSize?: number; pullRoster?: boolean; overrideHostUrl?: string } = {}
 ): Promise<BidirectionalSyncResult> {
   if (activeSingleFlightSync) {
     return activeSingleFlightSync;
@@ -982,22 +1007,27 @@ export async function runSingleFlightOutboxSync(
     let syncedCount = 0;
     let rejectedCount = 0;
     let roster = await loadOfflineRosterCache();
+    let authenticatedHostConfirmed = false;
+    let rosterSyncFailed = false;
 
     await recoverInterruptedSyncingEvents();
 
-    const ensureFreshToken = async (): Promise<{ ok: boolean; revoked?: boolean; offline?: boolean }> => {
+    const ensureFreshToken = async (
+      forceRenew = false
+    ): Promise<{ ok: boolean; revoked?: boolean; offline?: boolean }> => {
       const expMs = Date.parse(session.expiresAt || '');
-      if (session.sessionToken && Number.isFinite(expMs) && Date.now() < expMs - 60_000) {
+      if (!forceRenew && !options.overrideHostUrl && session.sessionToken && Number.isFinite(expMs) && Date.now() < expMs - 60_000) {
         return { ok: true };
       }
-      const renewed = await renewTrustedScannerSession(session);
+      const renewed = await renewTrustedScannerSession(session, { overrideHostUrl: options.overrideHostUrl });
       if (renewed.revoked) return { ok: false, revoked: true };
       if (!renewed.ok || !renewed.session) return { ok: false, offline: true };
       session = renewed.session;
+      authenticatedHostConfirmed = true;
       return { ok: true };
     };
 
-    const tokenCheck = await ensureFreshToken();
+    const tokenCheck = await ensureFreshToken(false);
     if (tokenCheck.revoked) {
       return {
         ok: false,
@@ -1126,16 +1156,18 @@ export async function runSingleFlightOutboxSync(
         };
       }
 
+      authenticatedHostConfirmed = true;
       const data = (await resp.json()) as { ok: boolean; acks?: MobileScanAck[] };
       const acks = Array.isArray(data.acks) ? data.acks : [];
       const ackMap = new Map(acks.map((a) => [a.eventId, a]));
       const ackIso = new Date().toISOString();
 
       const updates: Parameters<typeof markOutboxEventsStatus>[0] = [];
+      let batchHadRetryableError = false;
       for (const item of batch) {
         const ack = ackMap.get(item.eventId);
         if (!ack) {
-          // Unacknowledged in response -> keep pending for deterministic retry
+          batchHadRetryableError = true;
           updates.push({ eventId: item.eventId, syncStatus: 'pending', incrementRetry: true });
           continue;
         }
@@ -1151,7 +1183,12 @@ export async function runSingleFlightOutboxSync(
             personId: ack.identity?.personId || item.personId,
             errorReason: undefined,
           });
-        } else if (ack.reason === 'db_unavailable' || ack.reason === 'unauthorized_session') {
+        } else if (
+          ack.reason === 'db_unavailable' ||
+          ack.reason === 'db_write_failed' ||
+          ack.reason === 'unauthorized_session'
+        ) {
+          batchHadRetryableError = true;
           updates.push({
             eventId: item.eventId,
             syncStatus: 'pending',
@@ -1169,9 +1206,10 @@ export async function runSingleFlightOutboxSync(
         }
       }
       await markOutboxEventsStatus(updates);
+      if (batchHadRetryableError) break;
     }
 
-    // Pull incremental authorized roster + policy updates
+    // Pull incremental authorized roster + policy updates (strictly verify reachability!)
     if (options.pullRoster !== false) {
       try {
         const boot = await pullIncrementalRosterBootstrap(session, roster?.rosterVersion);
@@ -1188,17 +1226,73 @@ export async function runSingleFlightOutboxSync(
               roster,
             };
           }
-          if (renewed.ok && renewed.session) {
-            session = renewed.session;
-            const retryBoot = await pullIncrementalRosterBootstrap(session, roster?.rosterVersion);
-            if (retryBoot.ok && retryBoot.roster) roster = retryBoot.roster;
+          if (!renewed.ok || !renewed.session) {
+            return {
+              ok: false,
+              offline: true,
+              rosterSyncFailed: true,
+              syncedCount,
+              rejectedCount,
+              stats: await getOutboxStats(),
+              session,
+              roster,
+            };
+          }
+          session = renewed.session;
+          const retryBoot = await pullIncrementalRosterBootstrap(session, roster?.rosterVersion);
+          if (retryBoot.ok && retryBoot.roster) {
+            roster = retryBoot.roster;
+            authenticatedHostConfirmed = true;
+          } else {
+            rosterSyncFailed = true;
           }
         } else if (boot.ok && boot.roster) {
           roster = boot.roster;
+          authenticatedHostConfirmed = true;
+        } else {
+          rosterSyncFailed = true;
         }
       } catch {
-        // Non-fatal: pending uploads already succeeded
+        rosterSyncFailed = true;
       }
+    } else if (!authenticatedHostConfirmed) {
+      // No batch sent & pullRoster=false -> explicitly verify authenticated host reachability via heartbeat
+      const statsNow = await getOutboxStats();
+      const beat = await sendMobileHeartbeatStatus(session, statsNow.pendingCount);
+      if (beat.unauthorized) {
+        const renewed = await renewTrustedScannerSession(session);
+        if (renewed.revoked) {
+          return {
+            ok: false,
+            revoked: true,
+            syncedCount,
+            rejectedCount,
+            stats: statsNow,
+            session,
+            roster,
+          };
+        }
+        if (renewed.ok && renewed.session) {
+          session = renewed.session;
+          authenticatedHostConfirmed = true;
+        }
+      } else if (beat.ok) {
+        authenticatedHostConfirmed = true;
+      }
+    }
+
+    // Never falsely report Live when host was unreachable or roster pull failed without host confirmation
+    if (!authenticatedHostConfirmed || (options.pullRoster !== false && rosterSyncFailed)) {
+      return {
+        ok: false,
+        offline: true,
+        rosterSyncFailed,
+        syncedCount,
+        rejectedCount,
+        stats: await getOutboxStats(),
+        session,
+        roster,
+      };
     }
 
     const lastSyncedAt = new Date().toISOString();
@@ -1307,6 +1401,10 @@ export interface MobileScannerTlsStatus {
   localAddresses?: string[];
   certPath?: string;
   keyPath?: string;
+  caCertAvailable?: boolean;
+  caCertPath?: string;
+  caDownloadUrl?: string;
+  fingerprint256?: string;
   subject?: string;
   issuer?: string;
   subjectAltName?: string;
@@ -1334,4 +1432,24 @@ export async function configureHostMobileTls(payload: {
     throw new Error('TLS configuration requires Biddalok Desktop.');
   }
   return api.configureTls(getHostToken(), payload);
+}
+
+export async function provisionHostLocalHttps(options?: {
+  forceRegenerateCa?: boolean;
+}): Promise<MobileScannerTlsStatus> {
+  assertPermission('attendance:devices');
+  const api = getDesktopMobileScannerApi();
+  if (!api || typeof api.provisionLocalHttps !== 'function') {
+    throw new Error('Local Trusted HTTPS provisioning requires Biddalok Desktop.');
+  }
+  return api.provisionLocalHttps(getHostToken(), options || {});
+}
+
+export async function exportHostRootCa(): Promise<{ saved: boolean; canceled?: boolean; filePath?: string }> {
+  assertPermission('attendance:manage');
+  const api = getDesktopMobileScannerApi();
+  if (!api || typeof api.exportRootCa !== 'function') {
+    throw new Error('Root CA export requires Biddalok Desktop.');
+  }
+  return api.exportRootCa(getHostToken());
 }
