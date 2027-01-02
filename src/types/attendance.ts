@@ -19,6 +19,7 @@ export type AttendanceRawSource =
   | 'qr_camera'
   | 'qr_usb'
   | 'qr_remote'
+  | 'face_local'
   | 'manual';
 
 export type UnifiedAttendanceStatus =
@@ -298,7 +299,15 @@ export interface MobilePairingOffer {
 
 export interface MobileQueuedScan {
   eventId: string;
-  qrPayload: string;
+  /** Optional for face_1toN mode (never fabricate fake QR payloads) */
+  qrPayload?: string;
+  identificationMethod?: 'qr' | 'face_1to1' | 'face_1toN';
+  personType?: AttendancePersonType;
+  personId?: string;
+  templateVersion?: string;
+  matchScore?: number;
+  livenessScore?: number;
+  humanReviewed?: boolean;
   scanMode: 'auto' | 'in' | 'out';
   personFilter: 'auto' | 'student' | 'staff';
   attendanceScope: AttendanceScopeMode;
@@ -330,4 +339,98 @@ export interface MobileScanAck {
   identity?: MobileVerifiedIdentity;
   recordedAt?: string;
 }
+
+// ==========================================
+// On-Device Face Recognition Attendance Types
+// ==========================================
+export type FaceRecognitionMode = 'qr_only' | 'qr_plus_face' | 'face_only';
+
+export type FaceConsentType = 'staff_self' | 'guardian_minor' | 'student_adult';
+
+export interface FaceRecognitionSettings {
+  /** Strictly OFF by default; must be explicitly activated by an institution administrator */
+  enabled: boolean;
+  /** Supervised staff pilot gate (default true once enabled) */
+  staffPilotEnabled: boolean;
+  /** 1:N Face-Only mode — strictly OFF by default until empirical validation criteria are met */
+  faceOnly1NEnabled: boolean;
+  /** Opt-in student biometric enrollment (requires explicit guardian consent for minors) */
+  studentOptInEnabled: boolean;
+  /** Calibrated cosine similarity threshold for SFace 128-D normalized embeddings (default 0.42) */
+  matchThreshold: number;
+  /** Minimum cosine margin between top-1 and top-2 candidates to reject ambiguous matches (default 0.06) */
+  marginThreshold: number;
+  /** Minimum multi-signal liveness/PAD score [0..1] (default 0.55) */
+  minLivenessScore: number;
+  /** Minimum frame quality score [0..1] (default 0.50) */
+  minQualityScore: number;
+  /** Matches in [matchThreshold, requireHumanReviewBelow) require explicit human confirmation */
+  requireHumanReviewBelow: number;
+  modelBundleVersion: string;
+  templateVersion: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface FaceTemplateRecord {
+  id: string;
+  institutionId: string;
+  personType: AttendancePersonType;
+  personId: string;
+  /** AES-256-GCM encrypted base64 payload of normalized float32 embedding vectors (zero raw images) */
+  encryptedPayload: string;
+  /** Random 96-bit base64 IV */
+  iv: string;
+  keyVersion: string;
+  modelId: string;
+  templateVersion: string;
+  embeddingCount: number;
+  qualityScore: number;
+  livenessScore: number;
+  consentRef: string;
+  consentType: FaceConsentType;
+  consentGivenBy: string;
+  consentRecordedAt: string;
+  status: 'active' | 'revoked';
+  enrolledBy: string;
+  enrolledAt: string;
+  revokedAt?: string;
+  revokedReason?: string;
+  updatedAt: string;
+}
+
+export interface FaceConsentAuditLog {
+  id: string;
+  institutionId: string;
+  personType: AttendancePersonType;
+  personId: string;
+  action:
+    | 'consent_granted'
+    | 'enrolled'
+    | 're_enrolled'
+    | 'revoked'
+    | 'consent_withdrawn'
+    | 'deleted'
+    | 'human_review_approved'
+    | 'human_review_rejected';
+  actorId: string;
+  actorName: string;
+  consentRef?: string;
+  details?: string;
+  timestamp: string;
+}
+
+export interface ProvisionedFaceTemplateEntry {
+  personType: AttendancePersonType;
+  personId: string;
+  templateVersion: string;
+  modelId: string;
+  /** Encrypted at rest on mobile IndexedDB with device-local AES-256-GCM key */
+  encryptedVectors?: string;
+  iv?: string;
+  /** Transported inside authorized HTTPS bootstrap only for authorized device scope */
+  vectors?: number[][];
+  updatedAt: string;
+}
+
 

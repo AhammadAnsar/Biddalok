@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "bundleVersion": "2026.01-yunet-sface-int8",
+  "templateVersion": "sface_2021dec_int8_v1",
+  "embeddingDim": 128,
+  "models": {
+    "detector": {
+      "id": "yunet_2023mar",
+      "file": "face_detection_yunet_2023mar.onnx",
+      "url": "/models/face/face_detection_yunet_2023mar.onnx",
+      "sizeBytes": 232589,
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "inputSize": [640, 640],
+      "license": "MIT",
+      "source": "https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet"
+    },
+    "embedder": {
+      "id": "sface_2021dec_int8",
+      "file": "face_recognition_sface_2021dec_int8.onnx",
+      "url": "/models/face/face_recognition_sface_2021dec_int8.onnx",
+      "sizeBytes": 9896933,
+      "sha256": "2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a",
+      "inputSize": [112, 112],
+      "embeddingDim": 128,
+      "license": "Apache-2.0",
+      "source": "https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface"
+    }
+  },
+  "runtime": {
+    "package": "onnxruntime-web",
+    "license": "MIT",
+    "wasmBasePath": "/models/ort/"
+  }
+}

@@ -2311,7 +2311,7 @@ export interface StudentAttendance {
   recordedBy?: string;
   inTime?: string;
   outTime?: string;
-  source?: 'manual' | 'biometric' | 'bulk' | 'qr' | 'qr_mobile';
+  source?: 'manual' | 'biometric' | 'bulk' | 'qr' | 'qr_mobile' | 'face_local';
   attendanceScope?: 'gate' | 'class' | 'staff_inout';
   isLate?: boolean;
   lateMinutes?: number;

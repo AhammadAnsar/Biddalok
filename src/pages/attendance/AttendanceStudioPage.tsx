@@ -46,6 +46,7 @@ import { StaffAttendanceTab } from './components/StaffAttendanceTab';
 import { LeaveAndCorrectionsTab } from './components/LeaveAndCorrectionsTab';
 import { DevicesTab } from './components/DevicesTab';
 import { QrAttendanceScannerPanel } from './components/QrAttendanceScannerPanel';
+import { FaceEnrollmentStudioPanel } from '../../components/attendance/FaceEnrollmentStudioPanel';
 import { AttendanceReportsTab } from './components/AttendanceReportsTab';
 import { toast } from '../../utils/toast';
 
@@ -55,7 +56,7 @@ export default function AttendanceStudioPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = (searchParams.get('tab') as StudioTab) || 'today';
   const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
-  const [deviceSubMode, setDeviceSubMode] = useState<'biometric' | 'qr'>('biometric');
+  const [deviceSubMode, setDeviceSubMode] = useState<'biometric' | 'qr' | 'face'>('biometric');
 
   const language = useAppStore((s) => s.language);
   const institution = useAppStore((s) => s.institution);
@@ -392,7 +393,18 @@ export default function AttendanceStudioPage() {
                   : 'text-slate-700 hover:text-slate-900'
               }`}
             >
-              {isBn ? 'QR কোড স্ক্যানার (USB / ওয়েবক্যাম)' : 'QR Code Scanner (USB / Webcam)'}
+              {isBn ? 'QR ও ফেস স্ক্যানার (USB / ওয়েবক্যাম / মোবাইল)' : 'QR & Face Scanner (USB / Webcam / Mobile)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeviceSubMode('face')}
+              className={`px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
+                deviceSubMode === 'face'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              {isBn ? 'ফেস এনরোলমেন্ট স্টুডিও' : 'Face Enrollment Studio'}
             </button>
           </div>
 
@@ -410,7 +422,7 @@ export default function AttendanceStudioPage() {
               institutionName={institutionName}
               onRefresh={loadAll}
             />
-          ) : (
+          ) : deviceSubMode === 'qr' ? (
             <QrAttendanceScannerPanel
               isBn={isBn}
               institution={institution}
@@ -419,6 +431,8 @@ export default function AttendanceStudioPage() {
               canManage={canManage}
               onAttendanceRecorded={loadAll}
             />
+          ) : (
+            <FaceEnrollmentStudioPanel />
           )}
         </div>
       )}

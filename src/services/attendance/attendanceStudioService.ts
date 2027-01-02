@@ -645,7 +645,7 @@ export async function ingestRawEventsAndDeriveDaily(
     punchedAt: string;
     punchState?: number;
     verifyMode?: number;
-    source?: 'biometric_live' | 'biometric_sync' | 'qr_camera' | 'qr_usb' | 'qr_remote' | 'manual';
+    source?: 'biometric_live' | 'biometric_sync' | 'qr_camera' | 'qr_usb' | 'qr_remote' | 'face_local' | 'manual';
     hostReceivedAt?: string;
     personType?: AttendancePersonType;
     personId?: string;

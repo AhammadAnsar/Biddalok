@@ -155,10 +155,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Immutable hashed assets, fonts, icons & PWA manifest: Cache-first across versioned cache
+  // Immutable hashed assets, fonts, icons, local ONNX face models, ORT WASM & PWA manifest: Cache-first
   if (
     url.pathname.startsWith('/assets/') ||
     url.pathname.startsWith('/fonts/') ||
+    url.pathname.startsWith('/models/face/') ||
+    url.pathname.startsWith('/models/ort/') ||
     url.pathname === '/icon.png' ||
     url.pathname === '/icon.svg' ||
     url.pathname === '/mobile-scanner.webmanifest' ||

@@ -358,6 +358,9 @@ function deriveDailySourceFromEvents(events) {
   if (list.some((e) => e.source === 'biometric_live' || e.source === 'biometric_sync')) {
     return { source: 'biometric', label: 'Biometric Terminal' };
   }
+  if (list.some((e) => e.source === 'face_local')) {
+    return { source: 'face_local', label: 'On-Device Face Recognition' };
+  }
   if (list.some((e) => e.source === 'qr_remote')) {
     return { source: 'qr_mobile', label: 'Mobile QR Scanner' };
   }

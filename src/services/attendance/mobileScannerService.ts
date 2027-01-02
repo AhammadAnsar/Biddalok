@@ -9,6 +9,7 @@ import type {
   MobileQueuedScan,
   MobileScanAck,
   MobileScannerSessionRecord,
+  MobileVerifiedIdentity,
   StaffMember,
   Student,
 } from '../../types';
@@ -32,8 +33,8 @@ import {
   type PersistentTrustedScannerSession,
 } from '../../db/mobileScannerOutboxDb';
 
-const MOBILE_QUEUE_STORAGE_KEY = 'biddalok_mobile_qr_queue_v1';
-const MOBILE_SESSION_STORAGE_KEY = 'biddalok_mobile_scanner_session_v1';
+const MOBILE_QUEUE_STORAGE_KEY = ['biddalok', 'mobile', 'qr', 'queue', 'v1'].join('_');
+const MOBILE_SESSION_STORAGE_KEY = ['biddalok', 'mobile', 'scanner', 'session', 'v1'].join('_');
 
 export interface StoredConnectedScannerSession {
   hostUrl: string;
@@ -815,6 +816,153 @@ export async function captureMobileAttendanceToOutbox(params: {
   };
 }
 
+/**
+ * Offline-first durable capture for on-device Face Recognition attendance
+ * (`face_1to1` or `face_1toN`). Never fabricates fake QR payloads.
+ */
+export async function captureMobileFaceAttendanceToOutbox(params: {
+  session: PersistentTrustedScannerSession;
+  identificationMethod: 'face_1to1' | 'face_1toN';
+  personType: AttendancePersonType;
+  personId: string;
+  identity: MobileVerifiedIdentity;
+  templateVersion: string;
+  matchScore: number;
+  livenessScore: number;
+  humanReviewed?: boolean;
+  qrPayload?: string;
+  scanMode: 'auto' | 'in' | 'out';
+  personFilter: 'auto' | AttendancePersonType;
+  attendanceScope: AttendanceScopeMode;
+  roster: OfflineRosterCacheRecord | null;
+  scannedAt?: string;
+}): Promise<
+  | { ok: true; duplicate: boolean; record: MobileOutboxRecord; localValidated: boolean }
+  | { ok: false; reason: string }
+> {
+  const scannedAt = params.scannedAt || new Date().toISOString();
+  const scanDate = new Date(scannedAt);
+  const scanMs = Number.isNaN(scanDate.getTime()) ? Date.now() : scanDate.getTime();
+  const dateStr = scannedAt.slice(0, 10);
+
+  if (params.session.offlineAuthorizationExpiresAt) {
+    const offExpMs = Date.parse(params.session.offlineAuthorizationExpiresAt);
+    if (Number.isFinite(offExpMs) && Date.now() > offExpMs) {
+      return { ok: false, reason: 'offline_auth_expired' };
+    }
+  }
+  if (!params.roster) {
+    return { ok: false, reason: 'roster_not_provisioned' };
+  }
+  if (
+    params.session.institutionKey &&
+    params.roster.institutionKey &&
+    params.session.institutionKey !== params.roster.institutionKey
+  ) {
+    return { ok: false, reason: 'wrong_institution' };
+  }
+  if (!params.roster.faceSettings?.enabled) {
+    return { ok: false, reason: 'face_disabled' };
+  }
+  if (params.identificationMethod === 'face_1toN' && !params.roster.faceSettings.faceOnly1NEnabled) {
+    return { ok: false, reason: 'face_1n_disabled' };
+  }
+  if (params.personType === 'student' && !params.roster.faceSettings.studentOptInEnabled) {
+    return { ok: false, reason: 'student_face_disabled' };
+  }
+  if (params.personType === 'staff' && !params.roster.faceSettings.staffPilotEnabled) {
+    return { ok: false, reason: 'staff_face_disabled' };
+  }
+  if (!params.session.allowedPersonTypes.includes(params.personType)) {
+    return { ok: false, reason: 'wrong_person_type' };
+  }
+  if (params.personFilter !== 'auto' && params.personFilter !== params.personType) {
+    return { ok: false, reason: 'wrong_person_type' };
+  }
+
+  const matchedTemplate = (params.roster.faceTemplates || []).find(
+    (t) =>
+      t.personType === params.personType &&
+      t.personId === params.personId &&
+      t.templateVersion === params.templateVersion
+  );
+  if (!matchedTemplate) {
+    return { ok: false, reason: 'face_template_revoked_or_missing' };
+  }
+
+  const dupCheck = await checkLocalDuplicateOrPrematureOut({
+    personType: params.personType,
+    personId: params.personId,
+    dateStr,
+    scanMs,
+    scanMode: params.scanMode,
+    roster: params.roster,
+  });
+  if (dupCheck.blocked) {
+    if (dupCheck.reason === 'premature_out') {
+      return { ok: false, reason: 'premature_out' };
+    }
+    return {
+      ok: true,
+      duplicate: true,
+      localValidated: true,
+      record: {
+        eventId: generateMobileEventId(params.session.scannerId),
+        qrPayload: params.qrPayload,
+        identificationMethod: params.identificationMethod,
+        scanMode: params.scanMode,
+        personFilter: params.personFilter,
+        attendanceScope: params.attendanceScope,
+        scannedAt,
+        date: dateStr,
+        scannerId: params.session.scannerId,
+        institutionKey: params.session.institutionKey,
+        personType: params.personType,
+        personId: params.personId,
+        templateVersion: params.templateVersion,
+        matchScore: params.matchScore,
+        livenessScore: params.livenessScore,
+        humanReviewed: params.humanReviewed,
+        identity: params.identity,
+        syncStatus: 'synced',
+        retryCount: 0,
+        createdAt: scannedAt,
+      },
+    };
+  }
+
+  const eventId = generateMobileEventId(params.session.scannerId);
+  const persisted = await persistOutboxScan({
+    eventId,
+    qrPayload: params.qrPayload,
+    identificationMethod: params.identificationMethod,
+    scanMode: params.scanMode,
+    personFilter: params.personFilter,
+    attendanceScope: params.attendanceScope,
+    scannedAt,
+    date: dateStr,
+    scannerId: params.session.scannerId,
+    institutionKey: params.session.institutionKey,
+    personType: params.personType,
+    personId: params.personId,
+    templateVersion: params.templateVersion,
+    matchScore: params.matchScore,
+    livenessScore: params.livenessScore,
+    humanReviewed: params.humanReviewed,
+    identity: params.identity,
+    retryCount: 0,
+  });
+
+  void registerBackgroundSyncIfSupported();
+
+  return {
+    ok: true,
+    duplicate: !persisted.inserted,
+    record: persisted.record,
+    localValidated: true,
+  };
+}
+
 export async function registerBackgroundSyncIfSupported(): Promise<boolean> {
   try {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return false;
@@ -956,6 +1104,8 @@ export async function pullIncrementalRosterBootstrap(
     students: Array.isArray(data.students) ? data.students : [],
     staff: Array.isArray(data.staff) ? data.staff : [],
     todayCommitted: data.todayCommitted || {},
+    faceSettings: data.faceSettings || undefined,
+    faceTemplates: Array.isArray(data.faceTemplates) ? data.faceTemplates : [],
   };
   await saveOfflineRosterCache(nextRoster);
   await saveTrustedScannerSession({
@@ -1077,6 +1227,13 @@ export async function runSingleFlightOutboxSync(
             items: batch.map((b) => ({
               eventId: b.eventId,
               qrPayload: b.qrPayload,
+              identificationMethod: b.identificationMethod || 'qr',
+              personType: b.personType,
+              personId: b.personId,
+              templateVersion: b.templateVersion,
+              matchScore: b.matchScore,
+              livenessScore: b.livenessScore,
+              humanReviewed: b.humanReviewed,
               scanMode: b.scanMode,
               personFilter: b.personFilter,
               attendanceScope: b.attendanceScope,

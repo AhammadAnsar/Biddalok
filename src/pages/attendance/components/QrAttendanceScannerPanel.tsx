@@ -17,6 +17,9 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import type {
+  AttendancePersonType,
+  FaceRecognitionMode,
+  FaceRecognitionSettings,
   Institution,
   MobilePairingOffer,
   MobileScannerSessionRecord,
@@ -24,9 +27,22 @@ import type {
   Student,
 } from '../../../types';
 import {
+  getOrCreateInstitutionQrSecret,
   recordQrAttendanceScan,
+  resolvePersonFromQrPayload,
   type ResolvedQrPerson,
 } from '../../../services/attendance/qrCredentialService';
+import {
+  loadDecryptedActiveFaceTemplates,
+  loadFaceRecognitionSettings,
+  recordLocalFaceAttendance,
+} from '../../../services/attendance/faceEnrollmentService';
+import type { DecryptedEnrolledTemplate } from '../../../services/attendance/faceMatcher';
+import {
+  FaceModeScannerPanel,
+  type PendingQrFaceTarget,
+  type VerifiedFaceAttendanceEvent,
+} from '../../../components/attendance/FaceModeScannerPanel';
 import {
   approveHostMobileScanner,
   configureHostMobileTls,
@@ -58,7 +74,7 @@ interface ScanFeedItem {
   status: 'ok' | 'duplicate' | 'error';
   message: string;
   person?: ResolvedQrPerson;
-  source: 'qr_camera' | 'qr_usb';
+  source: 'qr_camera' | 'qr_usb' | 'face_local';
 }
 
 function playFeedbackBeep(success: boolean) {
@@ -95,6 +111,31 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [feed, setFeed] = useState<ScanFeedItem[]>([]);
+  const [faceSettings, setFaceSettings] = useState<FaceRecognitionSettings | null>(null);
+  const [faceMode, setFaceMode] = useState<FaceRecognitionMode>('qr_only');
+  const [faceTemplates, setFaceTemplates] = useState<DecryptedEnrolledTemplate[]>([]);
+  const [pendingQrFaceTarget, setPendingQrFaceTarget] = useState<PendingQrFaceTarget | null>(null);
+  const institutionId = institution?.id || institution?.eiin || 'default_institution';
+
+  useEffect(() => {
+    let cancelled = false;
+    loadFaceRecognitionSettings()
+      .then(async (cfg) => {
+        if (cancelled) return;
+        setFaceSettings(cfg);
+        if (cfg.enabled) {
+          const decrypted = await loadDecryptedActiveFaceTemplates(institutionId).catch(() => []);
+          if (!cancelled) setFaceTemplates(decrypted);
+        } else {
+          setFaceTemplates([]);
+          setFaceMode('qr_only');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [institutionId]);
 
   // Mobile QR Scanner Pairing & Multi-Scanner Host Management
   const [showPairingPanel, setShowPairingPanel] = useState(false);
@@ -221,6 +262,40 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
 
       setProcessing(true);
       try {
+        // In QR + Face (1:1) mode, resolve the QR person and hand off to live Face Verification
+        if (faceMode === 'qr_plus_face' && faceSettings?.enabled) {
+          const secret = await getOrCreateInstitutionQrSecret();
+          const resolved = resolvePersonFromQrPayload({
+            rawPayload: trimmed,
+            institution,
+            students,
+            staff,
+            institutionSecret: secret,
+          });
+          if (resolved.ok === false) {
+            if (soundEnabled) playFeedbackBeep(false);
+            setFeed((prev) => [
+              {
+                id: `${nowMs}`,
+                time: new Date().toLocaleTimeString(isBn ? 'bn-BD' : 'en-US'),
+                status: 'error',
+                message: isBn ? `অবৈধ QR কার্ড (${resolved.reason})` : `Invalid QR card (${resolved.reason})`,
+                source,
+              },
+              ...prev.slice(0, 29),
+            ]);
+            return;
+          }
+          setPendingQrFaceTarget({
+            personType: resolved.person.personType,
+            personId: resolved.person.personId,
+            displayName: resolved.person.displayName,
+            qrPayload: trimmed,
+          });
+          if (soundEnabled) playFeedbackBeep(true);
+          return;
+        }
+
         const res = await recordQrAttendanceScan({
           rawPayload: trimmed,
           source,
@@ -284,7 +359,74 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
         setProcessing(false);
       }
     },
-    [canManage, scanMode, institution, students, staff, isBn, soundEnabled, onAttendanceRecorded]
+    [canManage, faceMode, faceSettings?.enabled, scanMode, institution, students, staff, isBn, soundEnabled, onAttendanceRecorded]
+  );
+
+  const resolveDisplayName = useCallback(
+    (personType: AttendancePersonType, personId: string) => {
+      if (personType === 'staff') {
+        const stf = staff.find((s) => s.id === personId);
+        return stf ? stf.nameBn || stf.name : personId;
+      }
+      const stu = students.find((s) => s.id === personId);
+      return stu ? stu.nameBn || stu.name : personId;
+    },
+    [staff, students]
+  );
+
+  const handleFaceVerified = useCallback(
+    async (ev: VerifiedFaceAttendanceEvent) => {
+      const timeLabel = new Date().toLocaleTimeString(isBn ? 'bn-BD' : 'en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      try {
+        const res = await recordLocalFaceAttendance({
+          personType: ev.personType,
+          personId: ev.personId,
+          scanMode,
+          attendanceScope: ev.personType === 'staff' ? 'staff_inout' : 'gate',
+          matchScore: ev.matchScore,
+          livenessScore: ev.livenessScore,
+          humanReviewed: ev.humanReviewed,
+        });
+        const isDup = res.duplicates > 0 && res.inserted === 0;
+        if (soundEnabled) playFeedbackBeep(!isDup);
+        const name = resolveDisplayName(ev.personType, ev.personId);
+        setFeed((prev) => [
+          {
+            id: `${Date.now()}`,
+            time: timeLabel,
+            status: isDup ? 'duplicate' : 'ok',
+            source: 'face_local',
+            person: {
+              personType: ev.personType,
+              personId: ev.personId,
+              displayName: name,
+              code: ev.personId,
+              format: 'legacy_id',
+              token: ev.personId,
+            },
+            message: isDup
+              ? isBn
+                ? 'ডুপ্লিকেট ফেস হাজিরা (ইতিমধ্যে নথিভুক্ত)'
+                : 'Duplicate face scan (already recorded)'
+              : isBn
+                ? `অন-ডিভাইস ফেস হাজিরা নথিভুক্ত (${Math.round(ev.matchScore * 100)}%)`
+                : `On-device face attendance recorded (${Math.round(ev.matchScore * 100)}%)`,
+          },
+          ...prev.slice(0, 29),
+        ]);
+        if (!isDup) {
+          await onAttendanceRecorded();
+        }
+      } catch (err: any) {
+        if (soundEnabled) playFeedbackBeep(false);
+        toast.error(err?.message || (isBn ? 'ফেস হাজিরা সংরক্ষণ করা যায়নি' : 'Failed to record face attendance'));
+      }
+    },
+    [institutionId, isBn, onAttendanceRecorded, resolveDisplayName, scanMode, soundEnabled]
   );
 
   const stopCamera = useCallback(() => {
@@ -755,6 +897,23 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
             )}
           </div>
         )}
+
+        <FaceModeScannerPanel
+          isBn={isBn}
+          faceSettings={faceSettings}
+          templates={faceTemplates}
+          mode={faceMode}
+          onModeChange={(nextMode) => {
+            setFaceMode(nextMode);
+            setPendingQrFaceTarget(null);
+          }}
+          videoRef={videoRef}
+          cameraActive={cameraActive}
+          pendingQrTarget={pendingQrFaceTarget}
+          onClearQrTarget={() => setPendingQrFaceTarget(null)}
+          resolveDisplayName={resolveDisplayName}
+          onFaceVerified={handleFaceVerified}
+        />
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* USB HID / Manual QR Input */}

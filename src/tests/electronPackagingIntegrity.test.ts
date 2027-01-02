@@ -96,6 +96,10 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
+    fs.mkdirSync(path.join(appDir, 'dist', 'models', 'face'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'manifest.json'), '{}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_detection_yunet_2023mar.onnx'), 'onnx');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_recognition_sface_2021dec_int8.onnx'), 'onnx');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
@@ -132,6 +136,10 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
+    fs.mkdirSync(path.join(appDir, 'dist', 'models', 'face'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'manifest.json'), '{}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_detection_yunet_2023mar.onnx'), 'onnx');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_recognition_sface_2021dec_int8.onnx'), 'onnx');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
@@ -170,6 +178,10 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
+    fs.mkdirSync(path.join(appDir, 'dist', 'models', 'face'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'manifest.json'), '{}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_detection_yunet_2023mar.onnx'), 'onnx');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_recognition_sface_2021dec_int8.onnx'), 'onnx');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.css'), 'body{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'mobile-ok.js'), 'console.log(2);');

@@ -28,6 +28,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 import type {
   AttendancePersonType,
   AttendanceScopeMode,
+  FaceRecognitionMode,
   MobileVerifiedIdentity,
 } from '../../types';
 import {
@@ -50,6 +51,7 @@ import {
 } from '../../db/mobileScannerOutboxDb';
 import {
   captureMobileAttendanceToOutbox,
+  captureMobileFaceAttendanceToOutbox,
   decodeQrFromImageFile,
   decodeQrFromVideoFrame,
   disconnectConnectedMobileSession,
@@ -57,10 +59,18 @@ import {
   pollMobilePairingStatus,
   pullIncrementalRosterBootstrap,
   requestMobilePairing,
+  resolveOfflineProvisionedQr,
   runSingleFlightOutboxSync,
   submitStandaloneMobileScan,
   validateHostOrigin,
 } from '../../services/attendance/mobileScannerService';
+import { decryptFaceVectors } from '../../services/attendance/faceTemplateCrypto';
+import type { DecryptedEnrolledTemplate } from '../../services/attendance/faceMatcher';
+import {
+  FaceModeScannerPanel,
+  type PendingQrFaceTarget,
+  type VerifiedFaceAttendanceEvent,
+} from '../../components/attendance/FaceModeScannerPanel';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
 
 type ConnectionMode = 'live' | 'offline' | 'reconnecting' | 'syncing' | 'revoked';
@@ -166,6 +176,65 @@ export const MobileQrScannerPage: React.FC = () => {
   const [manualInput, setManualInput] = useState('');
   const [lastResult, setLastResult] = useState<HistoryEntry | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [faceMode, setFaceMode] = useState<FaceRecognitionMode>('qr_only');
+  const [pendingQrFaceTarget, setPendingQrFaceTarget] = useState<PendingQrFaceTarget | null>(null);
+  const [decryptedFaceTemplates, setDecryptedFaceTemplates] = useState<DecryptedEnrolledTemplate[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const enabled = Boolean(rosterCache?.faceSettings?.enabled);
+    const entries = rosterCache?.faceTemplates || [];
+    if (!enabled || entries.length === 0) {
+      setDecryptedFaceTemplates([]);
+      if (!enabled) setFaceMode('qr_only');
+      return;
+    }
+    const instId = rosterCache?.institutionKey || trustedSession?.institutionKey || 'default_institution';
+    Promise.all(
+      entries.map(async (entry): Promise<DecryptedEnrolledTemplate | null> => {
+        if (Array.isArray(entry.vectors) && entry.vectors.length > 0) {
+          return {
+            personType: entry.personType,
+            personId: entry.personId,
+            templateVersion: entry.templateVersion,
+            vectors: entry.vectors,
+          };
+        }
+        if (entry.encryptedVectors && entry.iv) {
+          try {
+            const vecs = await decryptFaceVectors({
+              institutionId: instId,
+              personType: entry.personType,
+              personId: entry.personId,
+              templateVersion: entry.templateVersion,
+              encryptedPayload: entry.encryptedVectors,
+              iv: entry.iv,
+            });
+            return {
+              personType: entry.personType,
+              personId: entry.personId,
+              templateVersion: entry.templateVersion,
+              vectors: vecs,
+            };
+          } catch {
+            return null;
+          }
+        }
+        return null;
+      })
+    )
+      .then((list) => {
+        if (!cancelled) {
+          setDecryptedFaceTemplates(list.filter((x): x is DecryptedEnrolledTemplate => Boolean(x)));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDecryptedFaceTemplates([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rosterCache, trustedSession?.institutionKey]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -564,6 +633,37 @@ export const MobileQrScannerPage: React.FC = () => {
             return;
           }
 
+          // In QR + Face (1:1) mode, resolve the QR person locally and hand off to live Face Verification
+          if (faceMode === 'qr_plus_face' && rosterCache?.faceSettings?.enabled) {
+            const localCheck = resolveOfflineProvisionedQr(
+              trimmed,
+              rosterCache,
+              trustedSession.allowedPersonTypes,
+              trustedSession.allowedClassIds,
+              personFilter
+            );
+            if (!localCheck.ok) {
+              if (soundEnabled) playScannerTone('error');
+              triggerVibration('error');
+              recordFeed({
+                id: generateMobileEventId(trustedSession.scannerId),
+                time: timeLabel,
+                status: 'error',
+                message: reasonToText('reason' in localCheck ? localCheck.reason : 'not_found'),
+              });
+              return;
+            }
+            setPendingQrFaceTarget({
+              personType: localCheck.identity.personType,
+              personId: localCheck.identity.personId,
+              displayName: localCheck.identity.displayName,
+              qrPayload: trimmed,
+            });
+            if (soundEnabled) playScannerTone('ok');
+            triggerVibration('ok');
+            return;
+          }
+
           // Persist locally into transactional IndexedDB FIRST (zero silent data loss)
           const captured = await captureMobileAttendanceToOutbox({
             session: trustedSession,
@@ -724,6 +824,7 @@ export const MobileQrScannerPage: React.FC = () => {
       academicClasses,
       academicSections,
       currentUser?.id,
+      faceMode,
       reasonToText,
       refreshOutboxUi,
       triggerSync,
@@ -732,6 +833,143 @@ export const MobileQrScannerPage: React.FC = () => {
 
   // Keep latest decoded handler & stopCamera in refs so continuous camera loop never uses stale closures
   handleDecodedPayloadRef.current = handleDecodedPayload;
+
+  const resolveMobileDisplayName = useCallback(
+    (personType: AttendancePersonType, personId: string) => {
+      if (personType === 'staff') {
+        const stf = rosterCache?.staff.find((s) => s.id === personId);
+        return stf ? stf.nameBn || stf.name : personId;
+      }
+      const stu = rosterCache?.students.find((s) => s.id === personId);
+      return stu ? stu.nameBn || stu.name : personId;
+    },
+    [rosterCache]
+  );
+
+  const handleMobileFaceVerified = useCallback(
+    async (ev: VerifiedFaceAttendanceEvent) => {
+      if (!trustedSession) return;
+      const timeLabel = new Date().toLocaleTimeString(isBn ? 'bn-BD' : 'en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      const recordFeed = (entry: HistoryEntry) => {
+        setLastResult(entry);
+        setHistory((prev) => [entry, ...prev.slice(0, 24)]);
+      };
+      if (connectionMode === 'revoked') {
+        if (soundEnabled) playScannerTone('error');
+        triggerVibration('error');
+        recordFeed({
+          id: generateMobileEventId(trustedSession.scannerId),
+          time: timeLabel,
+          status: 'error',
+          message: isBn ? 'এই স্ক্যানারটি বাতিল (Revoked) করা হয়েছে।' : 'This scanner has been revoked.',
+        });
+        return;
+      }
+
+      const displayName = resolveMobileDisplayName(ev.personType, ev.personId);
+      const identity: MobileVerifiedIdentity = {
+        personType: ev.personType,
+        personId: ev.personId,
+        displayName,
+        code: ev.personId,
+      };
+      try {
+        const captured = await captureMobileFaceAttendanceToOutbox({
+          session: trustedSession,
+          identificationMethod: ev.identificationMethod,
+          personType: ev.personType,
+          personId: ev.personId,
+          identity,
+          templateVersion: ev.templateVersion,
+          matchScore: ev.matchScore,
+          livenessScore: ev.livenessScore,
+          humanReviewed: ev.humanReviewed,
+          qrPayload: ev.qrPayload,
+          scanMode,
+          personFilter,
+          attendanceScope,
+          roster: rosterCache,
+        });
+        if (captured.ok === false) {
+          if (soundEnabled) playScannerTone('error');
+          triggerVibration('error');
+          recordFeed({
+            id: generateMobileEventId(trustedSession.scannerId),
+            time: timeLabel,
+            status: 'error',
+            message: reasonToText('reason' in captured ? captured.reason : undefined),
+          });
+          return;
+        }
+        await refreshOutboxUi();
+        if (captured.duplicate) {
+          if (soundEnabled) playScannerTone('duplicate');
+          triggerVibration('duplicate');
+          recordFeed({
+            id: captured.record.eventId,
+            time: timeLabel,
+            status: 'duplicate',
+            identity,
+            message: isBn ? 'ডুপ্লিকেট ফেস হাজিরা — ইতিমধ্যে সংরক্ষিত' : 'Duplicate face capture — already recorded',
+          });
+          return;
+        }
+        if (soundEnabled) playScannerTone('ok');
+        triggerVibration('ok');
+        const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+        recordFeed({
+          id: captured.record.eventId,
+          time: timeLabel,
+          status: offlineNow || connectionMode === 'offline' ? 'queued' : 'ok',
+          identity,
+          message:
+            offlineNow || connectionMode === 'offline'
+              ? isBn
+                ? `অন-ডিভাইস ফেস হাজিরা লোকালি সংরক্ষিত (${Math.round(ev.matchScore * 100)}%)`
+                : `On-device face captured locally (${Math.round(ev.matchScore * 100)}%)`
+              : isBn
+                ? `অন-ডিভাইস ফেস হাজিরা গৃহীত — হোস্টে সিঙ্ক হচ্ছে (${Math.round(ev.matchScore * 100)}%)`
+                : `On-device face captured — syncing to host (${Math.round(ev.matchScore * 100)}%)`,
+        });
+        if (!offlineNow) {
+          void triggerSync(trustedSession, false);
+        }
+      } catch (err: any) {
+        if (soundEnabled) playScannerTone('error');
+        triggerVibration('error');
+        const isStorageErr = err instanceof StoragePersistenceError || err?.name === 'StoragePersistenceError';
+        if (isStorageErr) setStorageError(err.message);
+        recordFeed({
+          id: generateMobileEventId('face_err'),
+          time: timeLabel,
+          status: 'error',
+          message: isStorageErr
+            ? isBn
+              ? 'ডিভাইস স্টোরেজ পূর্ণ — ফেস হাজিরা সংরক্ষিত হয়নি!'
+              : 'Local storage failed — face capture NOT saved!'
+            : err?.message || 'Face capture failed',
+        });
+      }
+    },
+    [
+      trustedSession,
+      connectionMode,
+      isBn,
+      soundEnabled,
+      resolveMobileDisplayName,
+      scanMode,
+      personFilter,
+      attendanceScope,
+      rosterCache,
+      reasonToText,
+      refreshOutboxUi,
+      triggerSync,
+    ]
+  );
 
   // 5. Global USB / Bluetooth HID QR Scanner keyboard-wedge listener (zero manual click needed)
   useEffect(() => {
@@ -1190,6 +1428,26 @@ export const MobileQrScannerPage: React.FC = () => {
               </div>
             </div>
           </div>
+        )}
+
+        {/* Optional On-Device Face Attendance Mode Selector (Hidden unless admin enables) */}
+        {isTrustedMode && rosterCache?.faceSettings?.enabled && (
+          <FaceModeScannerPanel
+            isBn={isBn}
+            faceSettings={rosterCache.faceSettings}
+            templates={decryptedFaceTemplates}
+            mode={faceMode}
+            onModeChange={(nextMode) => {
+              setFaceMode(nextMode);
+              setPendingQrFaceTarget(null);
+            }}
+            videoRef={videoRef}
+            cameraActive={cameraActive}
+            pendingQrTarget={pendingQrFaceTarget}
+            onClearQrTarget={() => setPendingQrFaceTarget(null)}
+            resolveDisplayName={resolveMobileDisplayName}
+            onFaceVerified={handleMobileFaceVerified}
+          />
         )}
 
         {/* Rejected / Conflicting Events Review Drawer */}

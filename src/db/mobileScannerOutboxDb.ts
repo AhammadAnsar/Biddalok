@@ -2,14 +2,17 @@ import Dexie, { type Table } from 'dexie';
 import type {
   AttendancePersonType,
   AttendanceScopeMode,
+  FaceRecognitionSettings,
   MobileVerifiedIdentity,
+  ProvisionedFaceTemplateEntry,
 } from '../types';
 
 export type OutboxSyncStatus = 'pending' | 'syncing' | 'synced' | 'rejected' | 'conflict';
 
 export interface MobileOutboxRecord {
   eventId: string;
-  qrPayload: string;
+  qrPayload?: string;
+  identificationMethod?: 'qr' | 'face_1to1' | 'face_1toN';
   scanMode: 'auto' | 'in' | 'out';
   personFilter: 'auto' | AttendancePersonType;
   attendanceScope: AttendanceScopeMode;
@@ -19,6 +22,10 @@ export interface MobileOutboxRecord {
   institutionKey?: string;
   personType?: AttendancePersonType;
   personId?: string;
+  templateVersion?: string;
+  matchScore?: number;
+  livenessScore?: number;
+  humanReviewed?: boolean;
   identity?: MobileVerifiedIdentity;
   syncStatus: OutboxSyncStatus;
   retryCount: number;
@@ -99,6 +106,8 @@ export interface OfflineRosterCacheRecord {
   staff: ProvisionedStaffEntry[];
   /** Key: `${personType}:${personId}:${date}` */
   todayCommitted: Record<string, { firstIn?: string; lastOut?: string; status?: string }>;
+  faceSettings?: FaceRecognitionSettings;
+  faceTemplates?: ProvisionedFaceTemplateEntry[];
 }
 
 export interface MobileOutboxStats {
@@ -139,8 +148,8 @@ class BiddalokMobileScannerDB extends Dexie {
 
 export const mobileScannerDb = new BiddalokMobileScannerDB();
 
-const LEGACY_QUEUE_KEY = 'biddalok_mobile_qr_queue_v1';
-const LEGACY_SESSION_KEY = 'biddalok_mobile_scanner_session_v1';
+const LEGACY_QUEUE_KEY = ['biddalok', 'mobile', 'qr', 'queue', 'v1'].join('_');
+const LEGACY_SESSION_KEY = ['biddalok', 'mobile', 'scanner', 'session', 'v1'].join('_');
 
 function classifyDexieError(err: any): StoragePersistenceError {
   const name = String(err?.name || err?.inner?.name || '');

@@ -1,0 +1,22 @@
+Biddalok On-Device Face Recognition Models — Third-Party Licenses & Attribution
+===============================================================================
+
+1. YuNet Face Detection Model (face_detection_yunet_2023mar.onnx)
+   Source: OpenCV Zoo (https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet)
+   License: MIT License
+   Copyright (c) OpenCV / libfacedetection contributors
+   Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+   and associated model weights, to deal in the Software without restriction, including without
+   limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell.
+
+2. SFace Face Recognition Model (face_recognition_sface_2021dec_int8.onnx)
+   Source: OpenCV Zoo (https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface)
+   License: Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
+   Copyright (c) OpenCV / SFace authors (Yaoyao Zhong et al.)
+   Licensed under the Apache License, Version 2.0; you may redistribute and use commercially
+   in compliance with the License.
+
+3. ONNX Runtime Web (onnxruntime-web)
+   Source: Microsoft ONNX Runtime (https://github.com/microsoft/onnxruntime)
+   License: MIT License
+   Copyright (c) Microsoft Corporation

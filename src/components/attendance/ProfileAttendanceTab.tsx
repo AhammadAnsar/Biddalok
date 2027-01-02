@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
+  Camera,
   CheckCircle2,
   Clock,
   Download,
@@ -26,11 +27,14 @@ import {
   isPersonActiveOnDate,
 } from '../../services/attendance/attendanceRulesEngine';
 import { exportAttendanceSummaryPdf } from '../../services/attendance/attendancePdfExporter';
+import { listFaceTemplates } from '../../services/attendance/faceEnrollmentService';
+import { FaceEnrollmentModal } from './FaceEnrollmentModal';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
 import { toast } from '../../utils/toast';
 import type {
   AttendancePersonType,
   AttendanceStudioSettings,
+  FaceTemplateRecord,
   StaffMember,
   Student,
   StudentAttendance,
@@ -96,6 +100,7 @@ const SOURCE_LABELS: Record<string, { bn: string; en: string }> = {
   qr_camera: { bn: 'QR ক্যামেরা', en: 'QR Camera' },
   qr_usb: { bn: 'QR স্ক্যানার', en: 'QR Scanner' },
   qr_remote: { bn: 'QR মোবাইল', en: 'QR Mobile' },
+  face_local: { bn: 'ফেস (অন-ডিভাইস)', en: 'Face (On-Device)' },
   manual: { bn: 'ম্যানুয়াল', en: 'Manual' },
   correction: { bn: 'সংশোধিত', en: 'Corrected' },
 };
@@ -113,6 +118,8 @@ export const ProfileAttendanceTab: React.FC<ProfileAttendanceTabProps> = ({
   const isBn = language === 'bn';
 
   const canView = hasRolePermission(activeRole, 'view:attendance', currentUser?.allowedModules);
+  const canManage = hasRolePermission(activeRole, 'attendance:manage', currentUser?.allowedModules);
+  const institutionId = institution?.id || institution?.eiin || 'default_institution';
   const today = getLocalDateString();
   const [periodMode, setPeriodMode] = useState<PeriodMode>('month');
   const [monthKey, setMonthKey] = useState<string>(() => today.slice(0, 7));
@@ -120,6 +127,23 @@ export const ProfileAttendanceTab: React.FC<ProfileAttendanceTabProps> = ({
   const [customStart, setCustomStart] = useState<string>(() => `${today.slice(0, 7)}-01`);
   const [customEnd, setCustomEnd] = useState<string>(() => today);
   const [exporting, setExporting] = useState(false);
+  const [faceModalOpen, setFaceModalOpen] = useState(false);
+  const [faceTemplate, setFaceTemplate] = useState<FaceTemplateRecord | null>(null);
+
+  const loadPersonFaceTemplate = useCallback(async () => {
+    if (!personId) return;
+    try {
+      const all = await listFaceTemplates(institutionId);
+      const found = all.find((t) => t.personType === personType && t.personId === personId) || null;
+      setFaceTemplate(found);
+    } catch {
+      setFaceTemplate(null);
+    }
+  }, [institutionId, personId, personType]);
+
+  useEffect(() => {
+    void loadPersonFaceTemplate();
+  }, [loadPersonFaceTemplate]);
 
   const { startDate, endDate } = useMemo(() => {
     if (periodMode === 'month') {
@@ -432,7 +456,29 @@ export const ProfileAttendanceTab: React.FC<ProfileAttendanceTabProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => setFaceModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold cursor-pointer ${
+                faceTemplate?.status === 'active'
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-50 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5 text-emerald-600" />
+              <span>
+                {faceTemplate?.status === 'active'
+                  ? isBn
+                    ? 'ফেস সক্রিয় (পরিচালনা)'
+                    : 'Face Enrolled'
+                  : isBn
+                    ? 'ফেস এনরোলমেন্ট'
+                    : 'Face Enrollment'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             disabled={exporting || computed.timeline.length === 0}
@@ -595,6 +641,23 @@ export const ProfileAttendanceTab: React.FC<ProfileAttendanceTabProps> = ({
           </table>
         </div>
       </div>
+
+      <FaceEnrollmentModal
+        open={faceModalOpen}
+        institutionId={institutionId}
+        target={{
+          personType,
+          personId,
+          displayName: personName,
+          subtitle,
+          defaultGuardianName: student?.guardianName || student?.fatherName || student?.motherName || '',
+        }}
+        existingTemplate={faceTemplate}
+        onClose={() => setFaceModalOpen(false)}
+        onCompleted={() => {
+          void loadPersonFaceTemplate();
+        }}
+      />
     </div>
   );
 };

@@ -415,7 +415,7 @@ describe('Biddalok Permanent Database Architecture Enforcement & Regression Suit
         const migratedClasses = verifyDb.prepare('SELECT * FROM academicClasses ORDER BY id').all() as any[];
         verifyDb.close();
 
-        expect(ver.v).toBe(13);
+        expect(ver.v).toBe(14);
         expect(migratedClasses).toHaveLength(2);
         expect(migratedClasses.map((c) => c.id)).toEqual(['cls_seven', 'cls_six']);
         expect(migratedClasses.find((c) => c.id === 'cls_six')?.nameBn).toBe('ষষ্ঠ শ্রেণি');

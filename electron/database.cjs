@@ -386,6 +386,8 @@ const SQLITE_DOMAIN_TABLE_MAP = [
   { payloadKey: 'attendanceRawEvents', tableName: 'attendanceRawEvents' },
   { payloadKey: 'attendanceShifts', tableName: 'attendanceShifts' },
   { payloadKey: 'attendanceCorrectionLogs', tableName: 'attendanceCorrectionLogs' },
+  { payloadKey: 'faceTemplates', tableName: 'faceTemplates' },
+  { payloadKey: 'faceConsentLogs', tableName: 'faceConsentLogs' },
 
   // Integrity & Operational Queues + Retired Staging
   { payloadKey: 'quarantineRecords', tableName: 'quarantineRecords' },
@@ -442,7 +444,7 @@ const ALL_PAYLOAD_DOMAINS = [
   'admissionDocumentChecks', 'admissionTestPlans', 'admissionTestEntries',
   'admissionSelectionRuns', 'admissionOffers', 'admissionConversions', 'admissionAuditLogs',
   'attendanceDevices', 'attendanceDeviceUsers', 'attendanceRawEvents', 'attendanceShifts',
-  'attendanceCorrectionLogs', 'attendanceStudioSettings'
+  'attendanceCorrectionLogs', 'attendanceStudioSettings', 'faceTemplates', 'faceConsentLogs'
 ];
 
 function collectMediaFilesRecursive(rootMediaDir) {
@@ -2330,22 +2332,56 @@ function runMigrations(dbInstance) {
       INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (13, datetime('now'));
       COMMIT;
     `);
+  }
 
-    const hasStuAtt = dbInstance
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'studentAttendance'")
-      .get();
-    if (hasStuAtt) {
-      dbInstance.exec(`
-        CREATE INDEX IF NOT EXISTS idx_studentAttendance_date_class ON studentAttendance(date, classId, sectionId);
-        CREATE INDEX IF NOT EXISTS idx_studentAttendance_student_date ON studentAttendance(studentId, date);
-      `);
-    }
-    const hasStfAtt = dbInstance
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'staffAttendance'")
-      .get();
-    if (hasStfAtt) {
-      dbInstance.exec(`CREATE INDEX IF NOT EXISTS idx_staffAttendance_date ON staffAttendance(date);`);
-    }
+  if (currentVersion < 14) {
+    dbInstance.exec(`
+      BEGIN TRANSACTION;
+
+      CREATE TABLE IF NOT EXISTS faceTemplates (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        personType TEXT NOT NULL,
+        personId TEXT NOT NULL,
+        templateVersion TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        updatedAt TEXT NOT NULL,
+        rawJson TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_faceTemplates_person ON faceTemplates(personType, personId);
+      CREATE INDEX IF NOT EXISTS idx_faceTemplates_inst_status ON faceTemplates(institutionId, status);
+
+      CREATE TABLE IF NOT EXISTS faceConsentLogs (
+        id TEXT PRIMARY KEY,
+        institutionId TEXT NOT NULL,
+        personType TEXT NOT NULL,
+        personId TEXT NOT NULL,
+        action TEXT NOT NULL,
+        timestamp TEXT NOT NULL,
+        rawJson TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_faceConsent_person ON faceConsentLogs(personType, personId);
+      CREATE INDEX IF NOT EXISTS idx_faceConsent_ts ON faceConsentLogs(timestamp);
+
+      INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (14, datetime('now'));
+      COMMIT;
+    `);
+  }
+
+  const hasStuAtt = dbInstance
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'studentAttendance'")
+    .get();
+  if (hasStuAtt) {
+    dbInstance.exec(`
+      CREATE INDEX IF NOT EXISTS idx_studentAttendance_date_class ON studentAttendance(date, classId, sectionId);
+      CREATE INDEX IF NOT EXISTS idx_studentAttendance_student_date ON studentAttendance(studentId, date);
+    `);
+  }
+  const hasStfAtt = dbInstance
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'staffAttendance'")
+    .get();
+  if (hasStfAtt) {
+    dbInstance.exec(`CREATE INDEX IF NOT EXISTS idx_staffAttendance_date ON staffAttendance(date);`);
   }
 }
 
@@ -4129,6 +4165,10 @@ function initDatabase(mainWindow) {
 
         if (targetTable === 'attendanceCorrectionLogs' && (opAction === 'delete' || opAction === 'bulkDelete' || opAction === 'replaceAll')) {
           throw new Error('Forbidden: Attendance correction audit logs are immutable and cannot be deleted.');
+        }
+
+        if (targetTable === 'faceConsentLogs' && (opAction === 'delete' || opAction === 'bulkDelete' || opAction === 'replaceAll')) {
+          throw new Error('Forbidden: Biometric consent audit logs are immutable and cannot be deleted.');
         }
 
         if (targetTable === 'attendanceRawEvents' && (opAction === 'delete' || opAction === 'bulkDelete' || opAction === 'replaceAll')) {

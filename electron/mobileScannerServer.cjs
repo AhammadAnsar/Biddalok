@@ -430,6 +430,7 @@ const tls = require('tls');
 const ALLOWED_STATIC_MIME = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.js', 'application/javascript; charset=utf-8'],
+  ['.mjs', 'application/javascript; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'],
   ['.svg', 'image/svg+xml'],
   ['.png', 'image/png'],
@@ -437,18 +438,20 @@ const ALLOWED_STATIC_MIME = new Map([
   ['.ttf', 'font/ttf'],
   ['.webmanifest', 'application/manifest+json; charset=utf-8'],
   ['.json', 'application/json; charset=utf-8'],
+  ['.onnx', 'application/octet-stream'],
+  ['.wasm', 'application/wasm'],
 ]);
 
 const MOBILE_SCANNER_CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
-  "connect-src 'self'",
+  "connect-src 'self' blob:",
   "font-src 'self' data:",
   "manifest-src 'self'",
-  "worker-src 'self'",
+  "worker-src 'self' blob:",
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -567,6 +570,8 @@ function tryServeMobileStaticAsset(req, res, pathname) {
   const isAllowedPrefix =
     cleanRel.startsWith('assets/') ||
     cleanRel.startsWith('fonts/') ||
+    cleanRel.startsWith('models/face/') ||
+    cleanRel.startsWith('models/ort/') ||
     cleanRel === 'icon.svg' ||
     cleanRel === 'icon.png' ||
     cleanRel === 'mobile-scanner.webmanifest' ||
@@ -585,7 +590,9 @@ function tryServeMobileStaticAsset(req, res, pathname) {
   }
 
   const ext = path.extname(baseName).toLowerCase();
-  if (ext === '.json' && cleanRel !== 'mobile-scanner-precache.json') return false;
+  if (ext === '.json' && cleanRel !== 'mobile-scanner-precache.json' && cleanRel !== 'models/face/manifest.json') {
+    return false;
+  }
   const mime = ALLOWED_STATIC_MIME.get(ext);
   if (!mime || ext === '.html') return false;
 
@@ -604,9 +611,14 @@ function tryServeMobileStaticAsset(req, res, pathname) {
   if (cleanRel === 'mobile-scanner-sw.js') {
     headers['Cache-Control'] = 'no-cache';
     headers['Service-Worker-Allowed'] = '/';
-  } else if (cleanRel === 'mobile-scanner-precache.json') {
+  } else if (cleanRel === 'mobile-scanner-precache.json' || cleanRel === 'models/face/manifest.json') {
     headers['Cache-Control'] = 'no-cache';
-  } else if (cleanRel.startsWith('assets/') || cleanRel.startsWith('fonts/')) {
+  } else if (
+    cleanRel.startsWith('assets/') ||
+    cleanRel.startsWith('fonts/') ||
+    cleanRel.startsWith('models/face/') ||
+    cleanRel.startsWith('models/ort/')
+  ) {
     headers['Cache-Control'] = 'public, max-age=86400, immutable';
   }
   res.writeHead(200, headers);
@@ -906,9 +918,83 @@ function buildAuthorizedRosterBootstrap(db, session, sinceVersion = '') {
     } catch {}
   }
 
+  // Scoped Face Recognition settings & active encrypted templates (only when enabled by admin)
+  let faceSettings = {
+    enabled: false,
+    staffPilotEnabled: true,
+    faceOnly1NEnabled: false,
+    studentOptInEnabled: false,
+    matchThreshold: 0.42,
+    marginThreshold: 0.06,
+    minLivenessScore: 0.55,
+    minQualityScore: 0.50,
+    requireHumanReviewBelow: 0.50,
+    modelBundleVersion: 'face-bundle-2026.1',
+    templateVersion: 'sface-2021dec-int8-v1',
+  };
+  try {
+    const faceRow = db.prepare("SELECT value FROM system_settings WHERE key = 'faceRecognitionSettings'").get();
+    if (faceRow && faceRow.value) {
+      faceSettings = { ...faceSettings, ...(JSON.parse(faceRow.value) || {}) };
+    }
+  } catch {}
+
+  const authorizedStudentIds = new Set(students.map((s) => s.id));
+  const authorizedStaffIds = new Set(staff.map((s) => s.id));
+  const faceTemplates = [];
+  if (faceSettings.enabled) {
+    try {
+      const tplRows = db.prepare("SELECT rawJson FROM faceTemplates WHERE status = 'active'").all();
+      for (const r of tplRows) {
+        const tpl = JSON.parse(r.rawJson);
+        if (!tpl || tpl.status !== 'active' || !tpl.encryptedPayload || !tpl.consentRef) continue;
+        if (tpl.personType === 'student') {
+          if (!faceSettings.studentOptInEnabled) continue;
+          if (!authorizedStudentIds.has(tpl.personId)) continue;
+        } else if (tpl.personType === 'staff') {
+          if (!faceSettings.staffPilotEnabled) continue;
+          if (!authorizedStaffIds.has(tpl.personId)) continue;
+        } else {
+          continue;
+        }
+        faceTemplates.push({
+          personType: tpl.personType,
+          personId: tpl.personId,
+          templateVersion: String(tpl.templateVersion || faceSettings.templateVersion),
+          modelId: tpl.modelId || 'sface-2021dec-int8',
+          encryptedVectors: tpl.encryptedPayload,
+          iv: tpl.iv,
+          updatedAt: tpl.updatedAt,
+        });
+      }
+    } catch {}
+  }
+
   const versionHash = crypto
     .createHash('sha256')
-    .update(JSON.stringify({ instKey, students, staff, revokedCardTokens, policy }))
+    .update(
+      JSON.stringify({
+        instKey,
+        students,
+        staff,
+        revokedCardTokens,
+        policy,
+        faceSettings: {
+          enabled: faceSettings.enabled,
+          staffPilotEnabled: faceSettings.staffPilotEnabled,
+          faceOnly1NEnabled: faceSettings.faceOnly1NEnabled,
+          studentOptInEnabled: faceSettings.studentOptInEnabled,
+          matchThreshold: faceSettings.matchThreshold,
+          marginThreshold: faceSettings.marginThreshold,
+          minLivenessScore: faceSettings.minLivenessScore,
+          minQualityScore: faceSettings.minQualityScore,
+          requireHumanReviewBelow: faceSettings.requireHumanReviewBelow,
+          modelBundleVersion: faceSettings.modelBundleVersion,
+          templateVersion: faceSettings.templateVersion,
+        },
+        faceTemplateSig: faceTemplates.map((t) => `${t.personType}:${t.personId}:${t.templateVersion}:${t.updatedAt}`),
+      })
+    )
     .digest('hex')
     .slice(0, 16);
 
@@ -938,9 +1024,165 @@ function buildAuthorizedRosterBootstrap(db, session, sinceVersion = '') {
     students,
     staff,
     todayCommitted,
+    faceSettings,
+    faceTemplates,
     allowedPersonTypes: session.allowedPersonTypes,
     allowedClassIds: session.allowedClassIds,
     allowedScopes: session.allowedScopes,
+  };
+}
+
+function loadFaceSettingsFromSqlite(db) {
+  const defaults = {
+    enabled: false,
+    staffPilotEnabled: true,
+    faceOnly1NEnabled: false,
+    studentOptInEnabled: false,
+    matchThreshold: 0.42,
+    marginThreshold: 0.06,
+    minLivenessScore: 0.55,
+    minQualityScore: 0.50,
+    requireHumanReviewBelow: 0.50,
+    modelBundleVersion: 'face-bundle-2026.1',
+    templateVersion: 'sface-2021dec-int8-v1',
+  };
+  try {
+    const row = db.prepare("SELECT value FROM system_settings WHERE key = 'faceRecognitionSettings'").get();
+    if (row && row.value) {
+      return { ...defaults, ...(JSON.parse(row.value) || {}) };
+    }
+  } catch {}
+  return defaults;
+}
+
+/**
+ * Authoritative host-side verification for face_1to1 and face_1toN events.
+ * Never trusts client-claimed matches blindly: validates feature activation,
+ * mode policy, device scope, active non-revoked template, templateVersion,
+ * consentRef, liveness minimum, and (for 1:1) QR-to-Face person consistency.
+ */
+function verifyFaceEventOnHost(db, session, item) {
+  const faceSettings = loadFaceSettingsFromSqlite(db);
+  if (!faceSettings.enabled) {
+    return { ok: false, reason: 'face_disabled' };
+  }
+
+  const method = String(item.identificationMethod || '').trim();
+  if (method === 'face_1toN' && !faceSettings.faceOnly1NEnabled) {
+    return { ok: false, reason: 'face_1n_disabled' };
+  }
+
+  const personType = item.personType === 'student' || item.personType === 'staff' ? item.personType : null;
+  const personId = String(item.personId || '').trim();
+  if (!personType || !personId) {
+    return { ok: false, reason: 'invalid_face_identity' };
+  }
+
+  const personFilter = item.personFilter || 'auto';
+  if (personFilter !== 'auto' && personFilter !== personType) {
+    return { ok: false, reason: 'wrong_person_type' };
+  }
+  const allowedTypes = Array.isArray(session.allowedPersonTypes) ? session.allowedPersonTypes : ['student', 'staff'];
+  if (!allowedTypes.includes(personType)) {
+    return { ok: false, reason: 'wrong_person_type' };
+  }
+
+  if (personType === 'student' && !faceSettings.studentOptInEnabled) {
+    return { ok: false, reason: 'student_face_disabled' };
+  }
+  if (personType === 'staff' && !faceSettings.staffPilotEnabled) {
+    return { ok: false, reason: 'staff_face_disabled' };
+  }
+
+  const minLiveness = Number(faceSettings.minLivenessScore) || 0.55;
+  if (typeof item.livenessScore === 'number' && item.livenessScore < minLiveness) {
+    return { ok: false, reason: 'liveness_failed' };
+  }
+
+  // Verify active, non-revoked template + consent + templateVersion in SQLite
+  let activeTemplate = null;
+  try {
+    const rows = db
+      .prepare("SELECT rawJson FROM faceTemplates WHERE personType = ? AND personId = ? AND status = 'active'")
+      .all(personType, personId);
+    for (const r of rows) {
+      const parsed = JSON.parse(r.rawJson);
+      if (parsed && parsed.status === 'active') {
+        activeTemplate = parsed;
+        break;
+      }
+    }
+  } catch {
+    return { ok: false, reason: 'face_template_lookup_failed' };
+  }
+
+  if (!activeTemplate || !activeTemplate.encryptedPayload) {
+    return { ok: false, reason: 'face_template_revoked_or_missing' };
+  }
+  if (!activeTemplate.consentRef) {
+    return { ok: false, reason: 'face_consent_missing' };
+  }
+  if (
+    item.templateVersion != null &&
+    String(item.templateVersion).trim() !== String(activeTemplate.templateVersion || '').trim()
+  ) {
+    return { ok: false, reason: 'face_template_version_mismatch' };
+  }
+
+  // For QR + Face 1:1, verify QR payload resolves to the exact same person
+  if (method === 'face_1to1' && item.qrPayload) {
+    const qrRes = resolvePersonInSqlite(db, String(item.qrPayload).trim(), session, personFilter);
+    if (!qrRes.ok) {
+      return { ok: false, reason: qrRes.reason || 'qr_mismatch' };
+    }
+    if (qrRes.identity.personType !== personType || qrRes.identity.personId !== personId) {
+      return { ok: false, reason: 'face_qr_identity_mismatch' };
+    }
+    return { ok: true, identity: qrRes.identity };
+  }
+
+  // Resolve canonical active person record from SQLite
+  if (personType === 'student') {
+    const row = db.prepare('SELECT rawJson FROM students WHERE id = ?').get(personId);
+    if (!row || !row.rawJson) return { ok: false, reason: 'not_found' };
+    const stu = JSON.parse(row.rawJson);
+    const st = String(stu.status || 'active').toLowerCase();
+    if (st !== 'active' && st !== '') return { ok: false, reason: 'inactive' };
+    if (Array.isArray(session.allowedClassIds) && session.allowedClassIds.length > 0) {
+      if (!stu.classId || !session.allowedClassIds.includes(stu.classId)) {
+        return { ok: false, reason: 'unauthorized_class' };
+      }
+    }
+    return {
+      ok: true,
+      identity: {
+        personType: 'student',
+        personId: stu.id,
+        displayName: stu.nameBn || stu.name || stu.id,
+        nameBn: stu.nameBn || undefined,
+        code: stu.studentId || stu.roll || stu.id,
+        className: stu.class || undefined,
+        sectionName: stu.section || undefined,
+        roll: stu.roll || undefined,
+      },
+    };
+  }
+
+  const row = db.prepare('SELECT rawJson FROM staff WHERE id = ?').get(personId);
+  if (!row || !row.rawJson) return { ok: false, reason: 'not_found' };
+  const stf = JSON.parse(row.rawJson);
+  const st = String(stf.status || 'active').toLowerCase();
+  if (st !== 'active' && st !== 'on_leave') return { ok: false, reason: 'inactive' };
+  return {
+    ok: true,
+    identity: {
+      personType: 'staff',
+      personId: stf.id,
+      displayName: stf.nameBn || stf.name || stf.id,
+      nameBn: stf.nameBn || undefined,
+      code: stf.customStaffId || stf.id,
+      designation: stf.designationBn || stf.designation || undefined,
+    },
   };
 }
 
@@ -989,8 +1231,11 @@ function lookupDurableProcessedEvent(db, eventId) {
 
 function processSingleScanOnHost(db, session, item) {
   const eventId = String(item.eventId || '').trim();
+  const identificationMethod = String(item.identificationMethod || 'qr').trim();
+  const isFaceEvent = identificationMethod === 'face_1to1' || identificationMethod === 'face_1toN';
   const qrPayload = String(item.qrPayload || '').trim();
-  if (!eventId || !qrPayload) {
+
+  if (!eventId || (!isFaceEvent && !qrPayload)) {
     session.rejectedScans = (session.rejectedScans || 0) + 1;
     return { ok: false, eventId, committed: false, reason: 'invalid_format' };
   }
@@ -1014,7 +1259,9 @@ function processSingleScanOnHost(db, session, item) {
       };
     }
 
-    const resolved = resolvePersonInSqlite(db, qrPayload, session, item.personFilter || 'auto');
+    const resolved = isFaceEvent
+      ? verifyFaceEventOnHost(db, session, item)
+      : resolvePersonInSqlite(db, qrPayload, session, item.personFilter || 'auto');
     if (!resolved.ok) {
       session.rejectedScans = (session.rejectedScans || 0) + 1;
       return { ok: false, eventId, committed: false, reason: resolved.reason };
@@ -1064,6 +1311,7 @@ function processSingleScanOnHost(db, session, item) {
       }
 
       const isHistoricalOffline = hostNowMs - validDate.getTime() > 10 * 60_000;
+      const rawSource = isFaceEvent ? 'face_local' : 'qr_remote';
       const commitRes = persistAndDeriveBatchSqlite(
         db,
         { id: session.scannerId },
@@ -1075,15 +1323,20 @@ function processSingleScanOnHost(db, session, item) {
             personId: resolved.identity.personId,
             punchedAt,
             punchState,
-            verifyMode: 99,
+            verifyMode: isFaceEvent ? 15 : 99,
             eventId,
             scannerId: session.scannerId,
             operatorId: session.operatorId,
             sessionId: session.sessionId,
+            identificationMethod,
+            templateVersion: isFaceEvent && item.templateVersion ? String(item.templateVersion).trim() : undefined,
+            matchScore: isFaceEvent && typeof item.matchScore === 'number' ? item.matchScore : undefined,
+            livenessScore: isFaceEvent && typeof item.livenessScore === 'number' ? item.livenessScore : undefined,
+            humanReviewed: isFaceEvent ? Boolean(item.humanReviewed) : undefined,
             attendanceScope: item.attendanceScope || (resolved.identity.personType === 'staff' ? 'staff_inout' : 'gate'),
           },
         ],
-        'qr_remote',
+        rawSource,
         { isHistoricalSync: isHistoricalOffline, now: validDate }
       );
 

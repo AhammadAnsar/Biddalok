@@ -123,6 +123,7 @@ export default [
       'scratch/**',
       'Biddalok - GitHub Ready/**',
       'Website Demo with CMS/**',
+      'public/models/ort/**',
       '*.cjs',
       '*.js',
       'test-*.ts',

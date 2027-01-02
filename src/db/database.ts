@@ -193,6 +193,10 @@ export class BiddalokDB extends Dexie {
   attendanceRawEvents!: Table<AttendanceRawEvent, string>;
   attendanceShifts!: Table<AttendanceShiftRule, string>;
   attendanceCorrectionLogs!: Table<AttendanceCorrectionLog, string>;
+
+  // On-Device Face Recognition Tables (Version 24)
+  faceTemplates!: Table<any, string>;
+  faceConsentLogs!: Table<any, string>;
   
   constructor() {
     super('BiddalokDB');
@@ -684,6 +688,12 @@ export class BiddalokDB extends Dexie {
       attendanceShifts: 'id, targetType, isDefault, isActive',
       attendanceCorrectionLogs: 'id, personType, personId, date, actorId, createdAt, [personId+date]',
       messageQueue: 'id, recipientId, status, idempotencyKey, category, attendanceDate, createdAt'
+    });
+
+    // Version 24 (On-Device Face Recognition — Encrypted Templates & Auditable Consent Logs)
+    this.version(24).stores({
+      faceTemplates: 'id, institutionId, personType, personId, status, templateVersion, [personType+personId], [institutionId+status]',
+      faceConsentLogs: 'id, institutionId, personType, personId, action, timestamp, [personType+personId]'
     });
   }
 }
@@ -1895,6 +1905,8 @@ export async function clearAllDexieTables(): Promise<void> {
       db.attendanceRawEvents.clear(),
       db.attendanceShifts.clear(),
       db.attendanceCorrectionLogs.clear(),
+      db.faceTemplates.clear(),
+      db.faceConsentLogs.clear(),
     ]);
     console.log('[DexieSync] All Dexie tables cleared with 100% domain coverage.');
   } catch (error) {
