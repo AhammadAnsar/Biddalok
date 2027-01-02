@@ -17,13 +17,14 @@ const {
   isHolidayDate: sharedIsHolidayDate,
   isPersonActiveOnDate,
   deriveDailyAttendanceFromEvents,
+  deriveDailySourceFromEvents,
 } = require('../src/services/attendance/sharedAttendanceRules.cjs');
 
 const DEFAULT_SETTINGS = DEFAULT_ATTENDANCE_STUDIO_SETTINGS;
 const DEFAULT_SHIFT = DEFAULT_SHIFT_RULE_BASE;
 
-function isHolidayDate(dateStr, holidays, weeklyHolidays) {
-  return sharedIsHolidayDate(dateStr, holidays, weeklyHolidays).isHoliday;
+function isHolidayDate(dateStr, holidays, weeklyHolidays, personType) {
+  return sharedIsHolidayDate(dateStr, holidays, weeklyHolidays, personType).isHoliday;
 }
 
 function loadSettings(db) {
@@ -191,7 +192,7 @@ function deriveAndUpsertGroupInTx({
   if (dayEvents.length === 0) return false;
 
   const shift = resolveShift(shifts, grp.personType, settings);
-  const hol = isHolidayDate(grp.date, holidays, settings.weeklyHolidays);
+  const hol = isHolidayDate(grp.date, holidays, settings.weeklyHolidays, grp.personType);
   const approvedLeave = leaves.some(
     (l) => l.staffId === grp.personId && l.startDate <= grp.date && l.endDate >= grp.date
   );
@@ -207,6 +208,12 @@ function deriveAndUpsertGroupInTx({
   });
 
   if (derived.status === 'unmarked' || derived.status === 'holiday') return false;
+
+  const sourceInfo = deriveDailySourceFromEvents(dayEvents);
+  const effectiveRecordedBy =
+    sourceInfo.source === 'biometric'
+      ? recordedByLabel
+      : sourceInfo.label;
 
   if (grp.personType === 'student') {
     const stuRow = stmts.selectStudent.get(grp.personId);
@@ -228,7 +235,9 @@ function deriveAndUpsertGroupInTx({
     }
 
     const studentStatus =
-      derived.status === 'late'
+      derived.status === 'half_day'
+        ? 'half_day'
+        : derived.status === 'late'
         ? 'late'
         : derived.status === 'leave'
         ? 'leave'
@@ -245,7 +254,8 @@ function deriveAndUpsertGroupInTx({
       status: studentStatus,
       inTime: derived.inTime || existing?.inTime || '',
       outTime: derived.outTime || existing?.outTime || '',
-      source: 'biometric',
+      source: sourceInfo.source,
+      attendanceScope: dayEvents.find((e) => e.attendanceScope)?.attendanceScope || existing?.attendanceScope,
       isLate: derived.isLate,
       lateMinutes: derived.lateMinutes,
       isEarlyLeave: derived.isEarlyLeave,
@@ -253,7 +263,7 @@ function deriveAndUpsertGroupInTx({
       shiftId: shift.id,
       rawEventCount: derived.rawEventCount,
       note: existing?.note || (derived.missingIn ? 'OUT-only punch (missing IN)' : undefined),
-      recordedBy: recordedByLabel,
+      recordedBy: effectiveRecordedBy,
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
     };
@@ -354,8 +364,8 @@ function deriveAndUpsertGroupInTx({
     status: staffStatus,
     inTime: derived.inTime || existing?.inTime || '',
     outTime: derived.outTime || existing?.outTime || '',
-    source: 'biometric',
-    updatedBy: recordedByLabel,
+    source: sourceInfo.source,
+    updatedBy: effectiveRecordedBy,
     correctionReason: derived.leaveConflict
       ? 'Leave/punch conflict: attended on approved leave'
       : existing?.correctionReason || '',
@@ -465,7 +475,7 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
     const affected = new Map(); // key -> { personType, personId, date, allowSms, isReconcileMissing, triggerEvent }
 
     for (const log of slice) {
-      const deviceUserId = String(log.userId || '').trim();
+      const deviceUserId = String(log.userId || log.deviceUserId || '').trim();
       const punchedAt = String(log.punchedAt || '').trim();
       if (!deviceUserId || !punchedAt || punchedAt.length < 10) continue;
 
@@ -478,8 +488,8 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
       const isBeforeEffective =
         mappedRaw && mappedRaw.effectiveFrom && punchedAt.slice(0, 19) < mappedRaw.effectiveFrom;
       const mapped = mappedRaw && !isBeforeEffective ? mappedRaw : null;
-      const personType = mapped ? mapped.personType : 'unknown';
-      const personId = mapped ? mapped.personId : null;
+      const personType = log.personType || (mapped ? mapped.personType : 'unknown');
+      const personId = log.personId || (mapped ? mapped.personId : null);
       const hostReceivedAt = log.hostReceivedAt || nowIso;
       const id = `raw_${crypto.createHash('sha1').update(idempotencyKey).digest('hex').slice(0, 16)}`;
 
@@ -498,6 +508,11 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
         source,
         hostReceivedAt,
         clockOffsetSec: device.clockOffsetSec,
+        eventId: log.eventId || undefined,
+        scannerId: log.scannerId || undefined,
+        operatorId: log.operatorId || undefined,
+        sessionId: log.sessionId || undefined,
+        attendanceScope: log.attendanceScope || undefined,
         createdAt: nowIso,
       };
 

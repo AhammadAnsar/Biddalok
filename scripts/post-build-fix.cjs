@@ -63,6 +63,55 @@ function runPostBuildFix(distDir = path.join(__dirname, '../dist')) {
   }
 
   console.log(`Verified dist/index.html and ${assetRefs.length} referenced bundle assets.`);
+
+  // Generate versioned precache manifest for the independent Mobile Attendance Scanner PWA
+  const mobileHtmlPath = path.join(distDir, 'mobile-scanner.html');
+  if (fs.existsSync(mobileHtmlPath)) {
+    const crypto = require('crypto');
+    const mobileHtml = fs.readFileSync(mobileHtmlPath, 'utf8');
+    const mobileAssetRefs = extractLocalAssetRefs(mobileHtml);
+    const precacheUrls = new Set([
+      '/mobile-scanner',
+      '/mobile-scanner.html',
+      '/mobile-scanner.webmanifest',
+      '/icon.png',
+      '/icon.svg',
+    ]);
+    for (const ref of mobileAssetRefs) {
+      const normalized = ref.replace(/^\.\//, '');
+      const absPath = path.join(distDir, normalized);
+      if (!fs.existsSync(absPath) || fs.statSync(absPath).size === 0) {
+        throw new Error(`FATAL: dist/mobile-scanner.html references missing or empty asset: ${ref}`);
+      }
+      precacheUrls.add('/' + normalized);
+      // Also include any local font/asset urls referenced inside mobile CSS bundles
+      if (normalized.endsWith('.css')) {
+        const cssText = fs.readFileSync(absPath, 'utf8');
+        const cssUrlRegex = /url\(["']?((?:\.\.\/|\.\/)?(?:assets|fonts)\/[^)"']+)["']?\)/gi;
+        let m;
+        while ((m = cssUrlRegex.exec(cssText)) !== null) {
+          const clean = m[1].replace(/^\.\.\//, '').replace(/^\.\//, '');
+          if (fs.existsSync(path.join(distDir, clean))) {
+            precacheUrls.add('/' + clean);
+          }
+        }
+      }
+    }
+    const assets = Array.from(precacheUrls).sort();
+    const version = crypto
+      .createHash('sha256')
+      .update(JSON.stringify(assets) + mobileHtml)
+      .digest('hex')
+      .slice(0, 12);
+    const manifestPath = path.join(distDir, 'mobile-scanner-precache.json');
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({ version, generatedAt: new Date().toISOString(), assets }, null, 2),
+      'utf8'
+    );
+    console.log(`Generated dist/mobile-scanner-precache.json (v${version}, ${assets.length} offline assets).`);
+  }
+
   return { indexPath, assetRefs };
 }
 

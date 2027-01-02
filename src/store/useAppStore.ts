@@ -307,7 +307,15 @@ export interface AppState {
  setLanguage: (lang: Language) => void;
  
  institution: Institution;
+ isAuthoritativeHydrated: boolean;
  updateInstitution: (data: Partial<Institution>) => void;
+ confirmInstitutionProfile: (
+   type: import('../types').InstitutionType,
+   subtype: import('../types').InstitutionSubtype,
+   options?: {
+     wings?: import('../types').AcademicWingId[];
+   }
+ ) => Promise<Institution>;
  applyInstitutionProfile: (
    type: import('../types').InstitutionType,
    subtype: import('../types').InstitutionSubtype,
@@ -1466,12 +1474,93 @@ export const useAppStore = create<AppState>()(
 
 
  institution: defaultInstitution,
+ isAuthoritativeHydrated: false,
  updateInstitution: (data) =>
   set((state) => {
-    const next = { ...(state.institution || defaultInstitution), ...data };
+    const prev = state.institution || defaultInstitution;
+    const next: Institution = {
+      ...prev,
+      ...data,
+      // Never wipe an already-confirmed profile during unrelated institution edits
+      institutionType: data.institutionType ?? prev.institutionType,
+      institutionSubtype: data.institutionSubtype ?? prev.institutionSubtype,
+      institutionProfileConfirmed:
+        data.institutionProfileConfirmed !== undefined
+          ? data.institutionProfileConfirmed
+          : prev.institutionProfileConfirmed,
+      institutionProfileConfirmedAt:
+        data.institutionProfileConfirmedAt ?? prev.institutionProfileConfirmedAt,
+      institutionProfileVersion:
+        data.institutionProfileVersion ?? prev.institutionProfileVersion,
+    };
     DatabaseProvider.saveSettings('institution', next).catch(e => console.warn('Desktop institution sync error:', e));
     return { institution: next };
   }),
+ confirmInstitutionProfile: async (type, subtype, options = {}) => {
+   assertPermission('institution:edit_settings', 'Confirm Institution Profile');
+
+   // Validate exact (type, subtype) pair against canonical catalog
+   const validSubtypes = ALL_INSTITUTION_PROFILES.filter((p) => p.type === type);
+   const exactProfile = validSubtypes.find((p) => p.subtype === subtype);
+   if (!exactProfile) {
+     throw new Error(`Invalid institution profile combination: ${type} / ${subtype}`);
+   }
+
+   // Read authoritative persisted institution first so private/omitted/unrelated fields are NEVER lost
+   const persistedRaw = await DatabaseProvider.getSettings('institution').catch(() => null);
+   const currentState = get();
+   const baseInst: Institution = {
+     ...(currentState.institution || defaultInstitution),
+     ...(persistedRaw && typeof persistedRaw === 'object' ? persistedRaw : {}),
+   };
+
+   const activeWings =
+     options.wings && options.wings.length > 0
+       ? options.wings
+       : Array.isArray(baseInst.academicWings) && baseInst.academicWings.length > 0
+       ? baseInst.academicWings
+       : exactProfile.defaultWings || [];
+   const effectiveLevels = resolveEffectiveLevels(exactProfile, activeWings);
+   const confirmedAt = new Date().toISOString();
+
+   const nextInst: Institution = {
+     ...baseInst,
+     institutionType: exactProfile.type,
+     institutionSubtype: exactProfile.subtype,
+     ownershipType: exactProfile.ownershipType,
+     managementType: exactProfile.managementType,
+     mpoStatus: exactProfile.mpoStatus,
+     educationLevels: effectiveLevels,
+     academicWings: activeWings,
+     curriculumProfileId: exactProfile.curriculumProfileId,
+     regulatoryAuthority: exactProfile.regulatoryAuthorityEn,
+     board: baseInst.board || exactProfile.defaultBoard,
+     headmasterTitle: baseInst.headmasterTitle || exactProfile.headDesignation.nameEn,
+     headmasterTitleBn: baseInst.headmasterTitleBn || exactProfile.headDesignation.nameBn,
+     headmasterDesignationId: baseInst.headmasterDesignationId || exactProfile.headDesignation.id,
+     institutionProfileVersion: INSTITUTION_PROFILE_SCHEMA_VERSION,
+     institutionProfileConfirmed: true,
+     institutionProfileConfirmedAt: confirmedAt,
+   };
+
+   // Persist durably FIRST (never optimistically hide banner before durable commit!)
+   await DatabaseProvider.saveSettings('institution', nextInst);
+
+   // Read back and verify persisted fields from authoritative DB
+   const verified = await DatabaseProvider.getSettings('institution');
+   if (
+     !verified ||
+     verified.institutionProfileConfirmed !== true ||
+     verified.institutionType !== exactProfile.type ||
+     verified.institutionSubtype !== exactProfile.subtype
+   ) {
+     throw new Error('Institution profile confirmation could not be verified in authoritative storage.');
+   }
+
+   const mergedVerified: Institution = { ...nextInst, ...verified };
+   set({ institution: mergedVerified });
+   return mergedVerified;
+ },
  applyInstitutionProfile: (type, subtype, options = {}) =>
   set((state) => {
     const profile = getInstitutionProfile(type, subtype);

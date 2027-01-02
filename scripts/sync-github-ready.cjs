@@ -101,6 +101,7 @@ existingTop.add('THIRD_PARTY_NOTICES.md');
 existingTop.add('LICENSE');
 existingTop.add('NOTICE');
 existingTop.add('AUDIT-STATUS.md');
+existingTop.add('mobile-scanner.html');
 let copied = 0;
 
 function syncDir(relDir) {

@@ -9,7 +9,7 @@ export async function markAttendance(
   status: AttendanceStatus,
   inTime: string = '',
   outTime: string = '',
-  source: 'biometric' | 'manual' | 'bulk',
+  source: 'biometric' | 'manual' | 'bulk' | 'qr' | 'qr_mobile',
   updatedBy: string,
   correctionReason: string = ''
 ): Promise<StaffAttendanceRecord> {

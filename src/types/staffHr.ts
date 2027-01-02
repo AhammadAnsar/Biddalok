@@ -20,7 +20,7 @@ export interface StaffAttendanceRecord {
   status: AttendanceStatus;
   inTime?: string; // HH:mm
   outTime?: string; // HH:mm
-  source: 'biometric' | 'manual' | 'bulk';
+  source: 'biometric' | 'manual' | 'bulk' | 'qr' | 'qr_mobile';
   updatedBy: string; // userId or staffId of actor
   correctionReason?: string; // If manually corrected later
   isLate?: boolean;
@@ -38,7 +38,9 @@ export interface Holiday {
   name: string;
   nameBn?: string;
   type: 'public' | 'weekend' | 'institution';
-  isWorkingDay: boolean; // Usually false for holidays
+  isWorkingDay: boolean; // Usually false for holidays; true for special working day overrides
+  appliesTo?: 'all' | 'students' | 'staff';
+  sourcePackId?: string;
 }
 
 export type LeaveType = 'casual' | 'sick' | 'maternity' | 'paternity' | 'earned' | 'unpaid';

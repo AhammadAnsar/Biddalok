@@ -2305,13 +2305,14 @@ export interface StudentAttendance {
   classId: string;
   sectionId: string;
   date: string;
-  status: 'present' | 'absent' | 'late' | 'leave';
+  status: 'present' | 'absent' | 'late' | 'leave' | 'half_day';
   leaveType?: string;
   note?: string;
   recordedBy?: string;
   inTime?: string;
   outTime?: string;
-  source?: 'manual' | 'biometric' | 'bulk';
+  source?: 'manual' | 'biometric' | 'bulk' | 'qr' | 'qr_mobile';
+  attendanceScope?: 'gate' | 'class' | 'staff_inout';
   isLate?: boolean;
   lateMinutes?: number;
   isEarlyLeave?: boolean;

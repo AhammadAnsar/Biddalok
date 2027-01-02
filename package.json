@@ -1,7 +1,7 @@
 {
   "name": "biddalok",
   "private": true,
-  "version": "1.1.6",
+  "version": "1.1.7",
   "license": "Apache-2.0",
   "description": "Biddalok - School & Institution Management System by SoftDows",
   "author": "Ansar Ahammad (Founder, SoftDows) <ahammadansar75@gmail.com>",
@@ -92,6 +92,7 @@
     "idb-keyval": "^6.3.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.8",
+    "jsqr": "^1.4.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
     "multer": "^2.5.0",
@@ -112,14 +113,15 @@
   "overrides": {
     "@electron/asar": "^4.3.4",
     "@electron/universal": "^3.0.6",
+    "@isaacs/nonrecursive-glob-match": "^1.1.15",
     "axios": "^1.23.0",
-    "glob": "^14.0.9",
-    "minimatch": "^11.0.12",
+    "glob": "^15.0.21",
+    "minimatch": "^11.0.33",
     "node-gyp": "^13.2.0",
     "plist": "^5.0.1",
     "qs": "^6.17.2",
     "semver": "^7.8.6",
-    "tar": "^8.1.7",
+    "tar": "^8.2.5",
     "xlsx": "npm:@e965/xlsx@^0.20.3"
   },
   "devDependencies": {

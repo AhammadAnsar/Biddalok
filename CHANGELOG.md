@@ -10,6 +10,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.7] — 2027-01-02
+
+### Added
+- **Unified UX, Admission & Attendance Studio 2.0:**
+  - Isolated `GlobalHeaderClock` (`Asia/Dhaka`, live online/local connectivity status) and balanced `DashboardAttendanceSummary` (indexed today queries for Students and Teachers/Staff).
+  - Profile-integrated `হাজিরা` tabs in `StudentProfileModal` and `StaffProfileModal`.
+  - Print-Ready Attendance Book Studio (`attendanceBookPrintService.ts` & `AttendanceBookStudioPanel.tsx`): offline embedded `Noto Serif Bengali` `@font-face`, 12-month Annual Student Attendance Book (`buildStudentAnnualAttendanceBookHtml`), and separate **Joint / Teachers Only / Staff Only** A3 registers.
+  - Institution-specific Annual Holiday Calendar Packs (`bd_national_fixed`, `bd_secondary_dshe`, `bd_madrasa_bmeb`, `bd_primary_dpe`) with person-scoped (`students` / `staff` / `all`) holiday enforcement across Electron, Web, Dashboard, Profiles, and Reports.
+  - Unified Daily/Weekly/Monthly/Annual attendance summary reports, Current/Historical consecutive absence streaks using dynamic applicable working days (removing hardcoded `6/12/22` thresholds), and Monthly/Annual Highest Attendance reports.
+  - Focused `AdmissionSelectionPage` step-tab workflow, `ভর্তি আবেদন` naming, and deduplicated `StudentsHome` navigation.
+- **Production-Ready Mobile QR Attendance Scanner & Independent Offline PWA:**
+  - Dedicated standalone Mobile QR Scanner PWA (`mobile-scanner.html`, `src/mobileScannerMain.tsx`, `public/mobile-scanner-sw.js`, `public/mobile-scanner.webmanifest`, `src/pages/attendance/MobileQrScannerPage.tsx`) with continuous auto QR scanning, bundled offline `jsQR` fallback (`BarcodeDetector` + `jsQR`), rear camera selection, torch/camera switching, photo verification feedback, and transactional IndexedDB outbox (`src/db/mobileScannerOutboxDb.ts`).
+  - Authenticated Electron LAN Bridge (`electron/mobileScannerServer.cjs`) with short-lived single-use pairing QR codes, explicit host approval, persistent trusted devices, revocable scoped session tokens, bidirectional sync, and atomic SQLite commits via `persistAndDeriveBatchSqlite`.
+  - One-click Offline Local Trusted CA & LAN TLS Certificate Manager (`electron/localTlsCertManager.cjs`) using Node's built-in `crypto` for standards-compliant X.509 v3 LAN HTTPS camera access without internet or paid certificates.
+  - Institution-secret keyed revocable `BDLK:2` QR credentials (`qrCredentialService.ts`) with full backward compatibility for `BDLK:1`, legacy verification URLs, and legacy IDs.
+
+### Fixed & Hardened
+- **Attendance Book Printing & Derivation:** Fixed `window.open` `noopener/noreferrer` blank print popup bug (plus hidden-`<iframe>` fallback), QR Auto IN/OUT (`punchState=255`) derivation, accurate source attribution (`biometric` vs `qr` vs `qr_mobile` vs `manual`), and cross-scanner duplicate suppression.
+- **Institution Profile Confirmation:** Hardened `confirmInstitutionProfile` with `institution:edit_settings` RBAC, `isAuthoritativeHydrated` gating, read-back verification, and true cold-restart SQLite disk persistence test.
+- **Security & CI Remediation:** Resolved all 14 moderate transitive devDependency `npm audit` advisories (`glob`, `minimatch`, `tar`, `@isaacs/nonrecursive-glob-match`) to achieve `0` vulnerabilities across all 897 packages; cleaned Gitleaks false-positive test literals and storage key patterns.
+
+---
+
 ## [1.1.6] — 2027-01-02
 
 ### Fixed

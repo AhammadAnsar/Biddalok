@@ -35,6 +35,7 @@ const AdmissionEnrollment = lazyWithRetry(() => import('./pages/AdmissionEnrollm
 const AdmissionSelectionPage = lazyWithRetry(() => import('./pages/students/AdmissionSelectionPage'));
 const Students = lazyWithRetry(() => import('./pages/Students'));
 const AttendanceStudioPage = lazyWithRetry(() => import('./pages/attendance/AttendanceStudioPage'));
+const MobileQrScannerPage = lazyWithRetry(() => import('./pages/attendance/MobileQrScannerPage'));
 const GuardianWorkspace = lazyWithRetry(() => import('./pages/students/GuardianWorkspace'));
 const StudentFollowup = lazyWithRetry(() => import('./pages/students/followup/StudentFollowup'));
 const StudentIdCard = lazyWithRetry(() => import('./pages/StudentIdCard').then(m => ({ default: m.StudentIdCard })));
@@ -235,6 +236,7 @@ export default function App() {
                 <Route path="/verify/tc/:token" element={<TransferCertificateVerificationPage />} />
                 <Route path="/verify/progress" element={<ProgressReportVerificationPage />} />
                 <Route path="/public/tc-apply" element={<PublicTransferApplicationPage />} />
+            <Route path="/mobile-scanner" element={<MobileQrScannerPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </Suspense>
@@ -397,6 +399,7 @@ export default function App() {
               <Route path="/verify/tc/:token" element={<TransferCertificateVerificationPage />} />
               <Route path="/verify/progress" element={<ProgressReportVerificationPage />} />
               <Route path="/public/tc-apply" element={<PublicTransferApplicationPage />} />
+            <Route path="/mobile-scanner" element={<MobileQrScannerPage />} />
 
               {/* Truthful Planned Module Roadmap Views */}
               <Route path="/planned/:moduleId" element={<PlannedModuleView />} />
