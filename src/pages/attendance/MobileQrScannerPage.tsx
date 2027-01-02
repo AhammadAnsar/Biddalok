@@ -6,6 +6,7 @@ import {
   CameraOff,
   CheckCircle2,
   CloudOff,
+  Download,
   Flashlight,
   Image as ImageIcon,
   Keyboard,
@@ -13,6 +14,8 @@ import {
   ShieldCheck,
   Smartphone,
   SwitchCamera,
+  Trash2,
+  Upload,
   UserCheck,
   Volume2,
   VolumeX,
@@ -25,29 +28,42 @@ import { useAuthStore } from '../../store/useAuthStore';
 import type {
   AttendancePersonType,
   AttendanceScopeMode,
-  MobileQueuedScan,
-  MobileScanAck,
   MobileVerifiedIdentity,
 } from '../../types';
 import {
+  dismissRejectedOutboxEvent,
+  exportPendingOutboxForMigration,
+  getOutboxStats,
+  importPendingOutboxForMigration,
+  listRejectedOrConflictOutbox,
+  loadOfflineRosterCache,
+  loadTrustedScannerSession,
+  migrateLegacyLocalStorageScannerData,
+  recoverInterruptedSyncingEvents,
+  retryRejectedOutboxEvent,
+  saveTrustedScannerSession,
+  StoragePersistenceError,
+  type MobileOutboxRecord,
+  type MobileOutboxStats,
+  type OfflineRosterCacheRecord,
+  type PersistentTrustedScannerSession,
+} from '../../db/mobileScannerOutboxDb';
+import {
+  captureMobileAttendanceToOutbox,
   decodeQrFromImageFile,
   decodeQrFromVideoFrame,
   disconnectConnectedMobileSession,
-  enqueueMobileScan,
   generateMobileEventId,
-  loadMobilePendingQueue,
-  loadStoredConnectedSession,
   pollMobilePairingStatus,
+  pullIncrementalRosterBootstrap,
   requestMobilePairing,
-  saveStoredConnectedSession,
-  sendMobileHeartbeatStatus,
-  submitConnectedMobileScan,
+  runSingleFlightOutboxSync,
   submitStandaloneMobileScan,
-  syncConnectedMobileQueue,
   validateHostOrigin,
-  type StoredConnectedScannerSession,
 } from '../../services/attendance/mobileScannerService';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
+
+type ConnectionMode = 'live' | 'offline' | 'reconnecting' | 'syncing' | 'revoked';
 
 interface HistoryEntry {
   id: string;
@@ -100,16 +116,37 @@ export const MobileQrScannerPage: React.FC = () => {
     validateHostOrigin(rawHostParam) ||
     (pairTokenParam && typeof window !== 'undefined' ? validateHostOrigin(window.location.origin) || '' : '');
 
-  const [connectedSession, setConnectedSession] = useState<StoredConnectedScannerSession | null>(() =>
-    loadStoredConnectedSession()
-  );
+  const [trustedSession, setTrustedSession] = useState<PersistentTrustedScannerSession | null>(null);
+  const [rosterCache, setRosterCache] = useState<OfflineRosterCacheRecord | null>(null);
+  const [bootLoaded, setBootLoaded] = useState(false);
+
   const [pairingState, setPairingState] = useState<'idle' | 'requesting' | 'pending_approval' | 'approved' | 'error'>(
     pairTokenParam && hostUrlParam ? 'requesting' : 'idle'
   );
   const [pairingError, setPairingError] = useState<string | null>(null);
-  const [hostReachable, setHostReachable] = useState(true);
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>(
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'live'
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
+
+  const [outboxStats, setOutboxStats] = useState<MobileOutboxStats>({
+    totalCaptured: 0,
+    pendingCount: 0,
+    syncingCount: 0,
+    hostConfirmedCount: 0,
+    rejectedCount: 0,
+    conflictCount: 0,
+  });
+  const [rejectedItems, setRejectedItems] = useState<MobileOutboxRecord[]>([]);
+  const [showReviewDrawer, setShowReviewDrawer] = useState(false);
+  const [showMigrationTools, setShowMigrationTools] = useState(false);
+  const [migrationMessage, setMigrationMessage] = useState<string | null>(null);
+  const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
+
   const [photoDecoding, setPhotoDecoding] = useState(false);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const migrationImportRef = useRef<HTMLInputElement | null>(null);
   const [deviceName] = useState(() => {
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
     if (/iPhone|iPad/i.test(ua)) return 'iOS Scanner';
@@ -127,9 +164,6 @@ export const MobileQrScannerPage: React.FC = () => {
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [manualInput, setManualInput] = useState('');
-  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
-  const [pendingQueue, setPendingQueue] = useState<MobileQueuedScan[]>(() => loadMobilePendingQueue());
-  const [syncingQueue, setSyncingQueue] = useState(false);
   const [lastResult, setLastResult] = useState<HistoryEntry | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
 
@@ -137,11 +171,27 @@ export const MobileQrScannerPage: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
+  const lastFrameTimeRef = useRef<number>(0);
   const lastFrameScanRef = useRef<{ payload: string; at: number }>({ payload: '', at: 0 });
   const busyScanRef = useRef(false);
+  const autoCameraAttemptedRef = useRef(false);
+  const hidBufferRef = useRef<{ buf: string; lastTs: number }>({ buf: '', lastTs: 0 });
 
-  const isConnectedMode = Boolean(connectedSession);
+  const isTrustedMode = Boolean(trustedSession);
   const isSecure = typeof window === 'undefined' ? true : window.isSecureContext;
+  const canUseLiveCamera =
+    isSecure && typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
+
+  const refreshOutboxUi = useCallback(async () => {
+    try {
+      const [stats, rejected] = await Promise.all([
+        getOutboxStats(),
+        listRejectedOrConflictOutbox(),
+      ]);
+      setOutboxStats(stats);
+      setRejectedItems(rejected);
+    } catch {}
+  }, []);
 
   const reasonToText = useCallback(
     (reason?: string) => {
@@ -153,7 +203,15 @@ export const MobileQrScannerPage: React.FC = () => {
         wrong_person_type: { bn: 'নির্বাচিত ধরন (শিক্ষার্থী/স্টাফ) মেলেনি', en: 'Person type does not match selected filter' },
         class_not_permitted: { bn: 'এই শ্রেণির হাজিরার অনুমতি নেই', en: 'Class not permitted for this scanner' },
         ambiguous: { bn: 'একাধিক মিল পাওয়া গেছে — ভার্সনড কার্ড ব্যবহার করুন', en: 'Ambiguous ID — use versioned QR card' },
-        unauthorized_session: { bn: 'স্ক্যানার সেশন বাতিল বা মেয়াদোত্তীর্ণ হয়েছে', en: 'Scanner session revoked or expired' },
+        unauthorized_session: { bn: 'স্ক্যানার সেশন নবায়ন প্রয়োজন', en: 'Scanner session needs renewal' },
+        premature_out: {
+          bn: 'প্রবেশের পর ন্যূনতম সময় পার হয়নি — দুর্ঘটনাবশত প্রস্থান (OUT) আটকানো হয়েছে',
+          en: 'Minimum interval after IN has not elapsed — accidental OUT blocked',
+        },
+        clock_drift_future: {
+          bn: 'মোবাইলের ঘড়ির সময় পিসির চেয়ে অনেক এগিয়ে — রিভিউয়ের জন্য সংরক্ষিত',
+          en: 'Device clock is ahead of host — preserved for review',
+        },
         not_found: { bn: 'কোনো শিক্ষার্থী বা স্টাফ পাওয়া যায়নি', en: 'No matching student or staff found' },
       };
       return map[reason || 'not_found']?.[isBn ? 'bn' : 'en'] || (isBn ? 'স্ক্যান গ্রহণ করা যায়নি' : 'Scan rejected');
@@ -161,62 +219,134 @@ export const MobileQrScannerPage: React.FC = () => {
     [isBn]
   );
 
-  // Online/offline listeners + auto-sync pending queue on reconnect
-  useEffect(() => {
-    const handleOnline = () => {
-      setIsOnline(true);
-      if (connectedSession && loadMobilePendingQueue().length > 0) {
-        syncConnectedMobileQueue(connectedSession)
-          .then(() => setPendingQueue(loadMobilePendingQueue()))
-          .catch(() => {});
-      }
-    };
-    const handleOffline = () => setIsOnline(false);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, [connectedSession]);
-
-  // Periodic revocation-aware heartbeat & pending queue reconciliation in connected mode
-  useEffect(() => {
-    if (!connectedSession) return;
-    let active = true;
-    const runBeat = async () => {
-      const res = await sendMobileHeartbeatStatus(connectedSession, loadMobilePendingQueue().length);
+  // Trigger non-blocking single-flight sync without ever stopping the camera
+  const triggerSync = useCallback(
+    async (sessionOverride?: PersistentTrustedScannerSession | null, pullRoster = true) => {
+      const active = sessionOverride || trustedSession;
       if (!active) return;
-      if (res.unauthorized) {
-        saveStoredConnectedSession(null);
-        setConnectedSession(null);
-        setPairingState('error');
-        setPairingError(
-          isBn
-            ? 'ডেস্কটপ হোস্ট থেকে এই স্ক্যানার সেশন বিচ্ছিন্ন বা বাতিল করা হয়েছে। নতুন পেয়ারিং QR স্ক্যান করুন।'
-            : 'This scanner session was revoked or expired by the desktop host. Scan a new pairing QR.'
-        );
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setConnectionMode('offline');
         return;
       }
-      setHostReachable(res.ok);
-      if (res.ok && loadMobilePendingQueue().length > 0) {
-        syncConnectedMobileQueue(connectedSession)
-          .then(() => {
-            if (active) setPendingQueue(loadMobilePendingQueue());
-          })
-          .catch(() => {});
+      setConnectionMode((prev) => (prev === 'revoked' ? 'revoked' : 'syncing'));
+      try {
+        const res = await runSingleFlightOutboxSync(active, { batchSize: 50, pullRoster });
+        setOutboxStats(res.stats);
+        setRejectedItems(await listRejectedOrConflictOutbox());
+        if (res.roster) setRosterCache(res.roster);
+        if (res.session) setTrustedSession(res.session);
+
+        if (res.revoked) {
+          setConnectionMode('revoked');
+          setPairingState('error');
+          setPairingError(
+            isBn
+              ? 'ডেস্কটপ হোস্ট থেকে এই স্ক্যানারটি স্থায়ীভাবে বাতিল (Revoked) করা হয়েছে। অসিঙ্কড তথ্য সুরক্ষিত রয়েছে।'
+              : 'This scanner was permanently revoked by the desktop host. Unsynced local records remain preserved.'
+          );
+          return;
+        }
+        if (res.offline) {
+          setConnectionMode('offline');
+          return;
+        }
+        if (res.lastSyncedAt) setLastSyncedAt(res.lastSyncedAt);
+        setConnectionMode('live');
+      } catch {
+        setConnectionMode('offline');
       }
+    },
+    [trustedSession, isBn]
+  );
+
+  // 1. Cold-start bootstrap: migrate legacy localStorage -> IndexedDB, recover interrupted syncs, load trusted session & roster
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      try {
+        await migrateLegacyLocalStorageScannerData();
+        await recoverInterruptedSyncingEvents();
+      } catch (err: any) {
+        if (active) setStorageError(err?.message || 'Storage initialization error');
+      }
+      const [sess, roster, stats, rejected] = await Promise.all([
+        loadTrustedScannerSession(),
+        loadOfflineRosterCache(),
+        getOutboxStats(),
+        listRejectedOrConflictOutbox(),
+      ]);
+      if (!active) return;
+      if (sess) {
+        setTrustedSession(sess);
+        if (sess.lastSyncedAt) setLastSyncedAt(sess.lastSyncedAt);
+      }
+      if (roster) setRosterCache(roster);
+      setOutboxStats(stats);
+      setRejectedItems(rejected);
+      setBootLoaded(true);
     };
-    const timer = window.setInterval(() => {
-      void runBeat();
-    }, 12000);
+    void init();
     return () => {
       active = false;
-      window.clearInterval(timer);
     };
-  }, [connectedSession, isBn]);
+  }, []);
 
-  // Handle incoming pairing link (?pair=...&host=...)
+  // Capture PWA install prompt (Android Chrome / Desktop Chromium)
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(e);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, []);
+
+  // 2. Background automatic sync on boot, online/offline transitions, visibility change, SW sync message, and periodic timer
+  useEffect(() => {
+    if (!bootLoaded || !trustedSession) return;
+    void triggerSync(trustedSession, true);
+
+    const onOnline = () => {
+      setConnectionMode('reconnecting');
+      void triggerSync(trustedSession, true);
+    };
+    const onOffline = () => setConnectionMode('offline');
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void triggerSync(trustedSession, true);
+      }
+    };
+    const onSwMessage = (ev: MessageEvent) => {
+      if (ev.data?.type === 'BIDDALOK_TRIGGER_OUTBOX_SYNC') {
+        void triggerSync(trustedSession, false);
+      }
+    };
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisible);
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+
+    const interval = window.setInterval(() => {
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        void triggerSync(trustedSession, true);
+      }
+    }, 15_000);
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisible);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+      window.clearInterval(interval);
+    };
+  }, [bootLoaded, trustedSession?.scannerId, triggerSync]);
+
+  // 3. One-time pairing flow (?pair=...&host=...)
   useEffect(() => {
     if (!pairTokenParam || !hostUrlParam) return;
     let cancelled = false;
@@ -249,20 +379,36 @@ export const MobileQrScannerPage: React.FC = () => {
             });
             if (cancelled) return;
             if (st.status === 'approved' && st.sessionToken) {
-              const newSession: StoredConnectedScannerSession = {
+              const nextSession: PersistentTrustedScannerSession = {
+                key: 'active',
                 hostUrl: hostUrlParam,
+                knownHosts: Array.from(new Set([hostUrlParam, ...(st.knownHosts || [])])),
                 scannerId: res.scannerId!,
+                deviceSecret: st.deviceSecret || '',
                 sessionId: st.sessionId || res.sessionId || '',
                 sessionToken: st.sessionToken,
                 institutionName: st.institutionName || 'Biddalok',
+                institutionKey: st.institutionKey || 'BDLK',
                 allowedPersonTypes: st.allowedPersonTypes || ['student', 'staff'],
                 allowedScopes: st.allowedScopes || ['gate', 'class', 'staff_inout'],
                 allowedClassIds: st.allowedClassIds,
                 expiresAt: st.expiresAt || new Date(Date.now() + 12 * 3600_000).toISOString(),
+                updatedAt: new Date().toISOString(),
               };
-              saveStoredConnectedSession(newSession);
-              setConnectedSession(newSession);
+              await saveTrustedScannerSession(nextSession);
+              setTrustedSession(nextSession);
               setPairingState('approved');
+              setConnectionMode('live');
+
+              // Immediately provision minimal authorized roster & policy for offline PWA operation
+              const boot = await pullIncrementalRosterBootstrap(nextSession).catch(() => null);
+              if (boot?.ok && boot.roster && !cancelled) {
+                setRosterCache(boot.roster);
+              }
+              // Clean ?pair=... from URL so reopening or installing PWA uses the stable /mobile-scanner URL
+              try {
+                window.history.replaceState({}, '', '/mobile-scanner');
+              } catch {}
               return;
             }
             if (st.status === 'revoked' || st.status === 'disconnected') {
@@ -275,7 +421,7 @@ export const MobileQrScannerPage: React.FC = () => {
           }
           pollTimer = window.setTimeout(poll, 2000);
         };
-        pollTimer = window.setTimeout(poll, 1500);
+        pollTimer = window.setTimeout(poll, 1200);
       } catch (err: any) {
         if (!cancelled) {
           setPairingState('error');
@@ -284,40 +430,33 @@ export const MobileQrScannerPage: React.FC = () => {
       }
     };
 
-    beginPairing();
+    void beginPairing();
     return () => {
       cancelled = true;
       if (pollTimer) window.clearTimeout(pollTimer);
     };
   }, [pairTokenParam, hostUrlParam, deviceName, isBn]);
 
+  // 4. Core QR Scan Handler (Offline-First Durable Outbox -> Non-blocking Sync)
   const handleDecodedPayload = useCallback(
     async (rawPayload: string) => {
       const trimmed = rawPayload.trim();
       if (!trimmed || busyScanRef.current) return;
 
       const nowMs = Date.now();
-      if (lastFrameScanRef.current.payload === trimmed && nowMs - lastFrameScanRef.current.at < 2500) {
+      // View-hold anti-duplicate cooldown while the same card remains in camera view
+      if (lastFrameScanRef.current.payload === trimmed && nowMs - lastFrameScanRef.current.at < 3000) {
         return;
       }
       lastFrameScanRef.current = { payload: trimmed, at: nowMs };
       busyScanRef.current = true;
+      setStorageError(null);
 
       const timeLabel = new Date().toLocaleTimeString(isBn ? 'bn-BD' : 'en-US', {
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',
       });
-      const eventId = generateMobileEventId(connectedSession?.scannerId || 'standalone');
-      const queuedItem: MobileQueuedScan = {
-        eventId,
-        qrPayload: trimmed,
-        scanMode,
-        personFilter,
-        attendanceScope,
-        scannedAt: new Date().toISOString(),
-        retryCount: 0,
-      };
 
       const recordFeed = (entry: HistoryEntry) => {
         setLastResult(entry);
@@ -325,104 +464,174 @@ export const MobileQrScannerPage: React.FC = () => {
       };
 
       try {
-        let ack: MobileScanAck;
-        if (connectedSession) {
-          try {
-            ack = await submitConnectedMobileScan(connectedSession, queuedItem);
-          } catch {
-            // Network dropped -> persist in durable pending queue for auto-reconciliation
-            const nextQueue = enqueueMobileScan(queuedItem);
-            setPendingQueue(nextQueue);
-            if (soundEnabled) playScannerTone('duplicate');
-            triggerVibration('duplicate');
-            recordFeed({
-              id: eventId,
-              time: timeLabel,
-              status: 'queued',
-              message: isBn
-                ? 'সংযোগ বিচ্ছিন্ন — অফলাইন কিউতে সংরক্ষিত হয়েছে (পুনঃসংযোগে সিঙ্ক হবে)'
-                : 'Offline — saved to pending queue (auto-sync on reconnect)',
-            });
-            return;
-          }
-        } else {
-          if (!isAuthenticated) {
+        if (trustedSession) {
+          if (connectionMode === 'revoked') {
             if (soundEnabled) playScannerTone('error');
             triggerVibration('error');
             recordFeed({
-              id: eventId,
+              id: generateMobileEventId(trustedSession.scannerId),
               time: timeLabel,
               status: 'error',
               message: isBn
-                ? 'স্ট্যান্ডঅ্যালোন স্ক্যানের জন্য লগইন অথবা ডেস্কটপ পেয়ারিং প্রয়োজন।'
-                : 'Login or pair with a Desktop Host to submit attendance.',
+                ? 'এই স্ক্যানারটি বাতিল (Revoked) করা হয়েছে। নতুন করে অনুমোদন প্রয়োজন।'
+                : 'This scanner has been revoked. Re-pairing is required.',
             });
             return;
           }
-          ack = await submitStandaloneMobileScan({
-            eventId,
+
+          // Persist locally into transactional IndexedDB FIRST (zero silent data loss)
+          const captured = await captureMobileAttendanceToOutbox({
+            session: trustedSession,
             qrPayload: trimmed,
             scanMode,
             personFilter,
             attendanceScope,
-            institution,
-            students,
-            staff,
-            classes: academicClasses,
-            sections: academicSections,
-            operatorId: currentUser?.id,
+            roster: rosterCache,
           });
+
+          if (captured.ok === false) {
+            if (soundEnabled) playScannerTone('error');
+            triggerVibration('error');
+            recordFeed({
+              id: generateMobileEventId(trustedSession.scannerId),
+              time: timeLabel,
+              status: 'error',
+              message: reasonToText('reason' in captured ? captured.reason : undefined),
+            });
+            return;
+          }
+
+          await refreshOutboxUi();
+
+          if (captured.duplicate) {
+            if (soundEnabled) playScannerTone('duplicate');
+            triggerVibration('duplicate');
+            recordFeed({
+              id: captured.record.eventId,
+              time: timeLabel,
+              status: 'duplicate',
+              identity: captured.record.identity,
+              message: isBn
+                ? 'ডুপ্লিকেট স্ক্যান — ইতিমধ্যে হাজিরা সংরক্ষিত রয়েছে'
+                : 'Duplicate scan — attendance already recorded',
+            });
+            return;
+          }
+
+          if (soundEnabled) playScannerTone('ok');
+          triggerVibration('ok');
+          const offlineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+          recordFeed({
+            id: captured.record.eventId,
+            time: timeLabel,
+            status: offlineNow || connectionMode === 'offline' ? 'queued' : 'ok',
+            identity: captured.record.identity,
+            message:
+              offlineNow || connectionMode === 'offline'
+                ? isBn
+                  ? 'লোকালি সংরক্ষিত হয়েছে (অফলাইন আউটবক্স — পুনঃসংযোগে সিঙ্ক হবে)'
+                  : 'Captured locally (offline outbox — will auto-sync)'
+                : isBn
+                ? 'হাজিরা গৃহীত — হোস্টে সিঙ্ক হচ্ছে'
+                : 'Captured — syncing with desktop host',
+          });
+
+          // Non-blocking background sync (never blocks or stops the camera)
+          if (!offlineNow) {
+            void triggerSync(trustedSession, false);
+          }
+          return;
         }
 
-        if (!ack.ok || !ack.committed) {
-          if (ack.reason === 'unauthorized_session' && connectedSession) {
-            saveStoredConnectedSession(null);
-            setConnectedSession(null);
-          }
+        // Mode A: Standalone (logged-in browser/desktop user)
+        if (!isAuthenticated) {
           if (soundEnabled) playScannerTone('error');
           triggerVibration('error');
           recordFeed({
-            id: eventId,
+            id: generateMobileEventId('standalone'),
+            time: timeLabel,
+            status: 'error',
+            message: isBn
+              ? 'স্ক্যান করার জন্য ডেস্কটপ পেয়ারিং অথবা লগইন প্রয়োজন।'
+              : 'Pair with a Desktop Host or log in to record attendance.',
+          });
+          return;
+        }
+
+        const ack = await submitStandaloneMobileScan({
+          eventId: generateMobileEventId('standalone'),
+          qrPayload: trimmed,
+          scanMode,
+          personFilter,
+          attendanceScope,
+          institution,
+          students,
+          staff,
+          classes: academicClasses,
+          sections: academicSections,
+          operatorId: currentUser?.id,
+        });
+
+        if (!ack.ok) {
+          if (soundEnabled) playScannerTone('error');
+          triggerVibration('error');
+          recordFeed({
+            id: ack.eventId,
             time: timeLabel,
             status: 'error',
             message: reasonToText(ack.reason),
           });
-          return;
-        }
-
-        if (ack.duplicate) {
+        } else if (ack.duplicate) {
           if (soundEnabled) playScannerTone('duplicate');
           triggerVibration('duplicate');
           recordFeed({
-            id: eventId,
+            id: ack.eventId,
             time: timeLabel,
             status: 'duplicate',
             identity: ack.identity,
-            message: isBn ? 'ডুপ্লিকেট স্ক্যান (ইতিমধ্যে নথিভুক্ত)' : 'Duplicate scan (already recorded)',
+            message: isBn ? 'ডুপ্লিকেট স্ক্যান — ইতিমধ্যে সংরক্ষিত' : 'Duplicate scan — already recorded',
           });
-          return;
+        } else {
+          if (soundEnabled) playScannerTone('ok');
+          triggerVibration('ok');
+          recordFeed({
+            id: ack.eventId,
+            time: timeLabel,
+            status: 'ok',
+            identity: ack.identity,
+            message: isBn ? 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে' : 'Attendance recorded successfully',
+          });
         }
-
-        if (soundEnabled) playScannerTone('ok');
-        triggerVibration('ok');
+      } catch (err: any) {
+        if (soundEnabled) playScannerTone('error');
+        triggerVibration('error');
+        const isStorageErr = err instanceof StoragePersistenceError || err?.name === 'StoragePersistenceError';
+        if (isStorageErr) {
+          setStorageError(err.message);
+        }
         recordFeed({
-          id: eventId,
+          id: generateMobileEventId('err'),
           time: timeLabel,
-          status: 'ok',
-          identity: ack.identity,
-          message: isBn ? 'হাজিরা সফলভাবে সংরক্ষিত হয়েছে' : 'Attendance committed successfully',
+          status: 'error',
+          message: isStorageErr
+            ? isBn
+              ? 'ডিভাইস স্টোরেজ পূর্ণ বা অকার্যকর — হাজিরা সংরক্ষিত হয়নি!'
+              : 'Local storage failed — attendance was NOT saved!'
+            : err?.message || (isBn ? 'স্ক্যান প্রক্রিয়াকরণে ত্রুটি হয়েছে' : 'Scan processing failed'),
         });
       } finally {
         busyScanRef.current = false;
       }
     },
     [
-      isBn,
-      connectedSession,
+      trustedSession,
+      connectionMode,
       scanMode,
       personFilter,
       attendanceScope,
+      rosterCache,
       soundEnabled,
+      isBn,
       isAuthenticated,
       institution,
       students,
@@ -431,9 +640,42 @@ export const MobileQrScannerPage: React.FC = () => {
       academicSections,
       currentUser?.id,
       reasonToText,
+      refreshOutboxUi,
+      triggerSync,
     ]
   );
 
+  // 5. Global USB / Bluetooth HID QR Scanner keyboard-wedge listener (zero manual click needed)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      const now = Date.now();
+      if (now - hidBufferRef.current.lastTs > 120) {
+        hidBufferRef.current.buf = '';
+      }
+      hidBufferRef.current.lastTs = now;
+
+      if (e.key === 'Enter') {
+        const candidate = hidBufferRef.current.buf.trim();
+        hidBufferRef.current.buf = '';
+        if (candidate.length >= 4) {
+          e.preventDefault();
+          void handleDecodedPayload(candidate);
+        }
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        hidBufferRef.current.buf += e.key;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleDecodedPayload]);
+
+  // 6. Continuous Auto Camera Scanner Loop (adaptive frame pacing for low-end devices)
   const stopCamera = useCallback(() => {
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
@@ -446,77 +688,99 @@ export const MobileQrScannerPage: React.FC = () => {
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    setCameraActive(false);
     setTorchOn(false);
     setTorchSupported(false);
-    setCameraActive(false);
   }, []);
 
   const startCamera = useCallback(
     async (preferredFacing: 'environment' | 'user' = facingMode) => {
-      stopCamera();
       setCameraError(null);
-      if (!isSecure) {
+      stopCamera();
+
+      if (!canUseLiveCamera) {
         setCameraError(
           isBn
-            ? 'ব্রাউজার নিরাপত্তার কারণে ক্যামেরা চালু করতে HTTPS (Secure Context) প্রয়োজন। নিচের ম্যানুয়াল/USB QR ইনপুট ব্যবহার করুন অথবা HTTPS-এ খুলুন।'
-            : 'Browser security requires HTTPS (Secure Context) for camera access. Open via HTTPS or use manual/USB QR input below.'
+            ? 'লাইভ ক্যামেরার জন্য বিশ্বস্ত HTTPS সংযোগ প্রয়োজন। নিচের ফটো মোড বা ম্যানুয়াল/HID স্ক্যানার ব্যবহার করুন।'
+            : 'Continuous live camera requires a trusted HTTPS connection. Use Photo Mode fallback or USB/Bluetooth HID scanner below.'
         );
         return;
       }
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        setCameraError(
-          isBn
-            ? 'এই ডিভাইসে ক্যামেরা অ্যাক্সেস পাওয়া যায়নি।'
-            : 'Camera access is not available on this device.'
-        );
-        return;
-      }
+
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: preferredFacing } },
+          video: {
+            facingMode: { ideal: preferredFacing },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
           audio: false,
         });
         streamRef.current = stream;
-        const videoTrack = stream.getVideoTracks()[0];
-        const caps = videoTrack && typeof videoTrack.getCapabilities === 'function' ? (videoTrack.getCapabilities() as any) : null;
-        setTorchSupported(Boolean(caps?.torch));
-
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
         }
         setCameraActive(true);
 
-        const BarcodeDetectorCtor = (window as any).BarcodeDetector;
-        const nativeDetector = BarcodeDetectorCtor ? new BarcodeDetectorCtor({ formats: ['qr_code'] }) : null;
+        const track = stream.getVideoTracks()[0];
+        const caps = track && typeof track.getCapabilities === 'function' ? (track.getCapabilities() as any) : null;
+        setTorchSupported(Boolean(caps && caps.torch));
 
-        let lastTick = 0;
-        const loop = async (ts: number) => {
-          if (!streamRef.current || !videoRef.current || !canvasRef.current) return;
-          if (ts - lastTick >= 180) {
-            lastTick = ts;
-            const decoded = await decodeQrFromVideoFrame(videoRef.current, canvasRef.current, nativeDetector);
-            if (decoded) {
-              await handleDecodedPayload(decoded);
-            }
+        let nativeDetector: any = null;
+        if (typeof (window as any).BarcodeDetector === 'function') {
+          try {
+            nativeDetector = new (window as any).BarcodeDetector({ formats: ['qr_code'] });
+          } catch {
+            nativeDetector = null;
           }
-          rafRef.current = requestAnimationFrame(loop);
+        }
+
+        const tick = async (ts: number) => {
+          if (!streamRef.current) return;
+          // Adaptive 120ms frame interval (~8 FPS) keeps decoding instant while staying cool on low-end phones
+          if (ts - lastFrameTimeRef.current >= 120 && videoRef.current && canvasRef.current && !busyScanRef.current) {
+            lastFrameTimeRef.current = ts;
+            try {
+              const code = await decodeQrFromVideoFrame(videoRef.current, canvasRef.current, nativeDetector);
+              if (code) {
+                void handleDecodedPayload(code);
+              }
+            } catch {}
+          }
+          rafRef.current = requestAnimationFrame(tick);
         };
-        rafRef.current = requestAnimationFrame(loop);
+        rafRef.current = requestAnimationFrame(tick);
       } catch (err: any) {
-        stopCamera();
-        setCameraError(err?.message || (isBn ? 'ক্যামেরা চালু করা যায়নি' : 'Failed to start camera'));
+        setCameraError(
+          err?.name === 'NotAllowedError'
+            ? isBn
+              ? 'ক্যামেরা অনুমতি পাওয়া যায়নি। ব্রাউজার সেটিংস থেকে ক্যামেরা Allow করুন।'
+              : 'Camera permission denied. Allow camera access in browser settings.'
+            : err?.message || (isBn ? 'ক্যামেরা চালু করা যায়নি।' : 'Unable to start camera.')
+        );
       }
     },
-    [facingMode, isSecure, isBn, stopCamera, handleDecodedPayload]
+    [facingMode, stopCamera, canUseLiveCamera, isBn, handleDecodedPayload]
   );
 
-  useEffect(() => () => stopCamera(), [stopCamera]);
+  // Auto-start continuous live camera as soon as device is trusted & secure context is available
+  useEffect(() => {
+    if (!bootLoaded || !canUseLiveCamera || cameraActive || autoCameraAttemptedRef.current) return;
+    if (trustedSession || isAuthenticated) {
+      autoCameraAttemptedRef.current = true;
+      void startCamera('environment');
+    }
+  }, [bootLoaded, canUseLiveCamera, cameraActive, trustedSession, isAuthenticated, startCamera]);
 
-  const toggleTorch = async () => {
-    const track = streamRef.current?.getVideoTracks()[0];
-    if (!track || !torchSupported) return;
+  useEffect(() => {
+    return () => stopCamera();
+  }, [stopCamera]);
+
+  const handleToggleTorch = async () => {
     try {
+      const track = streamRef.current?.getVideoTracks()[0];
+      if (!track) return;
       const next = !torchOn;
       await track.applyConstraints({ advanced: [{ torch: next } as any] });
       setTorchOn(next);
@@ -527,30 +791,23 @@ export const MobileQrScannerPage: React.FC = () => {
     const next = facingMode === 'environment' ? 'user' : 'environment';
     setFacingMode(next);
     if (cameraActive) {
-      startCamera(next);
+      void startCamera(next);
     }
   };
 
-  const handleManualSync = async () => {
-    if (!connectedSession || syncingQueue) return;
-    setSyncingQueue(true);
-    try {
-      await syncConnectedMobileQueue(connectedSession);
-      setPendingQueue(loadMobilePendingQueue());
-    } finally {
-      setSyncingQueue(false);
-    }
-  };
-
-  const handleDisconnectHost = async () => {
+  const handleForgetDevice = async () => {
+    const msg = isBn
+      ? 'এই ডিভাইসটি ভুলে যেতে চান? অসিঙ্কড হাজিরা থাকলে আগে সিঙ্ক করে নিন।'
+      : 'Forget this paired scanner device? Make sure all pending attendance is synced first.';
+    if (typeof window !== 'undefined' && !window.confirm(msg)) return;
     stopCamera();
-    if (connectedSession) {
-      await disconnectConnectedMobileSession(connectedSession);
-    } else {
-      saveStoredConnectedSession(null);
+    if (trustedSession) {
+      await disconnectConnectedMobileSession(trustedSession, { forgetDevice: true });
     }
-    setConnectedSession(null);
+    setTrustedSession(null);
+    setRosterCache(null);
     setPairingState('idle');
+    setConnectionMode('offline');
   };
 
   const handlePhotoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -566,33 +823,99 @@ export const MobileQrScannerPage: React.FC = () => {
         triggerVibration('error');
         setCameraError(
           isBn
-            ? 'ছবিতে কোনো QR কোড শনাক্ত করা যায়নি। পরিষ্কার আলোতে কার্ডের QR-এর কাছাকাছি ছবি তুলুন।'
-            : 'No QR code detected in photo. Hold the camera closer to the ID card QR in good lighting.'
+            ? 'ছবিতে কোনো QR কোড শনাক্ত করা যায়নি। পরিষ্কার আলোতে কাছ থেকে ছবি তুলুন।'
+            : 'No QR code detected in photo. Hold the camera closer in good lighting.'
         );
         return;
       }
       await handleDecodedPayload(decoded);
     } catch {
-      setCameraError(
-        isBn
-          ? 'ছবি থেকে QR কোড পড়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
-          : 'Could not decode QR from captured photo. Please try again.'
-      );
+      setCameraError(isBn ? 'ছবি থেকে QR কোড পড়া যায়নি।' : 'Could not decode QR from captured photo.');
     } finally {
       setPhotoDecoding(false);
     }
   };
 
+  const handleExportPendingMigration = async () => {
+    try {
+      const json = await exportPendingOutboxForMigration();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `biddalok-pending-outbox-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setMigrationMessage(isBn ? 'অসিঙ্কড আউটবক্স ব্যাকআপ ডাউনলোড হয়েছে।' : 'Pending outbox backup exported.');
+    } catch (err: any) {
+      setMigrationMessage(err?.message || 'Export failed');
+    }
+  };
+
+  const handleImportPendingMigration = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = await importPendingOutboxForMigration(text);
+      await refreshOutboxUi();
+      setMigrationMessage(
+        isBn
+          ? `${toBengaliNumber(res.imported)}টি রেকর্ড পুনরুদ্ধার হয়েছে।`
+          : `Imported ${res.imported} pending record(s).`
+      );
+      if (trustedSession) void triggerSync(trustedSession, false);
+    } catch (err: any) {
+      setMigrationMessage(err?.message || 'Import failed');
+    }
+  };
+
+  const handleInstallPwa = async () => {
+    if (!installPromptEvent) return;
+    try {
+      await installPromptEvent.prompt();
+      setInstallPromptEvent(null);
+    } catch {}
+  };
+
   const activeInstTitle =
-    connectedSession?.institutionName ||
+    trustedSession?.institutionName ||
+    rosterCache?.institutionName ||
     (isBn ? institution?.nameBn || institution?.name : institution?.name || institution?.nameBn) ||
     'বিদ্যালোক';
 
-  const effectiveConnected = isOnline && (!isConnectedMode || hostReachable);
+  const statusBadge = (() => {
+    if (connectionMode === 'revoked') {
+      return { cls: 'text-rose-400', label: isBn ? 'বাতিল (Revoked)' : 'Revoked', icon: <XCircle className="w-3 h-3" /> };
+    }
+    if (connectionMode === 'syncing') {
+      return { cls: 'text-sky-400', label: isBn ? 'সিঙ্ক হচ্ছে...' : 'Syncing...', icon: <RefreshCw className="w-3 h-3 animate-spin" /> };
+    }
+    if (connectionMode === 'reconnecting') {
+      return { cls: 'text-amber-300', label: isBn ? 'পুনঃসংযোগ হচ্ছে...' : 'Reconnecting...', icon: <RefreshCw className="w-3 h-3 animate-spin" /> };
+    }
+    if (connectionMode === 'offline') {
+      return { cls: 'text-amber-400', label: isBn ? 'অফলাইন (আউটবক্স চালু)' : 'Offline (Outbox Active)', icon: <WifiOff className="w-3 h-3" /> };
+    }
+    return { cls: 'text-emerald-400', label: isBn ? 'লাইভ সংযুক্ত' : 'Live', icon: <Wifi className="w-3 h-3" /> };
+  })();
+
+  const scannerReadinessLabel = cameraActive
+    ? isBn
+      ? 'অটো স্ক্যান চালু'
+      : 'Auto-Scan Ready'
+    : canUseLiveCamera
+    ? isBn
+      ? 'ক্যামেরা প্রস্তুত'
+      : 'Camera Ready'
+    : isBn
+    ? 'HID / ফটো মোড'
+    : 'HID / Photo Fallback';
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Compact Mobile Header */}
+      {/* Compact Header */}
       <header className="px-4 py-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
@@ -600,29 +923,24 @@ export const MobileQrScannerPage: React.FC = () => {
           </div>
           <div className="min-w-0">
             <div className="text-sm font-bold truncate">{activeInstTitle}</div>
-            <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-              <span>{isConnectedMode ? (isBn ? 'ডেস্কটপ সংযুক্ত' : 'Desktop Connected') : isBn ? 'স্ট্যান্ডঅ্যালোন' : 'Standalone'}</span>
+            <div className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+              <span className={`${statusBadge.cls} inline-flex items-center gap-1 font-semibold`}>
+                {statusBadge.icon} {statusBadge.label}
+              </span>
               <span>•</span>
-              {effectiveConnected ? (
-                <span className="text-emerald-400 inline-flex items-center gap-0.5"><Wifi className="w-3 h-3" /> {isBn ? 'সংযুক্ত' : 'Connected'}</span>
-              ) : (
-                <span className="text-amber-400 inline-flex items-center gap-0.5"><WifiOff className="w-3 h-3" /> {isBn ? 'অফলাইন / কিউ মোড' : 'Offline / Queue'}</span>
-              )}
+              <span className="text-slate-300">{scannerReadinessLabel}</span>
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5">
-          {pendingQueue.length > 0 && (
+          {installPromptEvent && (
             <button
               type="button"
-              onClick={handleManualSync}
-              disabled={!connectedSession || syncingQueue}
-              className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              onClick={handleInstallPwa}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 border border-emerald-500/40 text-emerald-200 text-[11px] font-bold cursor-pointer"
             >
-              <CloudOff className="w-3.5 h-3.5" />
-              <span>{isBn ? toBengaliNumber(pendingQueue.length) : pendingQueue.length}</span>
-              {syncingQueue && <RefreshCw className="w-3 h-3 animate-spin" />}
+              {isBn ? 'ইনস্টল PWA' : 'Install PWA'}
             </button>
           )}
           <button
@@ -641,20 +959,108 @@ export const MobileQrScannerPage: React.FC = () => {
           >
             {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
-          {isConnectedMode && (
-            <button
-              type="button"
-              onClick={handleDisconnectHost}
-              className="px-2.5 py-1.5 rounded-lg bg-rose-600/20 border border-rose-500/40 text-rose-200 text-xs font-semibold cursor-pointer"
-            >
-              {isBn ? 'বিচ্ছিন্ন' : 'Disconnect'}
-            </button>
-          )}
         </div>
       </header>
 
-      <main className="flex-1 max-w-xl w-full mx-auto p-3.5 space-y-3.5">
-        {/* Pairing Status Banner */}
+      <main className="flex-1 max-w-xl w-full mx-auto p-3.5 space-y-3">
+        {/* Live Metrics Strip */}
+        {isTrustedMode && (
+          <div className="grid grid-cols-4 gap-2 text-center">
+            <div className="rounded-xl bg-slate-900 border border-slate-800 p-2">
+              <div className="text-base font-bold text-slate-100">
+                {isBn ? toBengaliNumber(outboxStats.totalCaptured) : outboxStats.totalCaptured}
+              </div>
+              <div className="text-[10px] text-slate-400">{isBn ? 'মোট স্ক্যান' : 'Captured'}</div>
+            </div>
+            <div className="rounded-xl bg-slate-900 border border-slate-800 p-2">
+              <div className="text-base font-bold text-emerald-400">
+                {isBn ? toBengaliNumber(outboxStats.hostConfirmedCount) : outboxStats.hostConfirmedCount}
+              </div>
+              <div className="text-[10px] text-slate-400">{isBn ? 'হোস্ট নিশ্চিত' : 'Confirmed'}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void triggerSync(trustedSession, true)}
+              className="rounded-xl bg-slate-900 border border-slate-800 p-2 cursor-pointer hover:border-amber-500/40"
+            >
+              <div className="text-base font-bold text-amber-300">
+                {isBn
+                  ? toBengaliNumber(outboxStats.pendingCount + outboxStats.syncingCount)
+                  : outboxStats.pendingCount + outboxStats.syncingCount}
+              </div>
+              <div className="text-[10px] text-slate-400">{isBn ? 'সিঙ্ক বাকি' : 'Pending'}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowReviewDrawer((v) => !v)}
+              className="rounded-xl bg-slate-900 border border-slate-800 p-2 cursor-pointer hover:border-rose-500/40"
+            >
+              <div className="text-base font-bold text-rose-400">
+                {isBn
+                  ? toBengaliNumber(outboxStats.rejectedCount + outboxStats.conflictCount)
+                  : outboxStats.rejectedCount + outboxStats.conflictCount}
+              </div>
+              <div className="text-[10px] text-slate-400">{isBn ? 'রিভিউ' : 'Review'}</div>
+            </button>
+          </div>
+        )}
+
+        {/* Sync Meta Row */}
+        {isTrustedMode && (
+          <div className="flex items-center justify-between text-[11px] text-slate-400 px-1">
+            <span>
+              {isBn ? 'সর্বশেষ সিঙ্ক: ' : 'Last sync: '}
+              {lastSyncedAt
+                ? new Date(lastSyncedAt).toLocaleTimeString(isBn ? 'bn-BD' : 'en-US', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })
+                : isBn
+                ? 'এখনো হয়নি'
+                : 'Not yet'}
+              {rosterCache
+                ? ` • ${isBn ? 'অফলাইন তালিকা' : 'Offline roster'}: ${
+                    isBn
+                      ? toBengaliNumber(rosterCache.students.length + rosterCache.staff.length)
+                      : rosterCache.students.length + rosterCache.staff.length
+                  }`
+                : ''}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void triggerSync(trustedSession, true)}
+                className="text-sky-300 hover:text-sky-200 font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className={`w-3 h-3 ${connectionMode === 'syncing' ? 'animate-spin' : ''}`} />
+                {isBn ? 'সিঙ্ক' : 'Sync'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMigrationTools((v) => !v)}
+                className="text-slate-400 hover:text-slate-200 font-semibold cursor-pointer"
+              >
+                {isBn ? 'টুলস' : 'Tools'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Explicit Storage Error Banner (Never Silently Ignored) */}
+        {storageError && (
+          <div className="rounded-xl bg-rose-600/20 border border-rose-500/50 p-3 text-xs text-rose-100 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+            <div>
+              <div className="font-bold">
+                {isBn ? 'লোকাল স্টোরেজ ত্রুটি — ডেটা সংরক্ষণ ব্যর্থ' : 'Local Storage Error — Capture Not Saved'}
+              </div>
+              <div className="text-[11px] text-rose-200/90 mt-0.5">{storageError}</div>
+            </div>
+          </div>
+        )}
+
+        {/* Pairing Status Banners */}
         {pairingState === 'pending_approval' && (
           <div className="rounded-xl bg-amber-500/15 border border-amber-500/40 p-4 text-center space-y-2">
             <ShieldCheck className="w-8 h-8 text-amber-400 mx-auto animate-pulse" />
@@ -663,8 +1069,8 @@ export const MobileQrScannerPage: React.FC = () => {
             </div>
             <p className="text-xs text-amber-200/80">
               {isBn
-                ? 'কম্পিউটারের Attendance Studio স্ক্রিনে গিয়ে এই মোবাইল স্ক্যানারটি অনুমোদন করুন।'
-                : 'Please click Approve on the desktop Attendance Studio screen to activate this scanner.'}
+                ? 'কম্পিউটারের Attendance Studio স্ক্রিনে একবার অনুমোদন করলেই এই ডিভাইস স্থায়ীভাবে সংযুক্ত থাকবে।'
+                : 'Approve once on Desktop Attendance Studio — this scanner will stay trusted across restarts.'}
             </p>
           </div>
         )}
@@ -676,10 +1082,117 @@ export const MobileQrScannerPage: React.FC = () => {
               <div className="font-semibold">{pairingError}</div>
               <div className="text-[11px] text-rose-200/80 mt-0.5">
                 {isBn
-                  ? 'ডেস্কটপ Attendance Studio → QR স্ক্যানার থেকে "নতুন পেয়ারিং QR" তৈরি করে পুনরায় স্ক্যান করুন।'
-                  : 'Generate a fresh pairing QR from Desktop Attendance Studio → QR Scanner and scan again.'}
+                  ? 'ডেস্কটপ Attendance Studio → QR স্ক্যানার থেকে "নতুন পেয়ারিং QR" স্ক্যান করুন।'
+                  : 'Scan a fresh pairing QR from Desktop Attendance Studio → QR Scanner.'}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Rejected / Conflicting Events Review Drawer */}
+        {showReviewDrawer && (
+          <div className="rounded-xl bg-slate-900 border border-rose-500/30 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-rose-200">
+                {isBn ? 'বাতিল বা দ্বন্দ্বপূর্ণ স্ক্যান রিভিউ' : 'Rejected / Conflicting Events'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowReviewDrawer(false)}
+                className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+              >
+                {isBn ? 'বন্ধ' : 'Close'}
+              </button>
+            </div>
+            {rejectedItems.length === 0 ? (
+              <div className="text-xs text-slate-400 py-2">
+                {isBn ? 'কোনো বাতিল বা দ্বন্দ্বপূর্ণ রেকর্ড নেই।' : 'No rejected or conflicting events.'}
+              </div>
+            ) : (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {rejectedItems.map((item) => (
+                  <div
+                    key={item.eventId}
+                    className="rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate text-slate-100">
+                        {item.identity?.displayName || item.qrPayload}
+                      </div>
+                      <div className="text-[11px] text-rose-300 truncate">{reasonToText(item.errorReason)}</div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await retryRejectedOutboxEvent(item.eventId);
+                          await refreshOutboxUi();
+                          if (trustedSession) void triggerSync(trustedSession, false);
+                        }}
+                        className="px-2 py-1 rounded bg-sky-600/20 text-sky-200 text-[11px] font-semibold cursor-pointer"
+                      >
+                        {isBn ? 'পুনরায়' : 'Retry'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await dismissRejectedOutboxEvent(item.eventId);
+                          await refreshOutboxUi();
+                        }}
+                        className="p-1 rounded bg-rose-600/20 text-rose-200 cursor-pointer"
+                        aria-label="Dismiss"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Origin / Outbox Migration & Device Tools Drawer */}
+        {showMigrationTools && (
+          <div className="rounded-xl bg-slate-900 border border-slate-700 p-3 space-y-2 text-xs">
+            <div className="font-bold text-slate-200">
+              {isBn ? 'অফলাইন ডেটা সুরক্ষা ও ডিভাইস টুলস' : 'Offline Outbox & Device Tools'}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleExportPendingMigration}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {isBn ? 'পেন্ডিং ব্যাকআপ' : 'Export Pending'}
+              </button>
+              <button
+                type="button"
+                onClick={() => migrationImportRef.current?.click()}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {isBn ? 'ব্যাকআপ ইমপোর্ট' : 'Import Pending'}
+              </button>
+              <input
+                ref={migrationImportRef}
+                type="file"
+                accept="application/json"
+                onChange={handleImportPendingMigration}
+                className="hidden"
+              />
+              {isTrustedMode && (
+                <button
+                  type="button"
+                  onClick={handleForgetDevice}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-600/20 border border-rose-500/40 text-rose-200 cursor-pointer ml-auto"
+                >
+                  {isBn ? 'ডিভাইস মুছুন' : 'Forget Device'}
+                </button>
+              )}
+            </div>
+            {migrationMessage && <div className="text-[11px] text-emerald-300">{migrationMessage}</div>}
           </div>
         )}
 
@@ -719,7 +1232,7 @@ export const MobileQrScannerPage: React.FC = () => {
           </select>
         </div>
 
-        {/* Hidden Native Camera Photo Input (Offline Fallback on HTTP LAN for Android Chrome & iOS Safari) */}
+        {/* Emergency Fallback Native Photo Input */}
         <input
           ref={photoInputRef}
           type="file"
@@ -729,7 +1242,7 @@ export const MobileQrScannerPage: React.FC = () => {
           className="hidden"
         />
 
-        {/* Camera Viewfinder */}
+        {/* Continuous Auto Camera Viewfinder */}
         <div className="relative rounded-2xl overflow-hidden bg-slate-900 border border-slate-800 aspect-[4/3] flex items-center justify-center">
           <video ref={videoRef} playsInline muted className={`w-full h-full object-cover ${cameraActive ? '' : 'hidden'}`} />
           <canvas ref={canvasRef} className="hidden" />
@@ -738,44 +1251,40 @@ export const MobileQrScannerPage: React.FC = () => {
             <div className="text-center p-5 space-y-3">
               <Camera className="w-10 h-10 text-slate-500 mx-auto" />
               <div className="text-xs text-slate-300 max-w-sm mx-auto">
-                {isSecure
+                {canUseLiveCamera
                   ? isBn
-                    ? 'লাইভ ক্যামেরা চালু করে আইডি কার্ডের QR স্ক্যান করুন (কোনো ভিডিও রেকর্ড বা আপলোড হয় না)।'
-                    : 'Start live camera to scan ID card QR codes (no video is ever recorded or uploaded).'
+                    ? 'একটানা স্বয়ংক্রিয় QR স্ক্যানিং চালু করুন — প্রতিটি কার্ড ধরলেই স্বয়ংক্রিয়ভাবে হাজিরা হবে।'
+                    : 'Start continuous auto QR scanning — present ID cards back-to-back with zero button taps.'
                   : isBn
-                  ? 'লোকাল HTTP সংযোগে মোবাইল ব্রাউজার লাইভ ভিডিও ক্যামেরা বন্ধ রাখে। নিচের "ক্যামেরা ফটো QR স্ক্যান" (ফটো মোড) ব্যবহার করুন অথবা ডেস্কটপে বিশ্বস্ত HTTPS সার্টিফিকেট যুক্ত করুন।'
-                  : 'Mobile browsers block continuous live camera over plain LAN HTTP. Use "Camera Photo QR Scan" (photo capture mode) below, or configure a trusted HTTPS certificate on the desktop host.'}
+                  ? 'নিরাপদ HTTPS ছাড়া মোবাইল ব্রাউজার লাইভ ক্যামেরা বন্ধ রাখে। একটানা অটো স্ক্যানের জন্য ডেস্কটপে একবার বিশ্বস্ত HTTPS সেটআপ করুন, অথবা জরুরি ফটো/HID স্ক্যানার ব্যবহার করুন।'
+                  : 'Mobile browsers require trusted HTTPS for continuous live camera. Complete the one-time HTTPS setup on desktop for continuous scanning, or use the optional Photo Fallback / USB-Bluetooth HID scanner below.'}
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {isSecure && (
+                {canUseLiveCamera && (
                   <button
                     type="button"
-                    onClick={() => startCamera('environment')}
+                    onClick={() => void startCamera('environment')}
                     className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
                   >
                     <Camera className="w-4 h-4" />
-                    <span>{isBn ? 'লাইভ ক্যামেরা চালু করুন' : 'Start Live Camera'}</span>
+                    <span>{isBn ? 'অটো ক্যামেরা চালু করুন' : 'Start Auto Camera'}</span>
                   </button>
                 )}
                 <button
                   type="button"
-                  disabled={photoDecoding}
                   onClick={() => photoInputRef.current?.click()}
-                  className={`px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 ${
-                    isSecure
-                      ? 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100'
-                      : 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                  }`}
+                  disabled={photoDecoding}
+                  className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <ImageIcon className="w-4 h-4" />
                   <span>
                     {photoDecoding
                       ? isBn
                         ? 'QR পড়া হচ্ছে...'
-                        : 'Decoding QR...'
+                        : 'Decoding...'
                       : isBn
-                      ? 'ক্যামেরা ফটো QR স্ক্যান (ফটো মোড)'
-                      : 'Camera Photo QR Scan (Photo Mode)'}
+                      ? 'জরুরি ফটো ফলব্যাক'
+                      : 'Emergency Photo Fallback'}
                   </span>
                 </button>
               </div>
@@ -785,38 +1294,40 @@ export const MobileQrScannerPage: React.FC = () => {
           {cameraActive && (
             <>
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div className="w-52 h-52 rounded-2xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]" />
+                <div className="w-56 h-56 rounded-2xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]" />
               </div>
-              <div className="absolute bottom-3 inset-x-3 flex items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleSwitchCamera}
-                  className="px-3 py-2 rounded-xl bg-slate-900/85 border border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <SwitchCamera className="w-4 h-4" />
-                  <span>{isBn ? 'ক্যামেরা বদলান' : 'Switch'}</span>
-                </button>
-                {torchSupported && (
+              <div className="absolute bottom-3 inset-x-3 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={toggleTorch}
-                    className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                      torchOn
-                        ? 'bg-amber-500 text-slate-950 border-amber-400'
-                        : 'bg-slate-900/85 text-slate-100 border-slate-700'
-                    }`}
+                    onClick={handleSwitchCamera}
+                    className="p-2.5 rounded-xl bg-slate-900/85 border border-slate-700 text-white cursor-pointer"
+                    title={isBn ? 'ক্যামেরা পরিবর্তন' : 'Switch Camera'}
                   >
-                    <Flashlight className="w-4 h-4" />
-                    <span>{isBn ? 'টর্চ' : 'Torch'}</span>
+                    <SwitchCamera className="w-4 h-4" />
                   </button>
-                )}
+                  {torchSupported && (
+                    <button
+                      type="button"
+                      onClick={handleToggleTorch}
+                      className={`p-2.5 rounded-xl border cursor-pointer ${
+                        torchOn
+                          ? 'bg-amber-500 border-amber-400 text-slate-950'
+                          : 'bg-slate-900/85 border-slate-700 text-white'
+                      }`}
+                      title={isBn ? 'টর্চলাইট' : 'Flashlight'}
+                    >
+                      <Flashlight className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={stopCamera}
-                  className="px-3 py-2 rounded-xl bg-rose-600/90 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-2 rounded-xl bg-rose-600/90 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <CameraOff className="w-4 h-4" />
-                  <span>{isBn ? 'বন্ধ' : 'Stop'}</span>
+                  {isBn ? 'বন্ধ করুন' : 'Stop'}
                 </button>
               </div>
             </>
@@ -824,75 +1335,73 @@ export const MobileQrScannerPage: React.FC = () => {
         </div>
 
         {cameraError && (
-          <div className="rounded-xl bg-amber-500/15 border border-amber-500/40 p-3 text-xs text-amber-200 flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+          <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
             <span>{cameraError}</span>
           </div>
         )}
 
-        {/* Operator Verification Card (Photo + Name + Roll/Class/Designation) */}
+        {/* Latest Scan Feedback Card */}
         {lastResult && (
           <div
-            className={`rounded-2xl p-3.5 border flex items-center gap-3.5 ${
+            className={`rounded-2xl p-3.5 border flex items-center gap-3 ${
               lastResult.status === 'ok'
-                ? 'bg-emerald-500/15 border-emerald-500/50'
+                ? 'bg-emerald-500/15 border-emerald-500/40'
                 : lastResult.status === 'duplicate' || lastResult.status === 'queued'
-                ? 'bg-amber-500/15 border-amber-500/50'
-                : 'bg-rose-500/15 border-rose-500/50'
+                ? 'bg-amber-500/15 border-amber-500/40'
+                : 'bg-rose-500/15 border-rose-500/40'
             }`}
           >
-            {lastResult.identity?.photo ? (
-              <img
-                src={lastResult.identity.photo}
-                alt={lastResult.identity.displayName}
-                className="w-16 h-16 rounded-xl object-cover border-2 border-white/20 shrink-0"
-              />
-            ) : (
-              <div className="w-14 h-14 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
-                {lastResult.status === 'ok' ? (
-                  <CheckCircle2 className="w-7 h-7 text-emerald-400" />
-                ) : lastResult.status === 'duplicate' || lastResult.status === 'queued' ? (
-                  <UserCheck className="w-7 h-7 text-amber-400" />
-                ) : (
-                  <XCircle className="w-7 h-7 text-rose-400" />
-                )}
-              </div>
-            )}
-
-            <div className="min-w-0 flex-1">
-              {lastResult.identity && (
-                <>
-                  <div className="text-sm font-bold text-white truncate">{lastResult.identity.displayName}</div>
-                  <div className="text-xs text-slate-300 truncate">
-                    {lastResult.identity.personType === 'student'
-                      ? `${isBn ? 'রোল' : 'Roll'}: ${lastResult.identity.code}${lastResult.identity.className ? ` • ${lastResult.identity.className}` : ''}${lastResult.identity.sectionName ? ` (${lastResult.identity.sectionName})` : ''}`
-                      : `${lastResult.identity.designation || (isBn ? 'স্টাফ' : 'Staff')} • ${lastResult.identity.code}`}
-                  </div>
-                </>
+            <div className="w-12 h-12 rounded-xl bg-slate-800 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+              {lastResult.identity?.photo ? (
+                <img src={lastResult.identity.photo} alt="" className="w-full h-full object-cover" />
+              ) : lastResult.status === 'ok' ? (
+                <CheckCircle2 className="w-6 h-6 text-emerald-400" />
+              ) : lastResult.status === 'error' ? (
+                <XCircle className="w-6 h-6 text-rose-400" />
+              ) : (
+                <CloudOff className="w-6 h-6 text-amber-400" />
               )}
-              <div className="text-xs font-semibold mt-1 text-slate-200">{lastResult.message}</div>
-              <div className="text-[10px] text-slate-400 mt-0.5">{lastResult.time}</div>
             </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold truncate">
+                {lastResult.identity?.displayName || (isBn ? 'স্ক্যান ফলাফল' : 'Scan Feedback')}
+              </div>
+              {lastResult.identity && (
+                <div className="text-[11px] text-slate-300 truncate">
+                  {lastResult.identity.personType === 'student'
+                    ? `${lastResult.identity.className || ''}${lastResult.identity.sectionName ? ` (${lastResult.identity.sectionName})` : ''} • ${isBn ? 'রোল' : 'Roll'}: ${lastResult.identity.code}`
+                    : `${lastResult.identity.designation || (isBn ? 'শিক্ষক/স্টাফ' : 'Staff')} • ${lastResult.identity.code}`}
+                </div>
+              )}
+              <div className="text-xs font-medium mt-0.5 text-slate-200">{lastResult.message}</div>
+            </div>
+            <div className="text-[11px] font-mono text-slate-400 shrink-0">{lastResult.time}</div>
           </div>
         )}
 
-        {/* Manual / USB Fallback Input */}
+        {/* Manual / USB-Bluetooth HID Entry */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             if (!manualInput.trim()) return;
-            handleDecodedPayload(manualInput);
+            const val = manualInput;
             setManualInput('');
+            void handleDecodedPayload(val);
           }}
           className="flex gap-2"
         >
           <div className="relative flex-1">
-            <Keyboard className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Keyboard className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={manualInput}
               onChange={(e) => setManualInput(e.target.value)}
-              placeholder={isBn ? 'ম্যানুয়াল বা USB QR পেস্ট/স্ক্যান করুন...' : 'Paste or USB-scan QR payload...'}
+              placeholder={
+                isBn
+                  ? 'ম্যানুয়াল আইডি / USB-Bluetooth QR স্ক্যান...'
+                  : 'Manual ID / USB-Bluetooth HID QR...'
+              }
               className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500"
             />
           </div>
@@ -904,22 +1413,38 @@ export const MobileQrScannerPage: React.FC = () => {
           </button>
         </form>
 
-        {/* Recent Scan History */}
+        {/* Recent Scans */}
         {history.length > 0 && (
-          <div className="rounded-xl bg-slate-900 border border-slate-800 p-3 space-y-2">
-            <div className="text-xs font-bold text-slate-300">
-              {isBn ? `সাম্প্রতিক স্ক্যান (${toBengaliNumber(history.length)})` : `Recent Scans (${history.length})`}
+          <div className="rounded-2xl bg-slate-900 border border-slate-800 p-3 space-y-2">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-300">
+              <span className="inline-flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                {isBn ? 'সাম্প্রতিক স্ক্যান' : 'Recent Scans'}
+              </span>
+              <span className="text-[11px] font-normal text-slate-500">
+                {isBn ? toBengaliNumber(history.length) : history.length}
+              </span>
             </div>
-            <div className="divide-y divide-slate-800 max-h-48 overflow-y-auto">
-              {history.map((item) => (
-                <div key={item.id} className="py-1.5 flex items-center justify-between gap-2 text-xs">
+            <div className="divide-y divide-slate-800/80 max-h-56 overflow-y-auto">
+              {history.map((h) => (
+                <div key={h.id} className="py-2 flex items-center justify-between gap-2 text-xs">
                   <div className="min-w-0">
-                    <span className="font-semibold text-slate-100">
-                      {item.identity?.displayName || (isBn ? 'অস্বীকৃত' : 'Rejected')}
-                    </span>
-                    <span className="text-slate-400 ml-1.5 text-[11px]">{item.message}</span>
+                    <div className="font-semibold truncate text-slate-100">
+                      {h.identity?.displayName || h.message}
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">{h.message}</div>
                   </div>
-                  <span className="text-[10px] text-slate-500 shrink-0">{item.time}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                      h.status === 'ok'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : h.status === 'duplicate' || h.status === 'queued'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-rose-500/20 text-rose-300'
+                    }`}
+                  >
+                    {h.time}
+                  </span>
                 </div>
               ))}
             </div>

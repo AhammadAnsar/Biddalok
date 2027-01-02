@@ -28,6 +28,8 @@ function verifyAppAsar(asarPath) {
     'package.json',
     'dist/index.html',
     'dist/mobile-scanner.html',
+    'dist/mobile-scanner.webmanifest',
+    'dist/mobile-scanner-sw.js',
     'electron/main.cjs',
     'electron/preload.cjs',
     'electron/database.cjs',

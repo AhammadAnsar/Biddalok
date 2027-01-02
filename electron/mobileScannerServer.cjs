@@ -23,12 +23,15 @@ const { getDbInstance, validateSender, validateSession } = require('./database.c
 const { persistAndDeriveBatchSqlite } = require('./attendanceDerivation.cjs');
 
 const PAIRING_TTL_MS = 5 * 60_000; // 5 minutes
-const SESSION_TTL_MS = 12 * 60 * 60_000; // 12 hours
+const SESSION_TTL_MS = 12 * 60 * 60_000; // 12 hours (renewable automatically via trusted deviceSecret)
 const MAX_BODY_BYTES = 256 * 1024; // 256 KB strict cap
+const DEFAULT_BRIDGE_PORT = 18443;
+const MAX_FUTURE_DRIFT_MS = 15 * 60_000; // 15 minutes future clock-drift guard
 
 let bridgeServer = null;
 let bridgePort = 0;
 let bridgeIsHttps = false;
+let hydratedFromSqlite = false;
 
 /** @type {Map<string, { token: string; createdAt: number; expiresAt: number; used: boolean; operatorId: string; operatorName: string }>} */
 const pairingTokens = new Map();
@@ -39,8 +42,137 @@ const scannerSessions = new Map();
 /** @type {Map<string, string>} sessionToken -> scannerId */
 const tokenToScannerId = new Map();
 
-/** @type {Set<string>} Processed eventIds for fast anti-replay check */
+/** @type {Set<string>} Processed eventIds for fast in-memory anti-replay check (backed by SQLite table) */
 const processedEventIds = new Set();
+
+function hashDeviceSecret(secret) {
+  return crypto.createHash('sha256').update(`BDLK_SCANNER_SECRET_V1|${String(secret || '')}`).digest('hex');
+}
+
+function ensureProcessedEventsTable(db) {
+  if (!db) return;
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS mobile_scanner_processed_events (
+        eventId TEXT PRIMARY KEY,
+        scannerId TEXT,
+        personType TEXT,
+        personId TEXT,
+        date TEXT,
+        punchedAt TEXT,
+        duplicate INTEGER DEFAULT 0,
+        processedAt TEXT
+      )
+    `);
+  } catch {
+    // non-fatal on read-only DB
+  }
+}
+
+function loadBridgeConfigFromSqlite(db) {
+  const defaults = { port: DEFAULT_BRIDGE_PORT, autoStart: true };
+  if (!db) return defaults;
+  try {
+    const row = db.prepare("SELECT value FROM system_settings WHERE key = 'mobileScannerBridgeConfig'").get();
+    if (row && row.value) {
+      const parsed = JSON.parse(row.value);
+      const port = Number(parsed?.port);
+      return {
+        port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_BRIDGE_PORT,
+        autoStart: parsed?.autoStart !== false,
+      };
+    }
+  } catch {}
+  return defaults;
+}
+
+function saveBridgeConfigToSqlite(db, cfg) {
+  if (!db) return;
+  try {
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('mobileScannerBridgeConfig', ?)").run(
+      JSON.stringify({
+        port: cfg.port,
+        autoStart: cfg.autoStart !== false,
+        updatedAt: new Date().toISOString(),
+      })
+    );
+  } catch {}
+}
+
+function saveTrustedDevicesToSqlite(db) {
+  if (!db) return;
+  try {
+    const persistable = [];
+    for (const s of scannerSessions.values()) {
+      if (s.status !== 'approved' && s.status !== 'revoked') continue;
+      persistable.push({
+        scannerId: s.scannerId,
+        sessionId: s.sessionId,
+        deviceName: s.deviceName,
+        userAgent: s.userAgent,
+        institutionKey: s.institutionKey || '',
+        operatorId: s.operatorId,
+        operatorName: s.operatorName,
+        status: s.status,
+        connectionState: s.connectionState || (s.status === 'approved' ? 'online' : 'revoked'),
+        deviceSecretHash: s.status === 'approved' ? s.deviceSecretHash || null : null,
+        sessionToken: s.status === 'approved' ? s.sessionToken || null : null,
+        allowedPersonTypes: s.allowedPersonTypes || ['student', 'staff'],
+        allowedClassIds: s.allowedClassIds || [],
+        allowedScopes: s.allowedScopes || ['gate', 'class', 'staff_inout'],
+        connectedAt: s.connectedAt,
+        lastActivityAt: s.lastActivityAt,
+        lastSyncedAt: s.lastSyncedAt || null,
+        successfulScans: s.successfulScans || 0,
+        duplicateScans: s.duplicateScans || 0,
+        rejectedScans: s.rejectedScans || 0,
+        pendingCount: s.pendingCount || 0,
+        expiresAt: s.expiresAt,
+      });
+    }
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('mobileScannerTrustedDevices', ?)").run(
+      JSON.stringify(persistable)
+    );
+  } catch {}
+}
+
+function hydrateTrustedDevicesFromSqlite(db, force = false) {
+  if (!db) return 0;
+  if (hydratedFromSqlite && !force) return scannerSessions.size;
+  ensureProcessedEventsTable(db);
+  let loaded = 0;
+  try {
+    const row = db.prepare("SELECT value FROM system_settings WHERE key = 'mobileScannerTrustedDevices'").get();
+    if (row && row.value) {
+      const list = JSON.parse(row.value);
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (!item || !item.scannerId) continue;
+          const existing = scannerSessions.get(item.scannerId);
+          if (!existing || force) {
+            const hydrated = {
+              ...item,
+              pollSecret: null,
+              pendingDeviceSecretOnce: null,
+              connectionState: item.status === 'revoked' ? 'revoked' : item.connectionState || 'disconnected',
+            };
+            scannerSessions.set(item.scannerId, hydrated);
+            if (
+              hydrated.status === 'approved' &&
+              hydrated.sessionToken &&
+              (!hydrated.expiresAt || Date.now() <= new Date(hydrated.expiresAt).getTime())
+            ) {
+              tokenToScannerId.set(hydrated.sessionToken, hydrated.scannerId);
+            }
+            loaded += 1;
+          }
+        }
+      }
+    }
+    hydratedFromSqlite = true;
+  } catch {}
+  return loaded;
+}
 
 function getLocalLanAddresses() {
   const ifaces = os.networkInterfaces();
@@ -298,6 +430,7 @@ const ALLOWED_STATIC_MIME = new Map([
   ['.png', 'image/png'],
   ['.woff2', 'font/woff2'],
   ['.ttf', 'font/ttf'],
+  ['.webmanifest', 'application/manifest+json; charset=utf-8'],
 ]);
 
 const MOBILE_SCANNER_CSP = [
@@ -308,6 +441,8 @@ const MOBILE_SCANNER_CSP = [
   "media-src 'self' blob:",
   "connect-src 'self'",
   "font-src 'self' data:",
+  "manifest-src 'self'",
+  "worker-src 'self'",
   "object-src 'none'",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -427,7 +562,9 @@ function tryServeMobileStaticAsset(req, res, pathname) {
     cleanRel.startsWith('assets/') ||
     cleanRel.startsWith('fonts/') ||
     cleanRel === 'icon.svg' ||
-    cleanRel === 'icon.png';
+    cleanRel === 'icon.png' ||
+    cleanRel === 'mobile-scanner.webmanifest' ||
+    cleanRel === 'mobile-scanner-sw.js';
 
   if (!isAllowedPrefix) return false;
 
@@ -456,7 +593,10 @@ function tryServeMobileStaticAsset(req, res, pathname) {
 
   const content = fs.readFileSync(targetPath);
   const headers = buildSecurityHeaders(req, mime);
-  if (cleanRel.startsWith('assets/') || cleanRel.startsWith('fonts/')) {
+  if (cleanRel === 'mobile-scanner-sw.js') {
+    headers['Cache-Control'] = 'no-cache';
+    headers['Service-Worker-Allowed'] = '/';
+  } else if (cleanRel.startsWith('assets/') || cleanRel.startsWith('fonts/')) {
     headers['Cache-Control'] = 'public, max-age=86400, immutable';
   }
   res.writeHead(200, headers);
@@ -568,7 +708,13 @@ function sanitizeSessionForHost(s) {
   const lastMs = Date.parse(s.lastActivityAt || '') || 0;
   const isFresh = Date.now() - lastMs < 45_000;
   const connectionHealth =
-    s.status === 'approved' ? (isFresh ? 'online' : 'stale') : 'offline';
+    s.status === 'approved'
+      ? s.connectionState === 'disconnected'
+        ? 'offline'
+        : isFresh
+        ? 'online'
+        : 'stale'
+      : 'offline';
   return {
     scannerId: s.scannerId,
     sessionId: s.sessionId,
@@ -577,17 +723,214 @@ function sanitizeSessionForHost(s) {
     operatorId: s.operatorId,
     operatorName: s.operatorName,
     status: s.status,
+    connectionState: s.connectionState || (s.status === 'approved' ? 'online' : s.status),
     connectionHealth,
     allowedPersonTypes: s.allowedPersonTypes,
     allowedClassIds: s.allowedClassIds,
     allowedScopes: s.allowedScopes,
     connectedAt: s.connectedAt,
     lastActivityAt: s.lastActivityAt,
-    successfulScans: s.successfulScans,
-    duplicateScans: s.duplicateScans,
-    rejectedScans: s.rejectedScans,
-    pendingCount: s.pendingCount,
+    lastSyncedAt: s.lastSyncedAt || null,
+    successfulScans: s.successfulScans || 0,
+    duplicateScans: s.duplicateScans || 0,
+    rejectedScans: s.rejectedScans || 0,
+    pendingCount: s.pendingCount || 0,
     expiresAt: s.expiresAt,
+  };
+}
+
+function getKnownBridgeUrls() {
+  const proto = bridgeIsHttps ? 'https' : 'http';
+  const port = bridgePort || DEFAULT_BRIDGE_PORT;
+  const addrs = getLocalLanAddresses();
+  const urls = addrs.map((ip) => `${proto}://${ip}:${port}`);
+  if (urls.length === 0) urls.push(`${proto}://127.0.0.1:${port}`);
+  return urls;
+}
+
+function buildAuthorizedRosterBootstrap(db, session, sinceVersion = '') {
+  const inst = resolveInstitutionFromSqlite(db);
+  const instKey = resolveInstitutionQrKey(inst);
+  const instName = inst?.nameBn || inst?.name || 'Biddalok';
+
+  let secret = '';
+  let revokedCardTokens = [];
+  let studioSettings = {};
+  try {
+    const secRow = db.prepare("SELECT value FROM system_settings WHERE key = 'attendanceQrSecret'").get();
+    if (secRow && secRow.value) secret = JSON.parse(secRow.value);
+  } catch {}
+  try {
+    const revRow = db.prepare("SELECT value FROM system_settings WHERE key = 'attendanceQrRevokedTokens'").get();
+    if (revRow && revRow.value) {
+      const parsed = JSON.parse(revRow.value);
+      if (Array.isArray(parsed)) revokedCardTokens = parsed.map((t) => String(t).toUpperCase());
+    }
+  } catch {}
+  try {
+    const setRow = db.prepare("SELECT value FROM system_settings WHERE key = 'attendanceStudioSettings'").get();
+    if (setRow && setRow.value) studioSettings = JSON.parse(setRow.value) || {};
+  } catch {}
+
+  let shifts = [];
+  let holidays = [];
+  try {
+    shifts = db.prepare('SELECT rawJson FROM attendanceShifts').all().map((r) => JSON.parse(r.rawJson));
+  } catch {}
+  try {
+    holidays = db.prepare('SELECT rawJson FROM attendanceHolidays').all().map((r) => JSON.parse(r.rawJson));
+  } catch {}
+
+  const activeShift = shifts.find((s) => s.isDefault && s.isActive) || shifts.find((s) => s.isActive) || null;
+  const policy = {
+    duplicateWindowMinutes: Number(activeShift?.duplicatePunchWindowMinutes) || 2,
+    minOutGapMinutes: Number(activeShift?.minOutGapMinutes) || 30,
+    maxClockDriftMinutes: Math.round(MAX_FUTURE_DRIFT_MS / 60_000),
+    shiftStartTime: activeShift?.startTime || '09:00',
+    shiftEndTime: activeShift?.endTime || '16:00',
+    weeklyHolidays: Array.isArray(studioSettings.weeklyHolidays) ? studioSettings.weeklyHolidays : [5, 6],
+    holidays: holidays.map((h) => ({
+      date: h.date,
+      endDate: h.endDate,
+      title: h.titleBn || h.title || '',
+      appliesTo: h.appliesTo || 'all',
+    })),
+  };
+
+  const classes = (() => {
+    try { return db.prepare('SELECT rawJson FROM academicClasses').all().map((r) => JSON.parse(r.rawJson)); } catch { return []; }
+  })();
+  const sections = (() => {
+    try { return db.prepare('SELECT rawJson FROM academicSections').all().map((r) => JSON.parse(r.rawJson)); } catch { return []; }
+  })();
+
+  const allowedTypes = Array.isArray(session.allowedPersonTypes) ? session.allowedPersonTypes : ['student', 'staff'];
+  const allowedClassSet =
+    Array.isArray(session.allowedClassIds) && session.allowedClassIds.length > 0
+      ? new Set(session.allowedClassIds)
+      : null;
+
+  const students = [];
+  if (allowedTypes.includes('student')) {
+    try {
+      const rows = db.prepare('SELECT rawJson FROM students').all();
+      for (const row of rows) {
+        const stu = JSON.parse(row.rawJson);
+        const st = String(stu.status || 'active').toLowerCase();
+        if (st !== 'active' && st !== '') continue;
+        if (allowedClassSet && (!stu.classId || !allowedClassSet.has(stu.classId))) continue;
+        const ver = Number(stu.idCardVersion) || 1;
+        const cls = classes.find((c) => c.id === stu.classId || c.name === stu.class);
+        const sec = sections.find((s) => s.id === stu.sectionId || s.name === stu.section);
+        students.push({
+          id: stu.id,
+          studentId: stu.studentId || undefined,
+          roll: stu.roll || undefined,
+          name: stu.name || '',
+          nameBn: stu.nameBn || undefined,
+          classId: stu.classId || undefined,
+          className: cls ? cls.nameBn || cls.name : stu.class || undefined,
+          sectionId: stu.sectionId || undefined,
+          sectionName: sec ? sec.nameBn || sec.name : stu.section || undefined,
+          cardVersion: ver,
+          cardTokenV1: buildOpaqueCardTokenV1(stu.id, ver),
+          cardTokenV2: secret ? buildKeyedCardTokenV2(stu.id, secret, ver) : undefined,
+        });
+      }
+    } catch {}
+  }
+
+  const staff = [];
+  if (allowedTypes.includes('staff')) {
+    try {
+      const rows = db.prepare('SELECT rawJson FROM staff').all();
+      for (const row of rows) {
+        const stf = JSON.parse(row.rawJson);
+        const st = String(stf.status || 'active').toLowerCase();
+        if (st !== 'active' && st !== 'on_leave') continue;
+        const ver = Number(stf.idCardVersion) || 1;
+        staff.push({
+          id: stf.id,
+          customStaffId: stf.customStaffId || undefined,
+          name: stf.name || '',
+          nameBn: stf.nameBn || undefined,
+          designation: stf.designationBn || stf.designation || undefined,
+          cardVersion: ver,
+          cardTokenV1: buildOpaqueCardTokenV1(stf.id, ver),
+          cardTokenV2: secret ? buildKeyedCardTokenV2(stf.id, secret, ver) : undefined,
+        });
+      }
+    } catch {}
+  }
+
+  // Minimal today's committed IN/OUT state so offline PWA prevents accidental premature OUT
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const todayCommitted = {};
+  if (allowedTypes.includes('student')) {
+    try {
+      const rows = db.prepare('SELECT rawJson FROM studentAttendance WHERE date = ?').all(todayStr);
+      for (const r of rows) {
+        const rec = JSON.parse(r.rawJson);
+        if (!rec?.studentId) continue;
+        todayCommitted[`student:${rec.studentId}:${todayStr}`] = {
+          firstIn: rec.inTime || undefined,
+          lastOut: rec.outTime || undefined,
+          status: rec.status || undefined,
+        };
+      }
+    } catch {}
+  }
+  if (allowedTypes.includes('staff')) {
+    try {
+      const rows = db.prepare('SELECT rawJson FROM staffAttendance WHERE date = ?').all(todayStr);
+      for (const r of rows) {
+        const rec = JSON.parse(r.rawJson);
+        if (!rec?.staffId) continue;
+        todayCommitted[`staff:${rec.staffId}:${todayStr}`] = {
+          firstIn: rec.inTime || undefined,
+          lastOut: rec.outTime || undefined,
+          status: rec.status || undefined,
+        };
+      }
+    } catch {}
+  }
+
+  const versionHash = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ instKey, students, staff, revokedCardTokens, policy }))
+    .digest('hex')
+    .slice(0, 16);
+
+  const serverTime = now.toISOString();
+  if (sinceVersion && sinceVersion === versionHash) {
+    return {
+      ok: true,
+      unchanged: true,
+      rosterVersion: versionHash,
+      serverTime,
+      todayCommitted,
+      allowedPersonTypes: session.allowedPersonTypes,
+      allowedClassIds: session.allowedClassIds,
+      allowedScopes: session.allowedScopes,
+    };
+  }
+
+  return {
+    ok: true,
+    unchanged: false,
+    institutionName: instName,
+    institutionKey: instKey,
+    rosterVersion: versionHash,
+    serverTime,
+    revokedCardTokens,
+    policy,
+    students,
+    staff,
+    todayCommitted,
+    allowedPersonTypes: session.allowedPersonTypes,
+    allowedClassIds: session.allowedClassIds,
+    allowedScopes: session.allowedScopes,
   };
 }
 
@@ -607,27 +950,81 @@ function hasRecentCrossDeviceDuplicate(db, personType, personId, dateStr, scanDa
   return false;
 }
 
+function recordDurableProcessedEvent(db, info) {
+  if (!db) return;
+  try {
+    ensureProcessedEventsTable(db);
+    db.prepare(
+      `INSERT OR IGNORE INTO mobile_scanner_processed_events
+       (eventId, scannerId, personType, personId, date, punchedAt, duplicate, processedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      info.eventId,
+      info.scannerId || null,
+      info.personType || null,
+      info.personId || null,
+      info.date || null,
+      info.punchedAt || null,
+      info.duplicate ? 1 : 0,
+      new Date().toISOString()
+    );
+  } catch {}
+}
+
+function lookupDurableProcessedEvent(db, eventId) {
+  if (!db || !eventId) return null;
+  try {
+    ensureProcessedEventsTable(db);
+    return db
+      .prepare('SELECT eventId, personType, personId, punchedAt, duplicate FROM mobile_scanner_processed_events WHERE eventId = ?')
+      .get(eventId);
+  } catch {
+    return null;
+  }
+}
+
 function processSingleScanOnHost(db, session, item) {
   const eventId = String(item.eventId || '').trim();
   const qrPayload = String(item.qrPayload || '').trim();
   if (!eventId || !qrPayload) {
-    session.rejectedScans += 1;
+    session.rejectedScans = (session.rejectedScans || 0) + 1;
     return { ok: false, eventId, committed: false, reason: 'invalid_format' };
   }
 
+  // Durable idempotency check (in-memory fast path + SQLite table across restarts)
   if (processedEventIds.has(eventId)) {
-    session.duplicateScans += 1;
+    session.duplicateScans = (session.duplicateScans || 0) + 1;
     return { ok: true, eventId, committed: true, duplicate: true };
+  }
+  const durableHit = lookupDurableProcessedEvent(db, eventId);
+  if (durableHit) {
+    processedEventIds.add(eventId);
+    session.duplicateScans = (session.duplicateScans || 0) + 1;
+    return {
+      ok: true,
+      eventId,
+      committed: true,
+      duplicate: true,
+      recordedAt: durableHit.punchedAt || undefined,
+    };
   }
 
   const resolved = resolvePersonInSqlite(db, qrPayload, session, item.personFilter || 'auto');
   if (!resolved.ok) {
-    session.rejectedScans += 1;
+    session.rejectedScans = (session.rejectedScans || 0) + 1;
     return { ok: false, eventId, committed: false, reason: resolved.reason };
   }
 
   const scanDate = item.scannedAt ? new Date(item.scannedAt) : new Date();
   const validDate = Number.isNaN(scanDate.getTime()) ? new Date() : scanDate;
+
+  // Clock drift validation: reject future timestamps > 15 minutes ahead of host clock
+  const hostNowMs = Date.now();
+  if (validDate.getTime() - hostNowMs > MAX_FUTURE_DRIFT_MS) {
+    session.rejectedScans = (session.rejectedScans || 0) + 1;
+    return { ok: false, eventId, committed: false, reason: 'clock_drift_future' };
+  }
+
   const y = validDate.getFullYear();
   const m = String(validDate.getMonth() + 1).padStart(2, '0');
   const d = String(validDate.getDate()).padStart(2, '0');
@@ -648,8 +1045,18 @@ function processSingleScanOnHost(db, session, item) {
     )
   ) {
     processedEventIds.add(eventId);
-    session.duplicateScans += 1;
+    recordDurableProcessedEvent(db, {
+      eventId,
+      scannerId: session.scannerId,
+      personType: resolved.identity.personType,
+      personId: resolved.identity.personId,
+      date: dateStr,
+      punchedAt,
+      duplicate: true,
+    });
+    session.duplicateScans = (session.duplicateScans || 0) + 1;
     session.lastActivityAt = new Date().toISOString();
+    session.connectionState = 'online';
     return {
       ok: true,
       eventId,
@@ -659,6 +1066,9 @@ function processSingleScanOnHost(db, session, item) {
       recordedAt: punchedAt,
     };
   }
+
+  // Mark historical offline captures (> 10 min old) so historical SMS is never triggered
+  const isHistoricalOffline = hostNowMs - validDate.getTime() > 10 * 60_000;
 
   const commitRes = persistAndDeriveBatchSqlite(
     db,
@@ -680,17 +1090,30 @@ function processSingleScanOnHost(db, session, item) {
       },
     ],
     'qr_remote',
-    { isHistoricalSync: false, now: validDate }
+    { isHistoricalSync: isHistoricalOffline, now: validDate }
   );
 
-  processedEventIds.add(eventId);
   const isDup = (commitRes.newEvents || []).length === 0 && (commitRes.duplicateCount || 0) > 0;
+  processedEventIds.add(eventId);
+  recordDurableProcessedEvent(db, {
+    eventId,
+    scannerId: session.scannerId,
+    personType: resolved.identity.personType,
+    personId: resolved.identity.personId,
+    date: dateStr,
+    punchedAt,
+    duplicate: isDup,
+  });
+
   if (isDup) {
-    session.duplicateScans += 1;
+    session.duplicateScans = (session.duplicateScans || 0) + 1;
   } else {
-    session.successfulScans += 1;
+    session.successfulScans = (session.successfulScans || 0) + 1;
   }
-  session.lastActivityAt = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  session.lastActivityAt = nowIso;
+  session.lastSyncedAt = nowIso;
+  session.connectionState = 'online';
 
   return {
     ok: true,
@@ -703,6 +1126,9 @@ function processSingleScanOnHost(db, session, item) {
 }
 
 function authenticateScannerBearer(req) {
+  const db = getDbInstance();
+  if (db) hydrateTrustedDevicesFromSqlite(db);
+
   const auth = String(req.headers['authorization'] || '');
   if (!auth.startsWith('Bearer ')) return null;
   const token = auth.slice(7).trim();
@@ -713,9 +1139,11 @@ function authenticateScannerBearer(req) {
   if (!session || session.status !== 'approved' || !timingSafeEqualStr(session.sessionToken, token)) {
     return null;
   }
-  if (Date.now() > new Date(session.expiresAt).getTime()) {
-    session.status = 'disconnected';
+  if (session.expiresAt && Date.now() > new Date(session.expiresAt).getTime()) {
+    // Keep status === 'approved' so the trusted device can renew seamlessly via /session/renew
     tokenToScannerId.delete(token);
+    session.sessionToken = null;
+    if (db) saveTrustedDevicesToSqlite(db);
     return null;
   }
   return session;
@@ -754,7 +1182,7 @@ async function handleHttpRequest(req, res) {
     return;
   }
 
-  // Serve strictly allow-listed static assets for the mobile scanner UI
+  // Serve strictly allow-listed static assets (including PWA manifest & scoped SW)
   if (req.method === 'GET' && !pathname.startsWith('/api/')) {
     if (tryServeMobileStaticAsset(req, res, pathname)) {
       return;
@@ -769,12 +1197,14 @@ async function handleHttpRequest(req, res) {
       const token = String(body.pairingToken || '').trim();
       const entry = pairingTokens.get(token);
       if (!entry || entry.used || Date.now() > entry.expiresAt) {
-        sendJson(res, 401, { ok: false, error: 'Pairing token is invalid, expired, or already used.' });
+        sendJson(res, 401, { ok: false, error: 'Pairing token is invalid, expired, or already used.' }, req);
         return;
       }
       // Single-use: consume immediately to block replay
       entry.used = true;
 
+      const db = getDbInstance();
+      const inst = db ? resolveInstitutionFromSqlite(db) : null;
       const scannerId = `mscan_${crypto.randomBytes(6).toString('hex')}`;
       const sessionId = `msess_${crypto.randomBytes(8).toString('hex')}`;
       const pollSecret = crypto.randomBytes(24).toString('hex');
@@ -784,16 +1214,21 @@ async function handleHttpRequest(req, res) {
         sessionId,
         pollSecret,
         sessionToken: null,
+        deviceSecretHash: null,
+        pendingDeviceSecretOnce: null,
         deviceName: String(body.deviceName || 'Mobile Scanner').slice(0, 64),
         userAgent: String(req.headers['user-agent'] || '').slice(0, 160),
+        institutionKey: resolveInstitutionQrKey(inst),
         operatorId: entry.operatorId,
         operatorName: entry.operatorName,
         status: 'pending_approval',
+        connectionState: 'pending_approval',
         allowedPersonTypes: ['student', 'staff'],
         allowedClassIds: [],
         allowedScopes: ['gate', 'class', 'staff_inout'],
         connectedAt: nowIso,
         lastActivityAt: nowIso,
+        lastSyncedAt: null,
         successfulScans: 0,
         duplicateScans: 0,
         rejectedScans: 0,
@@ -818,6 +1253,12 @@ async function handleHttpRequest(req, res) {
     }
     const db = getDbInstance();
     const inst = db ? resolveInstitutionFromSqlite(db) : null;
+    // Deliver long-lived deviceSecret ONCE upon approval, then wipe plaintext from host memory
+    let deviceSecret;
+    if (session.status === 'approved' && session.pendingDeviceSecretOnce) {
+      deviceSecret = session.pendingDeviceSecretOnce;
+      session.pendingDeviceSecretOnce = null;
+    }
     sendJson(
       res,
       200,
@@ -827,7 +1268,10 @@ async function handleHttpRequest(req, res) {
         sessionId: session.sessionId,
         status: session.status,
         sessionToken: session.status === 'approved' ? session.sessionToken : undefined,
+        deviceSecret,
         institutionName: inst?.nameBn || inst?.name || 'Biddalok',
+        institutionKey: resolveInstitutionQrKey(inst),
+        knownHosts: getKnownBridgeUrls(),
         allowedPersonTypes: session.allowedPersonTypes,
         allowedScopes: session.allowedScopes,
         allowedClassIds: session.allowedClassIds,
@@ -835,6 +1279,93 @@ async function handleHttpRequest(req, res) {
       },
       req
     );
+    return;
+  }
+
+  if (pathname === '/api/mobile-scanner/session/renew' && req.method === 'POST') {
+    const db = getDbInstance();
+    if (!db) {
+      sendJson(res, 503, { ok: false, reason: 'db_unavailable', error: 'Database unavailable' }, req);
+      return;
+    }
+    hydrateTrustedDevicesFromSqlite(db);
+    try {
+      const body = await readJsonBody(req);
+      const scannerId = String(body.scannerId || '').trim();
+      const deviceSecret = String(body.deviceSecret || '').trim();
+      const session = scannerSessions.get(scannerId);
+      if (!session) {
+        sendJson(res, 401, { ok: false, reason: 'unknown_device', error: 'Unknown scanner device.' }, req);
+        return;
+      }
+      if (session.status === 'revoked') {
+        sendJson(res, 403, { ok: false, reason: 'device_revoked', error: 'Scanner device has been revoked.' }, req);
+        return;
+      }
+      if (
+        session.status !== 'approved' ||
+        !session.deviceSecretHash ||
+        !deviceSecret ||
+        !timingSafeEqualStr(session.deviceSecretHash, hashDeviceSecret(deviceSecret))
+      ) {
+        sendJson(res, 401, { ok: false, reason: 'invalid_device_secret', error: 'Invalid device credentials.' }, req);
+        return;
+      }
+
+      if (session.sessionToken) {
+        tokenToScannerId.delete(session.sessionToken);
+      }
+      const nextToken = crypto.randomBytes(32).toString('hex');
+      const nextExpiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
+      session.sessionToken = nextToken;
+      session.expiresAt = nextExpiresAt;
+      session.connectionState = 'online';
+      session.lastActivityAt = new Date().toISOString();
+      tokenToScannerId.set(nextToken, session.scannerId);
+      saveTrustedDevicesToSqlite(db);
+
+      const inst = resolveInstitutionFromSqlite(db);
+      sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          scannerId: session.scannerId,
+          sessionId: session.sessionId,
+          sessionToken: nextToken,
+          expiresAt: nextExpiresAt,
+          institutionName: inst?.nameBn || inst?.name || 'Biddalok',
+          institutionKey: resolveInstitutionQrKey(inst),
+          knownHosts: getKnownBridgeUrls(),
+          allowedPersonTypes: session.allowedPersonTypes,
+          allowedScopes: session.allowedScopes,
+          allowedClassIds: session.allowedClassIds,
+          serverTime: new Date().toISOString(),
+        },
+        req
+      );
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'Bad request' }, req);
+    }
+    return;
+  }
+
+  if (pathname === '/api/mobile-scanner/sync/bootstrap' && req.method === 'GET') {
+    const session = authenticateScannerBearer(req);
+    if (!session) {
+      sendJson(res, 401, { ok: false, reason: 'unauthorized_session', error: 'Unauthorized session' }, req);
+      return;
+    }
+    const db = getDbInstance();
+    if (!db) {
+      sendJson(res, 503, { ok: false, reason: 'db_unavailable', error: 'Database unavailable' }, req);
+      return;
+    }
+    const sinceVersion = String(parsedUrl.searchParams.get('sinceVersion') || '').trim();
+    const payload = buildAuthorizedRosterBootstrap(db, session, sinceVersion);
+    session.lastActivityAt = new Date().toISOString();
+    session.connectionState = 'online';
+    sendJson(res, 200, payload, req);
     return;
   }
 
@@ -852,6 +1383,7 @@ async function handleHttpRequest(req, res) {
     try {
       const body = await readJsonBody(req);
       const ack = processSingleScanOnHost(db, session, body);
+      saveTrustedDevicesToSqlite(db);
       sendJson(res, ack.ok ? 200 : 422, ack, req);
     } catch (err) {
       sendJson(res, 400, { ok: false, committed: false, error: err?.message || 'Bad request' }, req);
@@ -862,7 +1394,7 @@ async function handleHttpRequest(req, res) {
   if (pathname === '/api/mobile-scanner/sync-batch' && req.method === 'POST') {
     const session = authenticateScannerBearer(req);
     if (!session) {
-      sendJson(res, 401, { ok: false, error: 'Unauthorized session' }, req);
+      sendJson(res, 401, { ok: false, reason: 'unauthorized_session', error: 'Unauthorized session' }, req);
       return;
     }
     const db = getDbInstance();
@@ -872,10 +1404,16 @@ async function handleHttpRequest(req, res) {
     }
     try {
       const body = await readJsonBody(req);
-      const items = Array.isArray(body.items) ? body.items.slice(0, 200) : [];
+      const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
       const acks = items.map((item) => processSingleScanOnHost(db, session, item));
-      session.pendingCount = 0;
-      sendJson(res, 200, { ok: true, acks }, req);
+      if (typeof body.remainingPending === 'number' && body.remainingPending >= 0) {
+        session.pendingCount = Math.floor(body.remainingPending);
+      } else {
+        session.pendingCount = 0;
+      }
+      session.lastSyncedAt = new Date().toISOString();
+      saveTrustedDevicesToSqlite(db);
+      sendJson(res, 200, { ok: true, acks, serverTime: new Date().toISOString() }, req);
     } catch (err) {
       sendJson(res, 400, { ok: false, error: err?.message || 'Bad request' }, req);
     }
@@ -885,16 +1423,17 @@ async function handleHttpRequest(req, res) {
   if (pathname === '/api/mobile-scanner/heartbeat' && req.method === 'POST') {
     const session = authenticateScannerBearer(req);
     if (!session) {
-      sendJson(res, 401, { ok: false, error: 'Unauthorized session' }, req);
+      sendJson(res, 401, { ok: false, reason: 'unauthorized_session', error: 'Unauthorized session' }, req);
       return;
     }
     try {
       const body = await readJsonBody(req);
       session.lastActivityAt = new Date().toISOString();
+      session.connectionState = 'online';
       if (typeof body.pendingCount === 'number' && body.pendingCount >= 0) {
         session.pendingCount = Math.floor(body.pendingCount);
       }
-      sendJson(res, 200, { ok: true, status: session.status }, req);
+      sendJson(res, 200, { ok: true, status: session.status, serverTime: new Date().toISOString() }, req);
     } catch {
       sendJson(res, 400, { ok: false }, req);
     }
@@ -907,12 +1446,17 @@ async function handleHttpRequest(req, res) {
       sendJson(res, 401, { ok: false, error: 'Unauthorized session' }, req);
       return;
     }
+    // Temporary disconnect only: invalidate current short-lived Bearer token,
+    // but keep status === 'approved' and deviceSecretHash so the trusted device
+    // can reconnect automatically without re-pairing!
     if (session.sessionToken) {
       tokenToScannerId.delete(session.sessionToken);
       session.sessionToken = null;
     }
-    session.status = 'disconnected';
+    session.connectionState = 'disconnected';
     session.lastActivityAt = new Date().toISOString();
+    const db = getDbInstance();
+    if (db) saveTrustedDevicesToSqlite(db);
     sendJson(res, 200, { ok: true, status: 'disconnected' }, req);
     return;
   }
@@ -920,7 +1464,46 @@ async function handleHttpRequest(req, res) {
   sendJson(res, 404, { ok: false, error: 'Not found' }, req);
 }
 
-async function ensureBridgeRunning() {
+function listenWithPreferredPort(server, preferredPort) {
+  return new Promise((resolve, reject) => {
+    const tryPorts =
+      preferredPort === 0
+        ? [0]
+        : [
+            preferredPort,
+            preferredPort + 1,
+            preferredPort + 2,
+            preferredPort + 3,
+            0,
+          ];
+    let idx = 0;
+
+    const attempt = () => {
+      const port = tryPorts[idx];
+      const onError = (err) => {
+        if (err && err.code === 'EADDRINUSE' && idx < tryPorts.length - 1) {
+          idx += 1;
+          attempt();
+          return;
+        }
+        reject(err);
+      };
+      server.once('error', onError);
+      server.listen(port, '0.0.0.0', () => {
+        server.removeListener('error', onError);
+        const addr = server.address();
+        resolve(typeof addr === 'object' && addr ? addr.port : 0);
+      });
+    };
+
+    attempt();
+  });
+}
+
+async function ensureBridgeRunning(options = {}) {
+  const db = getDbInstance();
+  if (db) hydrateTrustedDevicesFromSqlite(db);
+
   if (bridgeServer && bridgePort > 0) {
     return { port: bridgePort, isHttps: bridgeIsHttps };
   }
@@ -942,16 +1525,45 @@ async function ensureBridgeRunning() {
     bridgeIsHttps = false;
   }
 
-  await new Promise((resolve, reject) => {
-    bridgeServer.once('error', reject);
-    bridgeServer.listen(0, '0.0.0.0', () => {
-      const addr = bridgeServer.address();
-      bridgePort = typeof addr === 'object' && addr ? addr.port : 0;
-      resolve();
-    });
-  });
+  const savedCfg = loadBridgeConfigFromSqlite(db);
+  const requestedPort =
+    typeof options.port === 'number'
+      ? options.port
+      : process.env.VITEST
+      ? 0
+      : savedCfg.port;
+
+  bridgePort = await listenWithPreferredPort(bridgeServer, requestedPort);
+
+  if (db && requestedPort !== 0 && bridgePort > 0 && bridgePort !== savedCfg.port) {
+    saveBridgeConfigToSqlite(db, { port: bridgePort, autoStart: savedCfg.autoStart });
+  }
 
   return { port: bridgePort, isHttps: bridgeIsHttps, tlsStatus: tlsCheck };
+}
+
+/**
+ * Automatically restores persisted trusted scanner devices and starts the stable LAN bridge
+ * on authorized desktop startup when at least one approved device exists or autoStart is configured.
+ */
+async function autoStartMobileScannerBridgeIfConfigured() {
+  const db = getDbInstance();
+  if (!db) return { started: false, reason: 'db_unavailable' };
+  hydrateTrustedDevicesFromSqlite(db, true);
+
+  let hasApprovedDevice = false;
+  for (const s of scannerSessions.values()) {
+    if (s.status === 'approved') {
+      hasApprovedDevice = true;
+      break;
+    }
+  }
+  if (!hasApprovedDevice) {
+    return { started: false, reason: 'no_trusted_devices' };
+  }
+
+  const started = await ensureBridgeRunning();
+  return { started: true, ...started };
 }
 
 async function shutdownMobileScannerServer() {
@@ -964,10 +1576,13 @@ async function shutdownMobileScannerServer() {
   pairingTokens.clear();
   tokenToScannerId.clear();
   for (const s of scannerSessions.values()) {
-    if (s.status === 'approved' || s.status === 'pending_approval') {
+    if (s.status === 'pending_approval') {
       s.status = 'disconnected';
+    } else if (s.status === 'approved') {
+      s.connectionState = 'disconnected';
     }
   }
+  hydratedFromSqlite = false;
 }
 
 function initMobileScannerIpc() {
@@ -1028,6 +1643,7 @@ function initMobileScannerIpc() {
       pairingToken,
       hostUrl,
       scannerUrl,
+      stableScannerUrl: `${hostUrl}/mobile-scanner`,
       institutionName: inst?.nameBn || inst?.name || 'Biddalok',
       institutionKey: resolveInstitutionQrKey(inst),
       expiresAt: new Date(expiresAt).toISOString(),
@@ -1040,15 +1656,26 @@ function initMobileScannerIpc() {
 
   ipcMain.handle('mobileScanner:getTlsStatus', async (event, token) => {
     requireAttendanceOperator(event, token);
+    const db = getDbInstance();
+    const bridgeCfg = loadBridgeConfigFromSqlite(db);
     const cfg = resolveConfiguredTlsPaths();
     if (!cfg.certPath || !cfg.keyPath) {
-      return { configured: false, valid: false, source: 'none', isHttpsActive: bridgeIsHttps };
+      return {
+        configured: false,
+        valid: false,
+        source: 'none',
+        isHttpsActive: bridgeIsHttps,
+        bridgePort: bridgePort || bridgeCfg.port,
+        localAddresses: getLocalLanAddresses(),
+      };
     }
     const validation = validateTlsCertificateFiles(cfg.certPath, cfg.keyPath);
     return {
       ...validation,
       source: cfg.source,
       isHttpsActive: bridgeIsHttps,
+      bridgePort: bridgePort || bridgeCfg.port,
+      localAddresses: getLocalLanAddresses(),
     };
   });
 
@@ -1063,6 +1690,7 @@ function initMobileScannerIpc() {
         JSON.stringify({ enabled: false, certPath: '', keyPath: '', updatedAt: new Date().toISOString() })
       );
       await shutdownMobileScannerServer();
+      await autoStartMobileScannerBridgeIfConfigured().catch(() => {});
       return { configured: false, valid: false, isHttpsActive: false };
     }
 
@@ -1080,11 +1708,14 @@ function initMobileScannerIpc() {
       })
     );
     await shutdownMobileScannerServer();
-    return { ...validation, isHttpsActive: false };
+    const restarted = await autoStartMobileScannerBridgeIfConfigured().catch(() => ({ started: false, isHttps: false }));
+    return { ...validation, isHttpsActive: Boolean(restarted.isHttps) };
   });
 
   ipcMain.handle('mobileScanner:listSessions', async (event, token) => {
     requireAttendanceOperator(event, token);
+    const db = getDbInstance();
+    if (db) hydrateTrustedDevicesFromSqlite(db);
     return Array.from(scannerSessions.values()).map(sanitizeSessionForHost);
   });
 
@@ -1095,8 +1726,12 @@ function initMobileScannerIpc() {
       throw new Error('Scanner session is not awaiting approval.');
     }
     const sessionToken = crypto.randomBytes(32).toString('hex');
+    const deviceSecret = crypto.randomBytes(32).toString('hex');
     session.status = 'approved';
+    session.connectionState = 'online';
     session.sessionToken = sessionToken;
+    session.deviceSecretHash = hashDeviceSecret(deviceSecret);
+    session.pendingDeviceSecretOnce = deviceSecret;
     session.operatorId = user.id;
     session.operatorName = user.username || user.id;
     if (Array.isArray(scope.allowedPersonTypes) && scope.allowedPersonTypes.length > 0) {
@@ -1108,22 +1743,46 @@ function initMobileScannerIpc() {
     if (Array.isArray(scope.allowedScopes) && scope.allowedScopes.length > 0) {
       session.allowedScopes = scope.allowedScopes;
     }
+    session.expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
     session.lastActivityAt = new Date().toISOString();
     tokenToScannerId.set(sessionToken, session.scannerId);
+
+    const db = getDbInstance();
+    if (db) saveTrustedDevicesToSqlite(db);
     return sanitizeSessionForHost(session);
   });
 
   ipcMain.handle('mobileScanner:revokeSession', async (event, token, scannerId) => {
     requireAttendanceOperator(event, token);
+    const db = getDbInstance();
+    if (db) hydrateTrustedDevicesFromSqlite(db);
     const session = scannerSessions.get(String(scannerId || ''));
     if (!session) return { ok: true };
     if (session.sessionToken) {
       tokenToScannerId.delete(session.sessionToken);
       session.sessionToken = null;
     }
+    session.deviceSecretHash = null;
+    session.pendingDeviceSecretOnce = null;
     session.status = 'revoked';
+    session.connectionState = 'revoked';
     session.lastActivityAt = new Date().toISOString();
+    if (db) saveTrustedDevicesToSqlite(db);
     return sanitizeSessionForHost(session);
+  });
+
+  ipcMain.handle('mobileScanner:removeDevice', async (event, token, scannerId) => {
+    requireAttendanceOperator(event, token);
+    const db = getDbInstance();
+    if (db) hydrateTrustedDevicesFromSqlite(db);
+    const id = String(scannerId || '');
+    const session = scannerSessions.get(id);
+    if (session?.sessionToken) {
+      tokenToScannerId.delete(session.sessionToken);
+    }
+    scannerSessions.delete(id);
+    if (db) saveTrustedDevicesToSqlite(db);
+    return { ok: true };
   });
 
   ipcMain.handle('mobileScanner:stopServer', async (event, token) => {
@@ -1137,8 +1796,10 @@ module.exports = {
   initMobileScannerIpc,
   shutdownMobileScannerServer,
   ensureBridgeRunning,
+  autoStartMobileScannerBridgeIfConfigured,
   // Exported for direct automated integration testing
   __testExports: {
+    DEFAULT_BRIDGE_PORT,
     pairingTokens,
     scannerSessions,
     tokenToScannerId,
@@ -1149,5 +1810,9 @@ module.exports = {
     validateTlsCertificateFiles,
     resolveMobileDistDir,
     tryServeMobileStaticAsset,
+    hydrateTrustedDevicesFromSqlite,
+    saveTrustedDevicesToSqlite,
+    buildAuthorizedRosterBootstrap,
+    hashDeviceSecret,
   },
 };

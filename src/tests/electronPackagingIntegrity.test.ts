@@ -93,6 +93,8 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
       path.join(appDir, 'dist', 'mobile-scanner.html'),
       `<!doctype html><html><head><script type="module" src="./assets/index-ok.js"></script></head></html>`
     );
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
@@ -125,6 +127,8 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
       path.join(appDir, 'dist', 'mobile-scanner.html'),
       `<!doctype html><html><head><script type="module" src="./assets/index-ok.js"></script></head></html>`
     );
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
@@ -159,6 +163,8 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
       path.join(appDir, 'dist', 'mobile-scanner.html'),
       `<!doctype html><html><head><script type="module" src="./assets/mobile-ok.js"></script></head></html>`
     );
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.css'), 'body{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'mobile-ok.js'), 'console.log(2);');

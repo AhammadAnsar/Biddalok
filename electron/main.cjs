@@ -11,7 +11,11 @@ let mainWindow;
 const { initDatabase, closeDatabase } = require('./database.cjs');
 const { initMediaIpc } = require('./ipcMedia.cjs');
 const { initAttendanceDeviceIpc, shutdownAttendanceDevices } = require('./attendanceDeviceManager.cjs');
-const { initMobileScannerIpc, shutdownMobileScannerServer } = require('./mobileScannerServer.cjs');
+const {
+  initMobileScannerIpc,
+  shutdownMobileScannerServer,
+  autoStartMobileScannerBridgeIfConfigured,
+} = require('./mobileScannerServer.cjs');
 
 function logStartupError(context, detail) {
   try {
@@ -204,6 +208,9 @@ function createWindow() {
   initMediaIpc();
   initAttendanceDeviceIpc(mainWindow);
   initMobileScannerIpc();
+  autoStartMobileScannerBridgeIfConfigured().catch((err) => {
+    console.warn('[MobileScanner] Auto-start skipped/failed:', err?.message || err);
+  });
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
     mainWindow.focus();

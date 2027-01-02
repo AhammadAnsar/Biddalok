@@ -541,8 +541,25 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                     {showTlsConfig && (
                       <div className="w-full text-left bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-2 text-[11px]">
                         <div className="font-bold text-slate-800">
-                          {isBn ? 'বিশ্বস্ত LAN HTTPS সার্টিফিকেট (.crt/.pem + .key)' : 'Trusted LAN HTTPS Certificate (.crt/.pem + .key)'}
+                          {isBn ? 'এককালীন বিশ্বস্ত LAN HTTPS সার্টিফিকেট সেটআপ' : 'One-Time Trusted LAN HTTPS Setup'}
                         </div>
+                        <ol className="list-decimal pl-4 space-y-0.5 text-[10px] text-slate-600">
+                          <li>
+                            {isBn
+                              ? 'লোকাল CA (যেমন mkcert) দিয়ে এই পিসির LAN IP-র জন্য .pem ও -key.pem তৈরি করুন।'
+                              : 'Generate a LAN IP certificate (.pem + -key.pem) with a local CA (e.g. mkcert).'}
+                          </li>
+                          <li>
+                            {isBn
+                              ? 'ফোনে একবার rootCA.pem ইনস্টল ও ট্রাস্ট করুন (স্ব-স্বাক্ষরিত অবিশ্বস্ত সার্টিফিকেট ব্রাউজার ব্লক করে)।'
+                              : 'Install & trust the local rootCA.pem once on each scanner phone (untrusted self-signed certs are rejected).'}
+                          </li>
+                          <li>
+                            {isBn
+                              ? 'নিচে ফাইল পাথ দিয়ে "যাচাই ও সংরক্ষণ" চাপুন — স্থায়ী পোর্ট 18443-এ অটো HTTPS চালু হবে।'
+                              : 'Paste paths below and click Validate & Enable — stable port 18443 will serve HTTPS + Offline PWA.'}
+                          </li>
+                        </ol>
                         <input
                           type="text"
                           value={tlsCertPath}
@@ -585,14 +602,14 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                 <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-3.5 space-y-2.5">
                   <div className="text-xs font-bold text-slate-800">
                     {isBn
-                      ? `সংযুক্ত ও অনুমোদনের অপেক্ষায় থাকা মোবাইল স্ক্যানার (${toBengaliNumber(mobileSessions.length)})`
-                      : `Paired & Pending Mobile Scanners (${mobileSessions.length})`}
+                      ? `বিশ্বস্ত ও অপেক্ষমাণ মোবাইল স্ক্যানার (${toBengaliNumber(mobileSessions.length)})`
+                      : `Trusted & Pending Mobile Scanners (${mobileSessions.length})`}
                   </div>
                   {mobileSessions.length === 0 ? (
                     <div className="text-xs text-slate-500 py-6 text-center">
                       {isBn
                         ? 'এখনো কোনো মোবাইল স্ক্যানার সংযুক্ত হয়নি। বামের QR কোড ফোন দিয়ে স্ক্যান করুন।'
-                        : 'No mobile scanners connected yet. Scan the pairing QR on the left with a smartphone.'}
+                        : 'No mobile scanners paired yet. Scan the pairing QR on the left once with a smartphone.'}
                     </div>
                   ) : (
                     <div className="divide-y divide-slate-100">
@@ -609,20 +626,42 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                                     ? 'bg-emerald-100 text-emerald-800'
                                     : s.status === 'pending_approval'
                                     ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-slate-100 text-slate-600'
+                                    : 'bg-rose-100 text-rose-700'
                                 }`}
                               >
-                                {s.status}
+                                {s.status === 'approved'
+                                  ? isBn
+                                    ? 'বিশ্বস্ত'
+                                    : 'Trusted'
+                                  : s.status === 'pending_approval'
+                                  ? isBn
+                                    ? 'অনুমোদনের অপেক্ষায়'
+                                    : 'Pending'
+                                  : isBn
+                                  ? 'বাতিল'
+                                  : 'Revoked'}
                               </span>
                               {s.status === 'approved' && health && (
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                                     health === 'online'
                                       ? 'bg-sky-50 text-sky-700'
-                                      : 'bg-amber-50 text-amber-700'
+                                      : health === 'stale'
+                                      ? 'bg-amber-50 text-amber-700'
+                                      : 'bg-slate-100 text-slate-600'
                                   }`}
                                 >
-                                  {health === 'online' ? (isBn ? 'সক্রিয়' : 'Live') : isBn ? 'সংযোগ দুর্বল' : 'Stale'}
+                                  {health === 'online'
+                                    ? isBn
+                                      ? 'সক্রিয়'
+                                      : 'Live'
+                                    : health === 'stale'
+                                    ? isBn
+                                      ? 'নিষ্ক্রিয়/অফলাইন'
+                                      : 'Idle / Offline'
+                                    : isBn
+                                    ? 'অফলাইন'
+                                    : 'Offline'}
                                 </span>
                               )}
                             </div>
@@ -648,7 +687,7 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold cursor-pointer"
                               >
                                 <Trash2 className="w-3 h-3" />
-                                <span>{isBn ? 'বিচ্ছিন্ন' : 'Revoke'}</span>
+                                <span>{isBn ? 'স্থায়ী বাতিল' : 'Revoke'}</span>
                               </button>
                             )}
                           </div>
