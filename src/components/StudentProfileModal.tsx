@@ -29,8 +29,9 @@ import { getStudentFacilityLabels } from '../utils/specialFacilityUtils';
 import { downloadFullStudentReportPdf } from '../utils/studentReportPdfExporter';
 import { normalizeStudentSiblings } from '../utils/enrollmentHelpers';
 import { toast } from '../utils/toast';
-import { Activity, CheckCircle2 as CheckCircle2Icon, AlertTriangle, RefreshCcw, CreditCard } from 'lucide-react';
+import { Activity, CheckCircle2 as CheckCircle2Icon, AlertTriangle, RefreshCcw, CreditCard, CalendarCheck } from 'lucide-react';
 import { StudentProfileIdCardTab } from './student/StudentProfileIdCardTab';
+import { ProfileAttendanceTab } from './attendance/ProfileAttendanceTab';
 import { AdmissionDocumentStudioModal } from './admission/AdmissionDocumentStudioModal';
 import {
   buildAdmissionDocumentPropsFromStudent,
@@ -79,7 +80,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  otherScholarships
  } = useAppStore();
  const isBn = language === 'bn';
- const [activeTab, setActiveTab] = useState<'personal' | 'academic' | 'exams' | 'followups' | 'scholarship' | 'id_card'>('personal');
+ const [activeTab, setActiveTab] = useState<'personal' | 'academic' | 'exams' | 'followups' | 'scholarship' | 'id_card' | 'attendance'>('personal');
  const [selectedExamForMarksheet, setSelectedExamForMarksheet] = useState<ExamTerm | null>(null);
  const [showAdmissionFormStudio, setShowAdmissionFormStudio] = useState(false);
  const [selectionContext, setSelectionContext] = useState<StudentSelectionSnapshot>({});
@@ -389,6 +390,17 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  >
  <CreditCard className="w-3.5 h-3.5" />
  <span>{isBn ? 'আইডি' : 'ID'}</span>
+ </button>
+ <button
+ onClick={() => setActiveTab('attendance')}
+ className={`shrink-0 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+ activeTab === 'attendance'
+ ? 'bg-indigo-600 text-white shadow-xs'
+ : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 bg-white/60 border border-slate-200/60'
+ }`}
+ >
+ <CalendarCheck className="w-3.5 h-3.5" />
+ <span>{isBn ? 'হাজিরা' : 'Attendance'}</span>
  </button>
  </div>
  </div>
@@ -1138,6 +1150,16 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
 
   {activeTab === 'id_card' && (
     <StudentProfileIdCardTab student={student} isBn={isBn} onNavigateClose={onClose} />
+  )}
+
+  {activeTab === 'attendance' && (
+    <ProfileAttendanceTab
+      personType="student"
+      personId={student.id}
+      personName={isBn ? student.nameBn || student.name : student.name}
+      subtitle={`${isBn ? 'রোল' : 'Roll'}: ${student.roll || '—'}`}
+      student={student}
+    />
   )}
 
  </div>

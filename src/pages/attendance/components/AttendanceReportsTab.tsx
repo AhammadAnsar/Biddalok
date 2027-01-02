@@ -17,11 +17,20 @@ import {
   type MonthlyRegisterRow,
 } from '../../../services/attendance/attendanceStudioService';
 import {
+  buildConsecutiveAbsenceReport,
+  buildHighestAttendanceReport,
+  resolveConsecutivePresetThreshold,
+  type ConsecutiveAbsencePreset,
+  type ConsecutiveAbsenceRow,
+  type HighestAttendanceRow,
+} from '../../../services/attendance/attendanceAnalyticsReportService';
+import {
   exportAttendanceExcel,
   exportAttendanceMonthlyPdf,
   exportAttendanceSummaryPdf,
 } from '../../../services/attendance/attendancePdfExporter';
 import { getAttendanceSmsOutbox } from '../../../services/attendance/attendanceSmsService';
+import { AttendanceBookStudioPanel } from './AttendanceBookStudioPanel';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { toast } from '../../../utils/toast';
 
@@ -42,8 +51,11 @@ type ReportType =
   | 'monthly_register'
   | 'class_summary'
   | 'irregular_absence'
+  | 'monthly_highest'
+  | 'annual_highest'
   | 'stipend_attendance'
   | 'staff_punctuality'
+  | 'attendance_book'
   | 'sms_outbox';
 
 export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
@@ -68,11 +80,15 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
   const [reportType, setReportType] = useState<ReportType>('class_summary');
   const [personType, setPersonType] = useState<AttendancePersonType>('student');
   const [yearMonth, setYearMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [annualYear, setAnnualYear] = useState(new Date().toISOString().slice(0, 4));
   const [academicSessionId, setAcademicSessionId] = useState<string>(defaultSessionId);
   const [classId, setClassId] = useState<string>('all');
   const [sectionId, setSectionId] = useState<string>('all');
   const [staffCategory, setStaffCategory] = useState<string>('all');
   const [minAbsences, setMinAbsences] = useState<number>(3);
+  const [absenceMode, setAbsenceMode] = useState<'consecutive' | 'total'>('consecutive');
+  const [absencePreset, setAbsencePreset] = useState<ConsecutiveAbsencePreset>('3d');
+  const [excludeIncompleteTop, setExcludeIncompleteTop] = useState<boolean>(true);
   const [reportPage, setReportPage] = useState<number>(0);
   const [loading, setLoading] = useState(false);
 
@@ -86,6 +102,8 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
   }, [staff, isBn]);
 
   const [rows, setRows] = useState<MonthlyRegisterRow[]>([]);
+  const [consecutiveRows, setConsecutiveRows] = useState<ConsecutiveAbsenceRow[]>([]);
+  const [highestRows, setHighestRows] = useState<HighestAttendanceRow[]>([]);
   const [daysInMonth, setDaysInMonth] = useState(30);
   const [totalWorkingDays, setTotalWorkingDays] = useState(0);
   const [stipendThreshold, setStipendThreshold] = useState<number | null>(settings.stipendMinAttendancePct);
@@ -109,6 +127,9 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
         setSmsOutbox(await getAttendanceSmsOutbox(100));
         return;
       }
+      if (reportType === 'attendance_book') {
+        return;
+      }
       // Never load/render the entire institution's 1–31 detailed student register at once
       if (needsClassSelectionForDetailed) {
         setRows([]);
@@ -127,6 +148,67 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
               return cat === staffCategory;
             })
           : staff;
+
+      if (reportType === 'irregular_absence') {
+        const presetCfg = resolveConsecutivePresetThreshold(absencePreset, minAbsences);
+        const [y, m] = yearMonth.split('-').map(Number);
+        const endOfMonth = new Date(y, m, 0);
+        const endDate = `${yearMonth}-${String(endOfMonth.getDate()).padStart(2, '0')}`;
+        const startObj = new Date(endOfMonth.getTime() - presetCfg.lookbackCalendarDays * 86400000);
+        const startDate =
+          absenceMode === 'total'
+            ? `${yearMonth}-01`
+            : `${startObj.getFullYear()}-${String(startObj.getMonth() + 1).padStart(2, '0')}-${String(startObj.getDate()).padStart(2, '0')}`;
+        const res = await buildConsecutiveAbsenceReport({
+          personType: targetType,
+          startDate,
+          endDate,
+          mode: absenceMode,
+          minThreshold: absenceMode === 'consecutive' ? presetCfg.minWorkingDays : Math.max(1, minAbsences),
+          students,
+          staff: filteredStaff,
+          classes,
+          sections,
+          classId,
+          sectionId,
+          academicSessionId,
+          isBn,
+        });
+        setConsecutiveRows(res.rows);
+        setTotalWorkingDays(res.workingDaysCount);
+        setReportPage(0);
+        return;
+      }
+
+      if (reportType === 'monthly_highest' || reportType === 'annual_highest') {
+        const [y, m] = yearMonth.split('-').map(Number);
+        const lastDay = new Date(y, m, 0).getDate();
+        const startDate = reportType === 'annual_highest' ? `${annualYear}-01-01` : `${yearMonth}-01`;
+        const endDate =
+          reportType === 'annual_highest'
+            ? `${annualYear}-12-31`
+            : `${yearMonth}-${String(lastDay).padStart(2, '0')}`;
+        const res = await buildHighestAttendanceReport({
+          personType: targetType,
+          startDate,
+          endDate,
+          students,
+          staff: filteredStaff,
+          classes,
+          sections,
+          classId,
+          sectionId,
+          academicSessionId,
+          minCoveragePct: 80,
+          excludeIncomplete: excludeIncompleteTop,
+          isBn,
+        });
+        setHighestRows(res.rows);
+        setTotalWorkingDays(res.workingDaysCount);
+        setReportPage(0);
+        return;
+      }
+
       const res = await buildMonthlyRegisterReport({
         personType: targetType,
         yearMonth,
@@ -150,7 +232,20 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
 
   useEffect(() => {
     loadReport();
-  }, [reportType, personType, yearMonth, academicSessionId, classId, sectionId, staffCategory]);
+  }, [
+    reportType,
+    personType,
+    yearMonth,
+    annualYear,
+    academicSessionId,
+    classId,
+    sectionId,
+    staffCategory,
+    absenceMode,
+    absencePreset,
+    minAbsences,
+    excludeIncompleteTop,
+  ]);
 
   const classSummaryRows = useMemo(() => {
     if (reportType !== 'class_summary') return [];
@@ -270,6 +365,95 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
       return;
     }
 
+    if (reportType === 'irregular_absence') {
+      const presetCfg = resolveConsecutivePresetThreshold(absencePreset, minAbsences);
+      await exportAttendanceSummaryPdf({
+        institution,
+        staff,
+        isBn,
+        title:
+          absenceMode === 'consecutive'
+            ? isBn
+              ? 'টানা অনুপস্থিতি প্রতিবেদন'
+              : 'Consecutive Absence Report'
+            : isBn
+            ? 'মোট অনুপস্থিতি প্রতিবেদন'
+            : 'Total Absence Report',
+        subtitle:
+          absenceMode === 'consecutive'
+            ? isBn
+              ? `শর্ত: ${presetCfg.labelBn} • কার্যদিবস: ${fmt(totalWorkingDays)}`
+              : `Threshold: ${presetCfg.labelEn} • Working Days: ${totalWorkingDays}`
+            : isBn
+            ? `মাস: ${fmt(yearMonth)} • ন্যূনতম অনুপস্থিতি: ${fmt(minAbsences)} দিন`
+            : `Month: ${yearMonth} • Min Absences: ${minAbsences} days`,
+        columns: [
+          { header: isBn ? 'রোল/আইডি' : 'Roll/ID', width: '65px', align: 'center' },
+          { header: isBn ? 'নাম' : 'Name', width: '140px', align: 'left' },
+          { header: isBn ? 'শ্রেণি/পদবি' : 'Class/Role', width: '95px', align: 'left' },
+          { header: isBn ? 'সর্বোচ্চ টানা' : 'Max Streak', width: '65px', align: 'center' },
+          { header: isBn ? 'মোট অনুপস্থিত' : 'Total Abs', width: '65px', align: 'center' },
+          { header: isBn ? 'সময়কাল' : 'Streak Dates', width: '115px', align: 'center' },
+          { header: isBn ? 'যোগাযোগ' : 'Contact', width: '85px', align: 'center' },
+        ],
+        rows: consecutiveRows.map((r) => [
+          fmt(r.rollOrId),
+          isBn ? r.nameBn || r.name : r.name,
+          r.sectionName ? `${r.className} (${r.sectionName})` : r.className,
+          fmt(r.maxConsecutiveAbsent),
+          fmt(r.totalAbsentDays),
+          r.streakStartDate && r.streakEndDate
+            ? `${fmt(r.streakStartDate)} – ${fmt(r.streakEndDate)}`
+            : '—',
+          r.guardianPhone ? fmt(r.guardianPhone) : '—',
+        ]),
+        filename: `attendance-absence-${absenceMode}-${yearMonth}.pdf`,
+      });
+      return;
+    }
+
+    if (reportType === 'monthly_highest' || reportType === 'annual_highest') {
+      const periodLabel = reportType === 'annual_highest' ? annualYear : yearMonth;
+      await exportAttendanceSummaryPdf({
+        institution,
+        staff,
+        isBn,
+        title:
+          reportType === 'annual_highest'
+            ? isBn
+              ? 'বার্ষিক সর্বোচ্চ উপস্থিতি তালিকা'
+              : 'Annual Highest Attendance Report'
+            : isBn
+            ? 'মাসিক সর্বোচ্চ উপস্থিতি তালিকা'
+            : 'Monthly Highest Attendance Report',
+        subtitle: isBn
+          ? `সময়কাল: ${fmt(periodLabel)} • কার্যদিবস: ${fmt(totalWorkingDays)}`
+          : `Period: ${periodLabel} • Working Days: ${totalWorkingDays}`,
+        columns: [
+          { header: isBn ? 'মেধাক্রম' : 'Rank', width: '50px', align: 'center' },
+          { header: isBn ? 'রোল/আইডি' : 'Roll/ID', width: '65px', align: 'center' },
+          { header: isBn ? 'নাম' : 'Name', width: '150px', align: 'left' },
+          { header: isBn ? 'শ্রেণি/পদবি' : 'Class/Role', width: '100px', align: 'left' },
+          { header: isBn ? 'কার্যদিবস' : 'Work', width: '50px', align: 'center' },
+          { header: isBn ? 'উপস্থিত' : 'Present', width: '55px', align: 'center' },
+          { header: isBn ? 'অনুপস্থিত' : 'Absent', width: '55px', align: 'center' },
+          { header: isBn ? 'হার %' : 'Rate %', width: '60px', align: 'right' },
+        ],
+        rows: highestRows.map((r) => [
+          fmt(r.rank),
+          fmt(r.rollOrId),
+          isBn ? r.nameBn || r.name : r.name,
+          r.sectionName ? `${r.className} (${r.sectionName})` : r.className,
+          fmt(r.workingDays),
+          fmt(r.presentDays),
+          fmt(r.absentDays),
+          `${fmt(r.attendancePct)}%`,
+        ]),
+        filename: `attendance-${reportType}-${periodLabel}.pdf`,
+      });
+      return;
+    }
+
     const displayRows = activeRows;
     const baseCols = [
       { header: isBn ? 'রোল/আইডি' : 'Roll/ID', width: '65px', align: 'center' as const },
@@ -283,9 +467,6 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
       { header: isBn ? 'অচিহ্নিত' : 'Unm.', width: '46px', align: 'center' as const },
       { header: '%', width: '50px', align: 'right' as const },
     ];
-    if (reportType === 'irregular_absence') {
-      baseCols.push({ header: isBn ? 'টানা অনু.' : 'Streak', width: '56px', align: 'center' as const });
-    }
     if (reportType === 'stipend_attendance') {
       baseCols.push({ header: isBn ? 'যোগ্যতা' : 'Status', width: '82px', align: 'center' as const });
     }
@@ -303,7 +484,6 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
         fmt(r.unmarkedDays),
         `${fmt(r.percentage)}%`,
       ];
-      if (reportType === 'irregular_absence') line.push(fmt(r.consecutiveAbsences));
       if (reportType === 'stipend_attendance') line.push(stipendStatusLabel(r.stipendStatus));
       return line;
     });
@@ -321,7 +501,6 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
         fmt(activeTotals.unmarked),
         `${fmt(activeTotals.pct)}%`,
       ];
-      if (reportType === 'irregular_absence') totalLine.push('');
       if (reportType === 'stipend_attendance') totalLine.push('');
       pdfRows.push(totalLine);
     }
@@ -331,9 +510,7 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
       staff,
       isBn,
       title:
-        reportType === 'irregular_absence'
-          ? isBn ? 'অনিয়মিত / দীর্ঘ অনুপস্থিতি প্রতিবেদন' : 'Irregular / Long Absence Report'
-          : reportType === 'stipend_attendance'
+        reportType === 'stipend_attendance'
           ? isBn ? 'উপবৃত্তি হাজিরা যোগ্যতা প্রতিবেদন' : 'Stipend Attendance Eligibility Report'
           : isBn ? 'শিক্ষক ও কর্মচারী সময়ানুবর্তিতা ও ছুটি প্রতিবেদন' : 'Staff Punctuality & Leave Summary',
       subtitle:
@@ -429,6 +606,53 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
       return;
     }
 
+    if (reportType === 'irregular_absence') {
+      const excelRows = consecutiveRows.map((r) => ({
+        RollOrId: r.rollOrId,
+        Name: isBn ? r.nameBn || r.name : r.name,
+        ClassOrRole: r.sectionName ? `${r.className} (${r.sectionName})` : r.className,
+        MaxConsecutiveAbsent: r.maxConsecutiveAbsent,
+        CurrentConsecutiveAbsent: r.currentConsecutiveAbsent,
+        TotalAbsentDays: r.totalAbsentDays,
+        WorkingDays: r.workingDays,
+        UnmarkedDays: r.unmarkedDays,
+        StreakStart: r.streakStartDate || '',
+        StreakEnd: r.streakEndDate || '',
+        Contact: r.guardianPhone || '',
+      }));
+      await exportAttendanceExcel({
+        filename: `attendance-absence-${absenceMode}-${yearMonth}.xlsx`,
+        sheetName: 'AbsenceReport',
+        rows: excelRows,
+      });
+      return;
+    }
+
+    if (reportType === 'monthly_highest' || reportType === 'annual_highest') {
+      const periodLabel = reportType === 'annual_highest' ? annualYear : yearMonth;
+      const excelRows = highestRows.map((r) => ({
+        Rank: r.rank,
+        RollOrId: r.rollOrId,
+        Name: isBn ? r.nameBn || r.name : r.name,
+        ClassOrRole: r.sectionName ? `${r.className} (${r.sectionName})` : r.className,
+        WorkingDays: r.workingDays,
+        MarkedDays: r.markedDays,
+        CoveragePct: `${r.coveragePct}%`,
+        Present: r.presentDays,
+        Late: r.lateDays,
+        HalfDay: r.halfDays,
+        Absent: r.absentDays,
+        Leave: r.leaveDays,
+        AttendancePct: `${r.attendancePct}%`,
+      }));
+      await exportAttendanceExcel({
+        filename: `attendance-${reportType}-${periodLabel}.xlsx`,
+        sheetName: 'HighestAttendance',
+        rows: excelRows,
+      });
+      return;
+    }
+
     const displayRows = activeRows;
     const excelRows = displayRows.map((r) => {
       const obj: Record<string, string | number> = {
@@ -443,9 +667,6 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
         Unmarked: r.unmarkedDays,
         Percentage: `${r.percentage}%`,
       };
-      if (reportType === 'irregular_absence') {
-        obj.ConsecutiveAbsences = r.consecutiveAbsences;
-      }
       if (reportType === 'stipend_attendance') {
         obj.ThresholdPct = stipendThreshold ?? 'Not Configured';
         obj.Eligibility = stipendStatusLabel(r.stipendStatus);
@@ -465,7 +686,6 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
         Unmarked: activeTotals.unmarked,
         Percentage: `${activeTotals.pct}%`,
       };
-      if (reportType === 'irregular_absence') totObj.ConsecutiveAbsences = '';
       if (reportType === 'stipend_attendance') {
         totObj.ThresholdPct = stipendThreshold ?? 'Not Configured';
         totObj.Eligibility = '';
@@ -503,9 +723,12 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
         {[
           { id: 'monthly_register', bn: 'মাসিক রেজিস্টার (১–৩১)', en: 'Monthly 1–31 Register' },
           { id: 'class_summary', bn: 'শ্রেণিভিত্তিক সারসংক্ষেপ', en: 'Class Summary' },
-          { id: 'irregular_absence', bn: 'দীর্ঘ অনুপস্থিতি', en: 'Irregular Absence' },
+          { id: 'irregular_absence', bn: 'টানা ও দীর্ঘ অনুপস্থিতি', en: 'Consecutive & Irregular Absence' },
+          { id: 'monthly_highest', bn: 'মাসিক সর্বোচ্চ উপস্থিতি', en: 'Monthly Highest' },
+          { id: 'annual_highest', bn: 'বার্ষিক সর্বোচ্চ উপস্থিতি', en: 'Annual Highest' },
           { id: 'stipend_attendance', bn: 'উপবৃত্তি হাজিরা', en: 'Stipend Attendance' },
           { id: 'staff_punctuality', bn: 'স্টাফ সময়ানুবর্তিতা ও ছুটি', en: 'Staff Punctuality' },
+          { id: 'attendance_book', bn: 'হাজিরা বহি প্রিন্ট', en: 'Attendance Book Print' },
           { id: 'sms_outbox', bn: 'অভিভাবক SMS আউটবক্স', en: 'Guardian SMS Outbox' },
         ].map((t) => (
           <button
@@ -523,7 +746,18 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
         ))}
       </div>
 
-      {reportType === 'sms_outbox' ? (
+      {reportType === 'attendance_book' ? (
+        <AttendanceBookStudioPanel
+          isBn={isBn}
+          institution={institution}
+          students={students}
+          staff={staff}
+          classes={classes}
+          sections={sections}
+          sessions={sessions}
+          settings={settings}
+        />
+      ) : reportType === 'sms_outbox' ? (
         <div className="space-y-4">
           <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex items-center justify-between">
@@ -628,13 +862,27 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
           {/* Filters & Export Toolbar */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
-              <input
-                type="month"
-                value={yearMonth}
-                onChange={(e) => setYearMonth(e.target.value)}
-                className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-              />
-              {(reportType === 'monthly_register' || reportType === 'irregular_absence') && (
+              {reportType === 'annual_highest' ? (
+                <input
+                  type="number"
+                  min={2015}
+                  max={2040}
+                  value={annualYear}
+                  onChange={(e) => setAnnualYear(e.target.value)}
+                  className="w-24 px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                />
+              ) : (
+                <input
+                  type="month"
+                  value={yearMonth}
+                  onChange={(e) => setYearMonth(e.target.value)}
+                  className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                />
+              )}
+              {(reportType === 'monthly_register' ||
+                reportType === 'irregular_absence' ||
+                reportType === 'monthly_highest' ||
+                reportType === 'annual_highest') && (
                 <select
                   value={personType}
                   onChange={(e) => setPersonType(e.target.value as AttendancePersonType)}
@@ -681,16 +929,53 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                 </select>
               )}
               {reportType === 'irregular_absence' && (
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
-                  {isBn ? 'ন্যূনতম অনুপস্থিতি:' : 'Min Absences:'}
+                <>
+                  <select
+                    value={absenceMode}
+                    onChange={(e) => setAbsenceMode(e.target.value as 'consecutive' | 'total')}
+                    className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg font-medium"
+                  >
+                    <option value="consecutive">{isBn ? 'টানা অনুপস্থিতি (Consecutive)' : 'Consecutive Streak'}</option>
+                    <option value="total">{isBn ? 'মোট অনুপস্থিতি (Total)' : 'Total Absences'}</option>
+                  </select>
+                  {absenceMode === 'consecutive' ? (
+                    <select
+                      value={absencePreset}
+                      onChange={(e) => setAbsencePreset(e.target.value as ConsecutiveAbsencePreset)}
+                      className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                    >
+                      <option value="3d">{isBn ? 'টানা ৩ কার্যদিবস' : '3 Working Days'}</option>
+                      <option value="4d">{isBn ? 'টানা ৪ কার্যদিবস' : '4 Working Days'}</option>
+                      <option value="5d">{isBn ? 'টানা ৫ কার্যদিবস' : '5 Working Days'}</option>
+                      <option value="1w">{isBn ? 'টানা ১ সপ্তাহ (৬ কার্যদিবস)' : '1 Week (6 Days)'}</option>
+                      <option value="15d">{isBn ? 'টানা ১৫ দিন (১২ কার্যদিবস)' : '15 Days (12 Working Days)'}</option>
+                      <option value="1m">{isBn ? 'টানা ১ মাস (২২ কার্যদিবস)' : '1 Month (22 Working Days)'}</option>
+                      <option value="custom">{isBn ? 'কাস্টম কার্যদিবস' : 'Custom Days'}</option>
+                    </select>
+                  ) : null}
+                  {(absenceMode === 'total' || absencePreset === 'custom') && (
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
+                      {isBn ? 'ন্যূনতম দিন:' : 'Min Days:'}
+                      <input
+                        type="number"
+                        min={1}
+                        max={180}
+                        value={minAbsences}
+                        onChange={(e) => setMinAbsences(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-16 px-2 py-1 border border-slate-300 rounded-lg text-sm"
+                      />
+                    </label>
+                  )}
+                </>
+              )}
+              {(reportType === 'monthly_highest' || reportType === 'annual_highest') && (
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 font-medium">
                   <input
-                    type="number"
-                    min={1}
-                    max={31}
-                    value={minAbsences}
-                    onChange={(e) => setMinAbsences(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-16 px-2 py-1 border border-slate-300 rounded-lg text-sm"
+                    type="checkbox"
+                    checked={excludeIncompleteTop}
+                    onChange={(e) => setExcludeIncompleteTop(e.target.checked)}
                   />
+                  <span>{isBn ? 'অসম্পূর্ণ রেজিস্টার (<৮০%) বাদ দিন' : 'Exclude incomplete (<80% marked)'}</span>
                 </label>
               )}
             </div>
@@ -730,7 +1015,117 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
 
           {/* Data Table */}
           <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
-            {reportType === 'class_summary' ? (
+            {reportType === 'irregular_absence' ? (
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2.5 font-semibold">{isBn ? 'রোল/আইডি' : 'Roll/ID'}</th>
+                    <th className="px-3 py-2.5 font-semibold">{isBn ? 'নাম' : 'Name'}</th>
+                    <th className="px-3 py-2.5 font-semibold">{isBn ? 'শ্রেণি / পদবি' : 'Class / Role'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'সর্বোচ্চ টানা' : 'Max Streak'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'চলমান ধারা' : 'Current'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'মোট অনুপস্থিত' : 'Total Absent'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'অনুপস্থিতির সময়কাল' : 'Streak Dates'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'অচিহ্নিত' : 'Unmarked'}</th>
+                    <th className="px-3 py-2.5 font-semibold">{isBn ? 'যোগাযোগ' : 'Contact'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {consecutiveRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
+                        {isBn
+                          ? 'নির্বাচিত শর্ত অনুযায়ী কোনো অনুপস্থিতির রেকর্ড পাওয়া যায়নি।'
+                          : 'No matching absence streaks found for the selected criteria.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    consecutiveRows.map((r) => (
+                      <tr key={r.personId} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2 font-mono">{fmt(r.rollOrId)}</td>
+                        <td className="px-3 py-2 font-semibold text-slate-900">{isBn ? r.nameBn || r.name : r.name}</td>
+                        <td className="px-3 py-2 text-slate-600">
+                          {r.sectionName ? `${r.className} (${r.sectionName})` : r.className}
+                        </td>
+                        <td className="px-3 py-2 text-center font-bold text-rose-700">{fmt(r.maxConsecutiveAbsent)}</td>
+                        <td className="px-3 py-2 text-center font-semibold text-amber-700">{fmt(r.currentConsecutiveAbsent)}</td>
+                        <td className="px-3 py-2 text-center">{fmt(r.totalAbsentDays)}</td>
+                        <td className="px-3 py-2 text-center font-mono text-slate-600">
+                          {r.streakStartDate && r.streakEndDate
+                            ? `${fmt(r.streakStartDate)} – ${fmt(r.streakEndDate)}`
+                            : '—'}
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          {r.hasIncompleteData ? (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-medium">
+                              {fmt(r.unmarkedDays)}
+                            </span>
+                          ) : (
+                            '০'
+                          )}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-slate-600">{r.guardianPhone ? fmt(r.guardianPhone) : '—'}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            ) : reportType === 'monthly_highest' || reportType === 'annual_highest' ? (
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                  <tr>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'ক্রম' : 'Rank'}</th>
+                    <th className="px-3 py-2.5 font-semibold">{isBn ? 'রোল/আইডি' : 'Roll/ID'}</th>
+                    <th className="px-3 py-2.5 font-semibold">{isBn ? 'নাম' : 'Name'}</th>
+                    <th className="px-3 py-2.5 font-semibold">{isBn ? 'শ্রেণি / পদবি' : 'Class / Role'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'কার্যদিবস' : 'Work'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'উপস্থিত' : 'Present'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'বিলম্ব' : 'Late'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'অনুপস্থিত' : 'Absent'}</th>
+                    <th className="px-3 py-2.5 text-center font-semibold">{isBn ? 'তথ্য পূর্ণতা' : 'Coverage'}</th>
+                    <th className="px-3 py-2.5 text-right font-semibold">{isBn ? 'উপস্থিতি %' : 'Rate %'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {highestRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
+                        {isBn
+                          ? 'নির্বাচিত সময়কালে যোগ্য উপস্থিতি রেকর্ড পাওয়া যায়নি।'
+                          : 'No eligible attendance records found for this period.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    highestRows.slice(0, 100).map((r) => (
+                      <tr key={r.personId} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2 text-center font-bold text-indigo-700">#{fmt(r.rank)}</td>
+                        <td className="px-3 py-2 font-mono">{fmt(r.rollOrId)}</td>
+                        <td className="px-3 py-2 font-semibold text-slate-900">{isBn ? r.nameBn || r.name : r.name}</td>
+                        <td className="px-3 py-2 text-slate-600">
+                          {r.sectionName ? `${r.className} (${r.sectionName})` : r.className}
+                        </td>
+                        <td className="px-3 py-2 text-center">{fmt(r.workingDays)}</td>
+                        <td className="px-3 py-2 text-center font-semibold text-emerald-700">{fmt(r.presentDays)}</td>
+                        <td className="px-3 py-2 text-center text-amber-700">{fmt(r.lateDays)}</td>
+                        <td className="px-3 py-2 text-center text-rose-700">{fmt(r.absentDays)}</td>
+                        <td className="px-3 py-2 text-center">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
+                              r.isIncomplete
+                                ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                : 'bg-emerald-50 text-emerald-700'
+                            }`}
+                          >
+                            {fmt(r.coveragePct)}%
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right font-bold text-slate-900">{fmt(r.attendancePct)}%</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            ) : reportType === 'class_summary' ? (
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
                   <tr>
@@ -815,9 +1210,6 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                       <th className="px-2 py-2.5 text-center">{isBn ? 'ছুটি' : 'LV'}</th>
                       <th className="px-2 py-2.5 text-center">{isBn ? 'অচি.' : 'Unm.'}</th>
                       <th className="px-3 py-2.5 text-right">%</th>
-                      {reportType === 'irregular_absence' && (
-                        <th className="px-2.5 py-2.5 text-center">{isBn ? 'টানা অনু.' : 'Streak'}</th>
-                      )}
                       {reportType === 'stipend_attendance' && stipendThreshold !== null && (
                         <th className="px-3 py-2.5 text-center">{isBn ? 'যোগ্যতা' : 'Eligibility'}</th>
                       )}
@@ -854,9 +1246,6 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                           <td className="px-2 py-2 text-center text-sky-700">{fmt(r.leaveDays)}</td>
                           <td className="px-2 py-2 text-center text-slate-500">{fmt(r.unmarkedDays)}</td>
                           <td className="px-3 py-2 text-right font-semibold text-slate-900">{fmt(r.percentage)}%</td>
-                          {reportType === 'irregular_absence' && (
-                            <td className="px-2.5 py-2 text-center font-semibold text-rose-700">{fmt(r.consecutiveAbsences)}</td>
-                          )}
                           {reportType === 'stipend_attendance' && stipendThreshold !== null && (
                             <td className="px-3 py-2 text-center">
                               <span
@@ -893,7 +1282,6 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                         <td className="px-2 py-2 text-center text-sky-700">{fmt(activeTotals.leave)}</td>
                         <td className="px-2 py-2 text-center text-slate-600">{fmt(activeTotals.unmarked)}</td>
                         <td className="px-3 py-2 text-right">{fmt(activeTotals.pct)}%</td>
-                        {reportType === 'irregular_absence' && <td className="px-2.5 py-2" />}
                         {reportType === 'stipend_attendance' && stipendThreshold !== null && <td className="px-3 py-2" />}
                       </tr>
                     </tfoot>

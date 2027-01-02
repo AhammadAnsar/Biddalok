@@ -18,6 +18,7 @@ import {
   saveAttendanceStudioSettings,
   saveHoliday,
 } from '../../../services/attendance/attendanceStudioService';
+import { applyHolidayPackForYear } from '../../../services/attendance/holidayCalendarPackService';
 import { getLocalDateString } from '../../../services/attendance/attendanceRulesEngine';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { toast } from '../../../utils/toast';
@@ -84,6 +85,9 @@ export const LeaveAndCorrectionsTab: React.FC<LeaveAndCorrectionsTabProps> = ({
   const [holDate, setHolDate] = useState(getLocalDateString());
   const [holName, setHolName] = useState('');
   const [holType, setHolType] = useState<'public' | 'institution'>('institution');
+  const [holScope, setHolScope] = useState<'all' | 'students' | 'staff'>('all');
+  const [holIsWorkingDay, setHolIsWorkingDay] = useState(false);
+  const [packYear, setPackYear] = useState(() => Number(getLocalDateString().slice(0, 4)) || new Date().getFullYear());
 
   // Rules & Shift State
   const activeShift = shifts[0];
@@ -166,13 +170,37 @@ export const LeaveAndCorrectionsTab: React.FC<LeaveAndCorrectionsTabProps> = ({
         name: holName.trim(),
         nameBn: holName.trim(),
         type: holType,
-        isWorkingDay: false,
+        isWorkingDay: holIsWorkingDay,
+        appliesTo: holScope,
       });
       setHolName('');
+      setHolIsWorkingDay(false);
       await onRefresh();
-      toast.success(isBn ? 'ছুটির দিন যুক্ত হয়েছে।' : 'Holiday saved.');
+      toast.success(
+        holIsWorkingDay
+          ? isBn
+            ? 'বিশেষ কার্যদিবস যুক্ত হয়েছে।'
+            : 'Special working day saved.'
+          : isBn
+          ? 'ছুটির দিন যুক্ত হয়েছে।'
+          : 'Holiday saved.'
+      );
     } catch (err: any) {
       toast.error(err?.message || 'Failed to save holiday');
+    }
+  };
+
+  const handleApplyHolidayPack = async () => {
+    try {
+      const res = await applyHolidayPackForYear('bd_national_fixed', packYear);
+      await onRefresh();
+      toast.success(
+        isBn
+          ? `${toBengaliNumber(packYear)} সালের জাতীয় ছুটি যুক্ত হয়েছে (নতুন: ${toBengaliNumber(res.added)}, পূর্বের: ${toBengaliNumber(res.skipped)})`
+          : `Loaded ${packYear} national holidays (added: ${res.added}, preserved existing: ${res.skipped})`
+      );
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to load holiday pack');
     }
   };
 
@@ -417,26 +445,75 @@ export const LeaveAndCorrectionsTab: React.FC<LeaveAndCorrectionsTabProps> = ({
       {section === 'holidays' && (
         <div className="space-y-4">
           {canManageDevices && (
-            <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-end gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">{isBn ? 'তারিখ' : 'Date'}</label>
-                <input type="date" value={holDate} onChange={(e) => setHolDate(e.target.value)} className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg" />
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900">
+                    {isBn ? 'বাংলাদেশ জাতীয় ছুটি প্যাক (নন-ডিস্ট্রাকটিভ)' : 'Bangladesh Official National Holiday Pack'}
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    {isBn
+                      ? 'নির্বাচিত বছরের নির্ধারিত জাতীয় ছুটিগুলো যোগ করে; পূর্বের কাস্টম ছুটি অক্ষুণ্ণ থাকে।'
+                      : 'Imports fixed national holidays for the selected year without overwriting custom entries.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={2020}
+                    max={2040}
+                    value={packYear}
+                    onChange={(e) => setPackYear(Number(e.target.value) || new Date().getFullYear())}
+                    className="w-20 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleApplyHolidayPack}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    <span>{isBn ? 'জাতীয় ছুটি লোড করুন' : 'Load National Pack'}</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex-1 min-w-[200px]">
-                <label className="block text-xs font-medium text-slate-700 mb-1">{isBn ? 'ছুটির নাম' : 'Holiday Name'}</label>
-                <input type="text" value={holName} onChange={(e) => setHolName(e.target.value)} placeholder={isBn ? 'যেমন: স্বাধীনতা দিবস' : 'e.g. Independence Day'} className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg" />
+
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{isBn ? 'তারিখ' : 'Date'}</label>
+                  <input type="date" value={holDate} onChange={(e) => setHolDate(e.target.value)} className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div className="flex-1 min-w-[200px]">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{isBn ? 'ছুটি / বিশেষ দিনের নাম' : 'Holiday / Day Name'}</label>
+                  <input type="text" value={holName} onChange={(e) => setHolName(e.target.value)} placeholder={isBn ? 'যেমন: স্বাধীনতা দিবস' : 'e.g. Independence Day'} className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{isBn ? 'ধরণ' : 'Type'}</label>
+                  <select value={holType} onChange={(e) => setHolType(e.target.value as any)} className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg">
+                    <option value="public">{isBn ? 'সরকারি ছুটি' : 'Public Holiday'}</option>
+                    <option value="institution">{isBn ? 'প্রতিষ্ঠানের ছুটি' : 'Institution Holiday'}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">{isBn ? 'প্রযোজ্য' : 'Applies To'}</label>
+                  <select value={holScope} onChange={(e) => setHolScope(e.target.value as any)} className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg">
+                    <option value="all">{isBn ? 'সকলের জন্য' : 'All (Students & Staff)'}</option>
+                    <option value="students">{isBn ? 'শুধু শিক্ষার্থী' : 'Students Only'}</option>
+                    <option value="staff">{isBn ? 'শুধু শিক্ষক/স্টাফ' : 'Staff/Office Only'}</option>
+                  </select>
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 pb-2">
+                  <input
+                    type="checkbox"
+                    checked={holIsWorkingDay}
+                    onChange={(e) => setHolIsWorkingDay(e.target.checked)}
+                  />
+                  <span>{isBn ? 'বিশেষ কার্যদিবস' : 'Special Working Day'}</span>
+                </label>
+                <button type="button" onClick={handleAddHoliday} className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer">
+                  <Calendar className="w-3.5 h-3.5" />
+                  {isBn ? 'যুক্ত করুন' : 'Add Entry'}
+                </button>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">{isBn ? 'ধরণ' : 'Type'}</label>
-                <select value={holType} onChange={(e) => setHolType(e.target.value as any)} className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg">
-                  <option value="public">{isBn ? 'সরকারি ছুটি' : 'Public Holiday'}</option>
-                  <option value="institution">{isBn ? 'প্রতিষ্ঠানের ছুটি' : 'Institution Holiday'}</option>
-                </select>
-              </div>
-              <button type="button" onClick={handleAddHoliday} className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-indigo-600 text-white hover:bg-indigo-700">
-                <Calendar className="w-3.5 h-3.5" />
-                {isBn ? 'যুক্ত করুন' : 'Add Holiday'}
-              </button>
             </div>
           )}
 
@@ -445,16 +522,32 @@ export const LeaveAndCorrectionsTab: React.FC<LeaveAndCorrectionsTabProps> = ({
               <div className="p-6 text-center text-xs text-slate-500">{isBn ? 'কোনো ছুটি যুক্ত করা হয়নি।' : 'No holidays added yet.'}</div>
             ) : (
               holidays.map((h) => (
-                <div key={h.id} className="px-4 py-2.5 flex items-center justify-between text-sm">
-                  <div>
-                    <span className="font-mono text-xs text-slate-600 mr-3">{h.date}</span>
+                <div key={h.id} className="px-4 py-2.5 flex items-center justify-between text-sm gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs text-slate-600">{h.date}</span>
                     <span className="font-medium text-slate-900">{isBn ? h.nameBn || h.name : h.name}</span>
+                    {h.isWorkingDay ? (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {isBn ? 'বিশেষ কার্যদিবস' : 'Special Working Day'}
+                      </span>
+                    ) : null}
+                    {h.appliesTo && h.appliesTo !== 'all' ? (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {h.appliesTo === 'students'
+                          ? isBn
+                            ? 'শুধু শিক্ষার্থী'
+                            : 'Students Only'
+                          : isBn
+                          ? 'শুধু স্টাফ'
+                          : 'Staff Only'}
+                      </span>
+                    ) : null}
                   </div>
                   {canManageDevices && (
                     <button
                       type="button"
                       onClick={async () => { await deleteHoliday(h.id); await onRefresh(); }}
-                      className="p-1.5 text-rose-600 hover:bg-rose-50 rounded"
+                      className="p-1.5 text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>

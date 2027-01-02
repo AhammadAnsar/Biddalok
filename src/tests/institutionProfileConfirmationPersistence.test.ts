@@ -130,4 +130,89 @@ describe('Institution profile confirmation persists across restarts (electron/da
     const raw = res?.data?.value ? JSON.parse(res.data.value) : {};
     expect(raw.mobile).toBeUndefined();
   });
+
+  it('confirmInstitutionProfile enforces RBAC, validates type/subtype, fails cleanly on storage rejection, and survives 5 repeated restarts without altering masters', async () => {
+    const { useAppStore } = await import('../store/useAppStore');
+    const { useAuthStore } = await import('../store/useAuthStore');
+    const { DatabaseProvider } = await import('../db/DatabaseProvider');
+
+    // 1. Unauthorized teacher role MUST be rejected
+    useAuthStore.setState({
+      isAuthenticated: true,
+      activeRole: 'teacher',
+      currentUser: { id: 'u_t', username: 'teacher', name: 'Teacher', role: 'teacher', isActive: true } as any,
+    });
+    await expect(
+      useAppStore.getState().confirmInstitutionProfile('secondary', 'mpo')
+    ).rejects.toThrow(/Access denied|permission/i);
+
+    // 2. Authorized admin role + invalid (type, subtype) pair MUST be rejected
+    useAuthStore.setState({
+      isAuthenticated: true,
+      activeRole: 'super_admin',
+      currentUser: { id: 'u_sa', username: 'admin', name: 'Admin', role: 'super_admin', isActive: true } as any,
+    });
+    await expect(
+      useAppStore.getState().confirmInstitutionProfile('secondary', 'invalid_sub' as any)
+    ).rejects.toThrow(/Invalid institution profile/i);
+
+    // 3. Simulated storage write failure MUST NOT falsely mark Zustand confirmed
+    useAppStore.setState({
+      institution: {
+        name: 'Aziara High School',
+        eiin: '105555',
+        mobile: '01711000111',
+        institutionProfileConfirmed: false,
+      } as any,
+      academicClasses: [{ id: 'cls_custom_1', name: 'Custom Class', status: 'active' } as any],
+    });
+    const origSave = DatabaseProvider.saveSettings;
+    const origGet = DatabaseProvider.getSettings;
+    const memorySettings = new Map<string, any>();
+    memorySettings.set('institution', {
+      name: 'Aziara High School',
+      eiin: '105555',
+      mobile: '01711000111',
+      institutionProfileConfirmed: false,
+    });
+
+    (DatabaseProvider as any).saveSettings = async () => {
+      throw new Error('ENOSPC: simulated disk full');
+    };
+    (DatabaseProvider as any).getSettings = async (k: string) => memorySettings.get(k) ?? null;
+
+    await expect(
+      useAppStore.getState().confirmInstitutionProfile('secondary', 'mpo')
+    ).rejects.toThrow(/ENOSPC/);
+    expect(useAppStore.getState().institution.institutionProfileConfirmed).toBe(false);
+
+    // 4. Durable persistence + read-back verification succeeds and survives 5 simulated restarts
+    (DatabaseProvider as any).saveSettings = async (k: string, v: any) => {
+      memorySettings.set(k, JSON.parse(JSON.stringify(v)));
+    };
+    const confirmed = await useAppStore.getState().confirmInstitutionProfile('secondary', 'mpo');
+    expect(confirmed.institutionProfileConfirmed).toBe(true);
+    expect(confirmed.institutionType).toBe('secondary');
+    expect(confirmed.institutionSubtype).toBe('mpo');
+    expect(confirmed.mobile).toBe('01711000111');
+    // Custom classes untouched
+    expect(useAppStore.getState().academicClasses.map((c) => c.id)).toEqual(['cls_custom_1']);
+
+    // Simulate 5 cold restarts reading back from authoritative storage + unrelated edit
+    for (let i = 0; i < 5; i++) {
+      const reloaded = await DatabaseProvider.getSettings('institution');
+      expect(reloaded.institutionProfileConfirmed).toBe(true);
+      expect(reloaded.institutionType).toBe('secondary');
+      expect(reloaded.institutionSubtype).toBe('mpo');
+      expect(needsInstitutionProfileConfirmation(reloaded)).toBe(false);
+    }
+
+    useAppStore.getState().updateInstitution({ email: 'info@aziara.edu.bd' });
+    expect(useAppStore.getState().institution.institutionProfileConfirmed).toBe(true);
+    expect(useAppStore.getState().institution.institutionProfileConfirmedAt).toBe(confirmed.institutionProfileConfirmedAt);
+
+    (DatabaseProvider as any).saveSettings = origSave;
+    (DatabaseProvider as any).getSettings = origGet;
+  });
 });
+

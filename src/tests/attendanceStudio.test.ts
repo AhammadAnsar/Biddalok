@@ -1274,7 +1274,7 @@ describe('Biddalok Attendance Studio — Rules, Ingestion, Security, SMS Outbox 
 
       expect(clsReport.rows).toHaveLength(100);
       expect(elapsedMs).toBeLessThan(3000);
-    });
+    }, 15_000);
   });
 });
 

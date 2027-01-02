@@ -13,7 +13,13 @@ export type AttendancePersonType = 'student' | 'staff';
 
 export type AttendanceEnrollmentStatus = 'pending' | 'uploaded' | 'enrolled' | 'unknown';
 
-export type AttendanceRawSource = 'biometric_live' | 'biometric_sync' | 'manual';
+export type AttendanceRawSource =
+  | 'biometric_live'
+  | 'biometric_sync'
+  | 'qr_camera'
+  | 'qr_usb'
+  | 'qr_remote'
+  | 'manual';
 
 export type UnifiedAttendanceStatus =
   | 'present'

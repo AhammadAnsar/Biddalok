@@ -38,7 +38,9 @@ export interface Holiday {
   name: string;
   nameBn?: string;
   type: 'public' | 'weekend' | 'institution';
-  isWorkingDay: boolean; // Usually false for holidays
+  isWorkingDay: boolean; // Usually false for holidays; true for special working day overrides
+  appliesTo?: 'all' | 'students' | 'staff';
+  sourcePackId?: string;
 }
 
 export type LeaveType = 'casual' | 'sick' | 'maternity' | 'paternity' | 'earned' | 'unpaid';

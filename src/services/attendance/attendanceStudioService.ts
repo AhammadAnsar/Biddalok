@@ -157,6 +157,8 @@ export async function saveHoliday(holiday: Omit<Holiday, 'id'> & { id?: string }
     nameBn: holiday.nameBn?.trim() || holiday.name.trim(),
     type: holiday.type || 'institution',
     isWorkingDay: Boolean(holiday.isWorkingDay),
+    appliesTo: holiday.appliesTo || 'all',
+    sourcePackId: holiday.sourcePackId,
   };
   await db.holidays.put(record);
   return record;
@@ -642,8 +644,10 @@ export async function ingestRawEventsAndDeriveDaily(
     punchedAt: string;
     punchState?: number;
     verifyMode?: number;
-    source?: 'biometric_live' | 'biometric_sync' | 'manual';
+    source?: 'biometric_live' | 'biometric_sync' | 'qr_camera' | 'qr_usb' | 'qr_remote' | 'manual';
     hostReceivedAt?: string;
+    personType?: AttendancePersonType;
+    personId?: string;
   }>,
   context: {
     students: Student[];
@@ -698,8 +702,9 @@ export async function ingestRawEventsAndDeriveDaily(
     }
 
     const mapped = mapByDeviceUser.get(`${inp.deviceId}|${inp.deviceUserId}`);
-    const personType = mapped ? mapped.personType : 'unknown';
-    if (personType === 'unknown') unknownUsers++;
+    const resolvedPersonType = inp.personType || (mapped ? mapped.personType : 'unknown');
+    const resolvedPersonId = inp.personId || mapped?.personId;
+    if (resolvedPersonType === 'unknown') unknownUsers++;
 
     const ev: AttendanceRawEvent = {
       id: generateId('raw_'),
@@ -707,8 +712,8 @@ export async function ingestRawEventsAndDeriveDaily(
       deviceId: inp.deviceId,
       deviceSerial: inp.deviceSerial,
       deviceUserId: inp.deviceUserId,
-      personType,
-      personId: mapped?.personId,
+      personType: resolvedPersonType,
+      personId: resolvedPersonId,
       date: inp.punchedAt.slice(0, 10),
       punchedAt: inp.punchedAt,
       punchState,

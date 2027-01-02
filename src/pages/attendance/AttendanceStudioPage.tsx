@@ -45,6 +45,7 @@ import { TodayAttendanceTab } from './components/TodayAttendanceTab';
 import { StaffAttendanceTab } from './components/StaffAttendanceTab';
 import { LeaveAndCorrectionsTab } from './components/LeaveAndCorrectionsTab';
 import { DevicesTab } from './components/DevicesTab';
+import { QrAttendanceScannerPanel } from './components/QrAttendanceScannerPanel';
 import { AttendanceReportsTab } from './components/AttendanceReportsTab';
 import { toast } from '../../utils/toast';
 
@@ -54,6 +55,7 @@ export default function AttendanceStudioPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = (searchParams.get('tab') as StudioTab) || 'today';
   const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
+  const [deviceSubMode, setDeviceSubMode] = useState<'biometric' | 'qr'>('biometric');
 
   const language = useAppStore((s) => s.language);
   const institution = useAppStore((s) => s.institution);
@@ -368,19 +370,57 @@ export default function AttendanceStudioPage() {
       )}
 
       {activeTab === 'devices' && (
-        <DevicesTab
-          isBn={isBn}
-          isDesktop={isDesktop}
-          canManageDevices={canManageDevices}
-          devices={devices}
-          mappings={mappings}
-          students={students}
-          staff={staff}
-          classes={academicClasses}
-          recentEvents={recentEvents}
-          institutionName={institutionName}
-          onRefresh={loadAll}
-        />
+        <div className="space-y-4">
+          <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setDeviceSubMode('biometric')}
+              className={`px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
+                deviceSubMode === 'biometric'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              {isBn ? 'বায়োমেট্রিক ডিভাইস (ZKTeco)' : 'Biometric Devices (ZKTeco)'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeviceSubMode('qr')}
+              className={`px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
+                deviceSubMode === 'qr'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-700 hover:text-slate-900'
+              }`}
+            >
+              {isBn ? 'QR কোড স্ক্যানার (USB / ওয়েবক্যাম)' : 'QR Code Scanner (USB / Webcam)'}
+            </button>
+          </div>
+
+          {deviceSubMode === 'biometric' ? (
+            <DevicesTab
+              isBn={isBn}
+              isDesktop={isDesktop}
+              canManageDevices={canManageDevices}
+              devices={devices}
+              mappings={mappings}
+              students={students}
+              staff={staff}
+              classes={academicClasses}
+              recentEvents={recentEvents}
+              institutionName={institutionName}
+              onRefresh={loadAll}
+            />
+          ) : (
+            <QrAttendanceScannerPanel
+              isBn={isBn}
+              institution={institution}
+              students={students}
+              staff={staff}
+              canManage={canManage}
+              onAttendanceRecorded={loadAll}
+            />
+          )}
+        </div>
       )}
 
       {activeTab === 'reports' && (
