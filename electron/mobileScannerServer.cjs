@@ -288,20 +288,287 @@ function readJsonBody(req) {
   });
 }
 
-function sendJson(res, statusCode, body) {
-  const payload = JSON.stringify(body);
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
+const tls = require('tls');
+
+const ALLOWED_STATIC_MIME = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'application/javascript; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.svg', 'image/svg+xml'],
+  ['.png', 'image/png'],
+  ['.woff2', 'font/woff2'],
+  ['.ttf', 'font/ttf'],
+]);
+
+const MOBILE_SCANNER_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "connect-src 'self'",
+  "font-src 'self' data:",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+].join('; ');
+
+const BLOCKED_STATIC_NAMES = new Set([
+  'index.html',
+  'server.cjs',
+  'sw.js',
+  'manifest.webmanifest',
+  'registerSW.js',
+]);
+
+function timingSafeEqualStr(a, b) {
+  const sa = String(a || '');
+  const sb = String(b || '');
+  if (!sa || !sb) return false;
+  const ba = Buffer.from(sa, 'utf8');
+  const bb = Buffer.from(sb, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function resolveAllowedCorsOrigin(req) {
+  const origin = String(req?.headers?.origin || '').trim();
+  if (!origin) return null;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const hostHeader = String(req?.headers?.host || '').trim().toLowerCase();
+    // Allow strictly same-origin requests with this bridge host
+    if (hostHeader && parsed.host.toLowerCase() === hostHeader) {
+      return origin;
+    }
+    // Allow local dev host if explicitly matching a local LAN IP or loopback on bridgePort
+    const lanSet = new Set(['localhost', '127.0.0.1', ...getLocalLanAddresses()]);
+    if (lanSet.has(parsed.hostname) && (Number(parsed.port) === bridgePort || parsed.port === '3000')) {
+      return origin;
+    }
+  } catch {}
+  return null;
+}
+
+function buildSecurityHeaders(req, contentType) {
+  const headers = {
+    'Content-Type': contentType,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Poll-Secret',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  });
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+  };
+  const allowedOrigin = resolveAllowedCorsOrigin(req);
+  if (allowedOrigin) {
+    headers['Access-Control-Allow-Origin'] = allowedOrigin;
+    headers['Vary'] = 'Origin';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Poll-Secret';
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+  }
+  return headers;
+}
+
+function sendJson(res, statusCode, body, req = null) {
+  const payload = JSON.stringify(body);
+  res.writeHead(statusCode, buildSecurityHeaders(req, 'application/json; charset=utf-8'));
   res.end(payload);
 }
 
+function resolveMobileDistDir() {
+  return path.resolve(__dirname, '..', 'dist');
+}
+
+function serveMobileScannerHtml(req, res) {
+  const distDir = resolveMobileDistDir();
+  const htmlPath = path.join(distDir, 'mobile-scanner.html');
+  if (!fs.existsSync(htmlPath)) {
+    res.writeHead(503, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(
+      '<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Biddalok Mobile Scanner</title></head>' +
+        '<body style="font-family:system-ui,sans-serif;padding:24px;max-width:520px;margin:0 auto;color:#0f172a">' +
+        '<h2>মোবাইল স্ক্যানার বিল্ড পাওয়া যায়নি</h2>' +
+        '<p>Desktop build assets (<code>dist/mobile-scanner.html</code>) are not built yet. Run <code>npm run build</code> on the host PC and try again.</p>' +
+        '</body></html>'
+    );
+    return;
+  }
+
+  const html = fs.readFileSync(htmlPath);
+  const headers = buildSecurityHeaders(req, 'text/html; charset=utf-8');
+  headers['Content-Security-Policy'] = MOBILE_SCANNER_CSP;
+  res.writeHead(200, headers);
+  res.end(html);
+}
+
+function tryServeMobileStaticAsset(req, res, pathname) {
+  // Decode and reject any path traversal, null bytes, backslashes, or non-allowlisted paths
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+  if (
+    !decoded ||
+    decoded.includes('\0') ||
+    decoded.includes('..') ||
+    decoded.includes('\\')
+  ) {
+    return false;
+  }
+
+  const cleanRel = decoded.replace(/^\/+/, '');
+  const isAllowedPrefix =
+    cleanRel.startsWith('assets/') ||
+    cleanRel.startsWith('fonts/') ||
+    cleanRel === 'icon.svg' ||
+    cleanRel === 'icon.png';
+
+  if (!isAllowedPrefix) return false;
+
+  const baseName = path.basename(cleanRel);
+  if (
+    baseName.startsWith('.') ||
+    BLOCKED_STATIC_NAMES.has(baseName) ||
+    baseName.startsWith('workbox-')
+  ) {
+    return false;
+  }
+
+  const ext = path.extname(baseName).toLowerCase();
+  const mime = ALLOWED_STATIC_MIME.get(ext);
+  if (!mime || ext === '.html') return false;
+
+  const distRoot = resolveMobileDistDir();
+  const targetPath = path.resolve(distRoot, cleanRel);
+  if (!targetPath.startsWith(distRoot + path.sep)) {
+    return false;
+  }
+
+  if (!fs.existsSync(targetPath)) return false;
+  const stat = fs.statSync(targetPath);
+  if (!stat.isFile()) return false;
+
+  const content = fs.readFileSync(targetPath);
+  const headers = buildSecurityHeaders(req, mime);
+  if (cleanRel.startsWith('assets/') || cleanRel.startsWith('fonts/')) {
+    headers['Cache-Control'] = 'public, max-age=86400, immutable';
+  }
+  res.writeHead(200, headers);
+  res.end(content);
+  return true;
+}
+
+function validateTlsCertificateFiles(certPath, keyPath) {
+  const cleanCert = String(certPath || '').trim();
+  const cleanKey = String(keyPath || '').trim();
+  if (!cleanCert || !cleanKey) {
+    return { valid: false, configured: false, error: 'Certificate and private key paths are both required.' };
+  }
+  if (!fs.existsSync(cleanCert)) {
+    return { valid: false, configured: true, error: `Certificate file not found: ${cleanCert}` };
+  }
+  if (!fs.existsSync(cleanKey)) {
+    return { valid: false, configured: true, error: `Private key file not found: ${cleanKey}` };
+  }
+  try {
+    const certPem = fs.readFileSync(cleanCert);
+    const keyPem = fs.readFileSync(cleanKey);
+    // Validate X.509 certificate & private key pairing using Node's TLS + crypto modules
+    const x509 = new crypto.X509Certificate(certPem);
+    const privKey = crypto.createPrivateKey(keyPem);
+    tls.createSecureContext({ cert: certPem, key: keyPem });
+
+    const nowMs = Date.now();
+    const validFromMs = Date.parse(x509.validFrom);
+    const validToMs = Date.parse(x509.validTo);
+    const expired = Number.isFinite(validToMs) && nowMs > validToMs;
+    const notYetValid = Number.isFinite(validFromMs) && nowMs < validFromMs;
+    const isSelfSigned = Boolean(x509.subject && x509.issuer && x509.subject === x509.issuer);
+    const keyMatches = x509.checkPrivateKey(privKey);
+
+    if (!keyMatches) {
+      return { valid: false, configured: true, error: 'Private key does not match the TLS certificate.' };
+    }
+    if (expired) {
+      return {
+        valid: false,
+        configured: true,
+        error: `TLS certificate expired on ${x509.validTo}.`,
+        subject: x509.subject,
+        issuer: x509.issuer,
+        validFrom: x509.validFrom,
+        validTo: x509.validTo,
+        isSelfSigned,
+      };
+    }
+    if (notYetValid) {
+      return {
+        valid: false,
+        configured: true,
+        error: `TLS certificate is not valid until ${x509.validFrom}.`,
+        subject: x509.subject,
+        issuer: x509.issuer,
+        validFrom: x509.validFrom,
+        validTo: x509.validTo,
+        isSelfSigned,
+      };
+    }
+
+    return {
+      valid: true,
+      configured: true,
+      certPath: cleanCert,
+      keyPath: cleanKey,
+      subject: x509.subject,
+      issuer: x509.issuer,
+      subjectAltName: x509.subjectAltName || '',
+      validFrom: x509.validFrom,
+      validTo: x509.validTo,
+      isSelfSigned,
+    };
+  } catch (err) {
+    return {
+      valid: false,
+      configured: true,
+      error: `Invalid TLS certificate/key: ${err?.message || 'parse error'}`,
+    };
+  }
+}
+
+function resolveConfiguredTlsPaths() {
+  if (process.env.BIDDALOK_SCANNER_TLS_CERT && process.env.BIDDALOK_SCANNER_TLS_KEY) {
+    return {
+      certPath: process.env.BIDDALOK_SCANNER_TLS_CERT,
+      keyPath: process.env.BIDDALOK_SCANNER_TLS_KEY,
+      source: 'env',
+    };
+  }
+  try {
+    const db = getDbInstance();
+    if (db) {
+      const row = db.prepare("SELECT value FROM system_settings WHERE key = 'mobileScannerTlsConfig'").get();
+      if (row && row.value) {
+        const parsed = JSON.parse(row.value);
+        if (parsed && parsed.enabled && parsed.certPath && parsed.keyPath) {
+          return { certPath: parsed.certPath, keyPath: parsed.keyPath, source: 'settings' };
+        }
+      }
+    }
+  } catch {}
+  return { certPath: '', keyPath: '', source: 'none' };
+}
+
 function sanitizeSessionForHost(s) {
+  const lastMs = Date.parse(s.lastActivityAt || '') || 0;
+  const isFresh = Date.now() - lastMs < 45_000;
+  const connectionHealth =
+    s.status === 'approved' ? (isFresh ? 'online' : 'stale') : 'offline';
   return {
     scannerId: s.scannerId,
     sessionId: s.sessionId,
@@ -310,6 +577,7 @@ function sanitizeSessionForHost(s) {
     operatorId: s.operatorId,
     operatorName: s.operatorName,
     status: s.status,
+    connectionHealth,
     allowedPersonTypes: s.allowedPersonTypes,
     allowedClassIds: s.allowedClassIds,
     allowedScopes: s.allowedScopes,
@@ -321,6 +589,22 @@ function sanitizeSessionForHost(s) {
     pendingCount: s.pendingCount,
     expiresAt: s.expiresAt,
   };
+}
+
+function hasRecentCrossDeviceDuplicate(db, personType, personId, dateStr, scanDateMs, duplicateWindowMin = 2) {
+  try {
+    const rows = db
+      .prepare('SELECT punchedAt FROM attendanceRawEvents WHERE personType = ? AND personId = ? AND date = ?')
+      .all(personType, personId, dateStr);
+    const windowMs = Math.max(1, Number(duplicateWindowMin) || 2) * 60_000;
+    for (const r of rows) {
+      const existingMs = Date.parse(r.punchedAt);
+      if (Number.isFinite(existingMs) && Math.abs(scanDateMs - existingMs) <= windowMs) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
 }
 
 function processSingleScanOnHost(db, session, item) {
@@ -348,8 +632,33 @@ function processSingleScanOnHost(db, session, item) {
   const m = String(validDate.getMonth() + 1).padStart(2, '0');
   const d = String(validDate.getDate()).padStart(2, '0');
   const hhmmss = validDate.toTimeString().slice(0, 8);
-  const punchedAt = `${y}-${m}-${d}T${hhmmss}`;
+  const dateStr = `${y}-${m}-${d}`;
+  const punchedAt = `${dateStr}T${hhmmss}`;
   const punchState = item.scanMode === 'in' ? 0 : item.scanMode === 'out' ? 1 : 255;
+
+  // Cross-device duplicate guard: prevent two simultaneous scanners from recording duplicate attendance
+  if (
+    hasRecentCrossDeviceDuplicate(
+      db,
+      resolved.identity.personType,
+      resolved.identity.personId,
+      dateStr,
+      validDate.getTime(),
+      2
+    )
+  ) {
+    processedEventIds.add(eventId);
+    session.duplicateScans += 1;
+    session.lastActivityAt = new Date().toISOString();
+    return {
+      ok: true,
+      eventId,
+      committed: true,
+      duplicate: true,
+      identity: resolved.identity,
+      recordedAt: punchedAt,
+    };
+  }
 
   const commitRes = persistAndDeriveBatchSqlite(
     db,
@@ -397,10 +706,13 @@ function authenticateScannerBearer(req) {
   const auth = String(req.headers['authorization'] || '');
   if (!auth.startsWith('Bearer ')) return null;
   const token = auth.slice(7).trim();
+  if (!token) return null;
   const scannerId = tokenToScannerId.get(token);
   if (!scannerId) return null;
   const session = scannerSessions.get(scannerId);
-  if (!session || session.status !== 'approved') return null;
+  if (!session || session.status !== 'approved' || !timingSafeEqualStr(session.sessionToken, token)) {
+    return null;
+  }
   if (Date.now() > new Date(session.expiresAt).getTime()) {
     session.status = 'disconnected';
     tokenToScannerId.delete(token);
@@ -411,8 +723,15 @@ function authenticateScannerBearer(req) {
 
 async function handleHttpRequest(req, res) {
   if (req.method === 'OPTIONS') {
+    const allowedOrigin = resolveAllowedCorsOrigin(req);
+    if (!allowedOrigin) {
+      res.writeHead(403, { 'X-Content-Type-Options': 'nosniff' });
+      res.end();
+      return;
+    }
     res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Origin': allowedOrigin,
+      Vary: 'Origin',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Poll-Secret',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     });
@@ -422,6 +741,27 @@ async function handleHttpRequest(req, res) {
 
   const parsedUrl = new URL(req.url || '/', `http://localhost:${bridgePort || 1}`);
   const pathname = parsedUrl.pathname;
+
+  // Serve dedicated lightweight Mobile QR Scanner UI (never the full ERP app)
+  if (
+    req.method === 'GET' &&
+    (pathname === '/' ||
+      pathname === '/mobile-scanner' ||
+      pathname === '/mobile-scanner/' ||
+      pathname === '/mobile-scanner.html')
+  ) {
+    serveMobileScannerHtml(req, res);
+    return;
+  }
+
+  // Serve strictly allow-listed static assets for the mobile scanner UI
+  if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+    if (tryServeMobileStaticAsset(req, res, pathname)) {
+      return;
+    }
+    sendJson(res, 404, { ok: false, error: 'Not found' }, req);
+    return;
+  }
 
   if (pathname === '/api/mobile-scanner/pair/request' && req.method === 'POST') {
     try {
@@ -461,9 +801,9 @@ async function handleHttpRequest(req, res) {
         expiresAt: new Date(Date.now() + SESSION_TTL_MS).toISOString(),
       };
       scannerSessions.set(scannerId, session);
-      sendJson(res, 200, { ok: true, scannerId, sessionId, pollSecret, status: 'pending_approval' });
+      sendJson(res, 200, { ok: true, scannerId, sessionId, pollSecret, status: 'pending_approval' }, req);
     } catch (err) {
-      sendJson(res, 400, { ok: false, error: err?.message || 'Bad request' });
+      sendJson(res, 400, { ok: false, error: err?.message || 'Bad request' }, req);
     }
     return;
   }
@@ -472,44 +812,49 @@ async function handleHttpRequest(req, res) {
     const scannerId = String(parsedUrl.searchParams.get('scannerId') || '');
     const pollSecret = String(req.headers['x-poll-secret'] || '');
     const session = scannerSessions.get(scannerId);
-    if (!session || !pollSecret || session.pollSecret !== pollSecret) {
-      sendJson(res, 401, { ok: false, error: 'Unauthorized status check' });
+    if (!session || !pollSecret || !timingSafeEqualStr(session.pollSecret, pollSecret)) {
+      sendJson(res, 401, { ok: false, error: 'Unauthorized status check' }, req);
       return;
     }
     const db = getDbInstance();
     const inst = db ? resolveInstitutionFromSqlite(db) : null;
-    sendJson(res, 200, {
-      ok: true,
-      scannerId: session.scannerId,
-      sessionId: session.sessionId,
-      status: session.status,
-      sessionToken: session.status === 'approved' ? session.sessionToken : undefined,
-      institutionName: inst?.nameBn || inst?.name || 'Biddalok',
-      allowedPersonTypes: session.allowedPersonTypes,
-      allowedScopes: session.allowedScopes,
-      allowedClassIds: session.allowedClassIds,
-      expiresAt: session.expiresAt,
-    });
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        scannerId: session.scannerId,
+        sessionId: session.sessionId,
+        status: session.status,
+        sessionToken: session.status === 'approved' ? session.sessionToken : undefined,
+        institutionName: inst?.nameBn || inst?.name || 'Biddalok',
+        allowedPersonTypes: session.allowedPersonTypes,
+        allowedScopes: session.allowedScopes,
+        allowedClassIds: session.allowedClassIds,
+        expiresAt: session.expiresAt,
+      },
+      req
+    );
     return;
   }
 
   if (pathname === '/api/mobile-scanner/scan' && req.method === 'POST') {
     const session = authenticateScannerBearer(req);
     if (!session) {
-      sendJson(res, 401, { ok: false, committed: false, reason: 'unauthorized_session' });
+      sendJson(res, 401, { ok: false, committed: false, reason: 'unauthorized_session' }, req);
       return;
     }
     const db = getDbInstance();
     if (!db) {
-      sendJson(res, 503, { ok: false, committed: false, reason: 'db_unavailable' });
+      sendJson(res, 503, { ok: false, committed: false, reason: 'db_unavailable' }, req);
       return;
     }
     try {
       const body = await readJsonBody(req);
       const ack = processSingleScanOnHost(db, session, body);
-      sendJson(res, ack.ok ? 200 : 422, ack);
+      sendJson(res, ack.ok ? 200 : 422, ack, req);
     } catch (err) {
-      sendJson(res, 400, { ok: false, committed: false, error: err?.message || 'Bad request' });
+      sendJson(res, 400, { ok: false, committed: false, error: err?.message || 'Bad request' }, req);
     }
     return;
   }
@@ -517,12 +862,12 @@ async function handleHttpRequest(req, res) {
   if (pathname === '/api/mobile-scanner/sync-batch' && req.method === 'POST') {
     const session = authenticateScannerBearer(req);
     if (!session) {
-      sendJson(res, 401, { ok: false, error: 'Unauthorized session' });
+      sendJson(res, 401, { ok: false, error: 'Unauthorized session' }, req);
       return;
     }
     const db = getDbInstance();
     if (!db) {
-      sendJson(res, 503, { ok: false, error: 'Database unavailable' });
+      sendJson(res, 503, { ok: false, error: 'Database unavailable' }, req);
       return;
     }
     try {
@@ -530,9 +875,9 @@ async function handleHttpRequest(req, res) {
       const items = Array.isArray(body.items) ? body.items.slice(0, 200) : [];
       const acks = items.map((item) => processSingleScanOnHost(db, session, item));
       session.pendingCount = 0;
-      sendJson(res, 200, { ok: true, acks });
+      sendJson(res, 200, { ok: true, acks }, req);
     } catch (err) {
-      sendJson(res, 400, { ok: false, error: err?.message || 'Bad request' });
+      sendJson(res, 400, { ok: false, error: err?.message || 'Bad request' }, req);
     }
     return;
   }
@@ -540,7 +885,7 @@ async function handleHttpRequest(req, res) {
   if (pathname === '/api/mobile-scanner/heartbeat' && req.method === 'POST') {
     const session = authenticateScannerBearer(req);
     if (!session) {
-      sendJson(res, 401, { ok: false, error: 'Unauthorized session' });
+      sendJson(res, 401, { ok: false, error: 'Unauthorized session' }, req);
       return;
     }
     try {
@@ -549,14 +894,30 @@ async function handleHttpRequest(req, res) {
       if (typeof body.pendingCount === 'number' && body.pendingCount >= 0) {
         session.pendingCount = Math.floor(body.pendingCount);
       }
-      sendJson(res, 200, { ok: true, status: session.status });
+      sendJson(res, 200, { ok: true, status: session.status }, req);
     } catch {
-      sendJson(res, 400, { ok: false });
+      sendJson(res, 400, { ok: false }, req);
     }
     return;
   }
 
-  sendJson(res, 404, { ok: false, error: 'Not found' });
+  if (pathname === '/api/mobile-scanner/disconnect' && req.method === 'POST') {
+    const session = authenticateScannerBearer(req);
+    if (!session) {
+      sendJson(res, 401, { ok: false, error: 'Unauthorized session' }, req);
+      return;
+    }
+    if (session.sessionToken) {
+      tokenToScannerId.delete(session.sessionToken);
+      session.sessionToken = null;
+    }
+    session.status = 'disconnected';
+    session.lastActivityAt = new Date().toISOString();
+    sendJson(res, 200, { ok: true, status: 'disconnected' }, req);
+    return;
+  }
+
+  sendJson(res, 404, { ok: false, error: 'Not found' }, req);
 }
 
 async function ensureBridgeRunning() {
@@ -564,11 +925,15 @@ async function ensureBridgeRunning() {
     return { port: bridgePort, isHttps: bridgeIsHttps };
   }
 
-  const certPath = process.env.BIDDALOK_SCANNER_TLS_CERT;
-  const keyPath = process.env.BIDDALOK_SCANNER_TLS_KEY;
-  if (certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+  const tlsCfg = resolveConfiguredTlsPaths();
+  let tlsCheck = { valid: false, configured: false };
+  if (tlsCfg.certPath && tlsCfg.keyPath) {
+    tlsCheck = validateTlsCertificateFiles(tlsCfg.certPath, tlsCfg.keyPath);
+  }
+
+  if (tlsCheck.valid) {
     bridgeServer = https.createServer(
-      { cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) },
+      { cert: fs.readFileSync(tlsCfg.certPath), key: fs.readFileSync(tlsCfg.keyPath) },
       (req, res) => { handleHttpRequest(req, res); }
     );
     bridgeIsHttps = true;
@@ -586,7 +951,7 @@ async function ensureBridgeRunning() {
     });
   });
 
-  return { port: bridgePort, isHttps: bridgeIsHttps };
+  return { port: bridgePort, isHttps: bridgeIsHttps, tlsStatus: tlsCheck };
 }
 
 async function shutdownMobileScannerServer() {
@@ -594,6 +959,7 @@ async function shutdownMobileScannerServer() {
     await new Promise((resolve) => bridgeServer.close(() => resolve()));
     bridgeServer = null;
     bridgePort = 0;
+    bridgeIsHttps = false;
   }
   pairingTokens.clear();
   tokenToScannerId.clear();
@@ -614,9 +980,17 @@ function initMobileScannerIpc() {
     return user;
   };
 
+  const requireAdminOperator = (event, token) => {
+    const user = requireAttendanceOperator(event, token);
+    if (user.role !== 'super_admin' && user.role !== 'admin') {
+      throw new Error('Forbidden: Administrator permission required to configure TLS.');
+    }
+    return user;
+  };
+
   ipcMain.handle('mobileScanner:startPairing', async (event, token, options = {}) => {
     const user = requireAttendanceOperator(event, token);
-    const { port, isHttps } = await ensureBridgeRunning();
+    const { port, isHttps, tlsStatus } = await ensureBridgeRunning();
     const localAddresses = getLocalLanAddresses();
     const primaryHost = localAddresses[0] || '127.0.0.1';
     const proto = isHttps ? 'https' : 'http';
@@ -636,8 +1010,19 @@ function initMobileScannerIpc() {
 
     const db = getDbInstance();
     const inst = db ? resolveInstitutionFromSqlite(db) : null;
-    const baseAppUrl = String(options.appBaseUrl || hostUrl).replace(/\/+$/, '');
-    const scannerUrl = `${baseAppUrl}/#/mobile-scanner?pair=${encodeURIComponent(pairingToken)}&host=${encodeURIComponent(hostUrl)}`;
+
+    let scannerUrl = `${hostUrl}/mobile-scanner?pair=${encodeURIComponent(pairingToken)}`;
+    if (options.appBaseUrl) {
+      try {
+        const validated = new URL(String(options.appBaseUrl));
+        if (validated.protocol === 'http:' || validated.protocol === 'https:') {
+          const cleanBase = validated.origin;
+          scannerUrl = `${cleanBase}/mobile-scanner?pair=${encodeURIComponent(pairingToken)}&host=${encodeURIComponent(hostUrl)}`;
+        }
+      } catch {
+        // Fallback to same-origin LAN bridge URL
+      }
+    }
 
     return {
       pairingToken,
@@ -648,8 +1033,54 @@ function initMobileScannerIpc() {
       expiresAt: new Date(expiresAt).toISOString(),
       port,
       isHttps,
+      tlsStatus,
       localAddresses,
     };
+  });
+
+  ipcMain.handle('mobileScanner:getTlsStatus', async (event, token) => {
+    requireAttendanceOperator(event, token);
+    const cfg = resolveConfiguredTlsPaths();
+    if (!cfg.certPath || !cfg.keyPath) {
+      return { configured: false, valid: false, source: 'none', isHttpsActive: bridgeIsHttps };
+    }
+    const validation = validateTlsCertificateFiles(cfg.certPath, cfg.keyPath);
+    return {
+      ...validation,
+      source: cfg.source,
+      isHttpsActive: bridgeIsHttps,
+    };
+  });
+
+  ipcMain.handle('mobileScanner:configureTls', async (event, token, payload = {}) => {
+    requireAdminOperator(event, token);
+    const db = getDbInstance();
+    if (!db) throw new Error('Database is not initialized.');
+
+    const enabled = Boolean(payload.enabled);
+    if (!enabled) {
+      db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('mobileScannerTlsConfig', ?)").run(
+        JSON.stringify({ enabled: false, certPath: '', keyPath: '', updatedAt: new Date().toISOString() })
+      );
+      await shutdownMobileScannerServer();
+      return { configured: false, valid: false, isHttpsActive: false };
+    }
+
+    const validation = validateTlsCertificateFiles(payload.certPath, payload.keyPath);
+    if (!validation.valid) {
+      throw new Error(validation.error || 'TLS certificate validation failed.');
+    }
+
+    db.prepare("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('mobileScannerTlsConfig', ?)").run(
+      JSON.stringify({
+        enabled: true,
+        certPath: validation.certPath,
+        keyPath: validation.keyPath,
+        updatedAt: new Date().toISOString(),
+      })
+    );
+    await shutdownMobileScannerServer();
+    return { ...validation, isHttpsActive: false };
   });
 
   ipcMain.handle('mobileScanner:listSessions', async (event, token) => {
@@ -715,5 +1146,8 @@ module.exports = {
     handleHttpRequest,
     resolvePersonInSqlite,
     processSingleScanOnHost,
+    validateTlsCertificateFiles,
+    resolveMobileDistDir,
+    tryServeMobileStaticAsset,
   },
 };

@@ -29,11 +29,14 @@ import {
 } from '../../../services/attendance/qrCredentialService';
 import {
   approveHostMobileScanner,
+  configureHostMobileTls,
   decodeQrFromVideoFrame,
+  getHostMobileTlsStatus,
   isDesktopMobileHostAvailable,
   listHostMobileScanners,
   revokeHostMobileScanner,
   startHostMobilePairing,
+  type MobileScannerTlsStatus,
 } from '../../../services/attendance/mobileScannerService';
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { toast } from '../../../utils/toast';
@@ -96,6 +99,11 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
   const [pairingOffer, setPairingOffer] = useState<MobilePairingOffer | null>(null);
   const [pairingBusy, setPairingBusy] = useState(false);
   const [mobileSessions, setMobileSessions] = useState<MobileScannerSessionRecord[]>([]);
+  const [showTlsConfig, setShowTlsConfig] = useState(false);
+  const [tlsStatus, setTlsStatus] = useState<MobileScannerTlsStatus | null>(null);
+  const [tlsCertPath, setTlsCertPath] = useState('');
+  const [tlsKeyPath, setTlsKeyPath] = useState('');
+  const [tlsSaving, setTlsSaving] = useState(false);
   const isDesktopHost = isDesktopMobileHostAvailable();
 
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -108,12 +116,20 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
   const refreshMobileSessions = useCallback(async () => {
     if (!isDesktopHost || !canManage) return;
     try {
-      const list = await listHostMobileScanners();
+      const [list, tls] = await Promise.all([
+        listHostMobileScanners(),
+        getHostMobileTlsStatus().catch(() => null),
+      ]);
       setMobileSessions(list);
+      if (tls) {
+        setTlsStatus(tls);
+        if (tls.certPath && !tlsCertPath) setTlsCertPath(tls.certPath);
+        if (tls.keyPath && !tlsKeyPath) setTlsKeyPath(tls.keyPath);
+      }
     } catch {
       // ignore transient poll errors
     }
-  }, [isDesktopHost, canManage]);
+  }, [isDesktopHost, canManage, tlsCertPath, tlsKeyPath]);
 
   useEffect(() => {
     if (!showPairingPanel || !isDesktopHost) return;
@@ -136,6 +152,33 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
       toast.error(err?.message || (isBn ? 'পেয়ারিং QR তৈরি করা যায়নি' : 'Failed to start mobile scanner pairing'));
     } finally {
       setPairingBusy(false);
+    }
+  };
+
+  const handleSaveTlsConfig = async (enabled: boolean) => {
+    setTlsSaving(true);
+    try {
+      const res = await configureHostMobileTls({
+        enabled,
+        certPath: tlsCertPath.trim(),
+        keyPath: tlsKeyPath.trim(),
+      });
+      setTlsStatus(res);
+      toast.success(
+        enabled
+          ? isBn
+            ? 'HTTPS সার্টিফিকেট যাচাই ও সংরক্ষণ হয়েছে — নতুন পেয়ারিং QR তৈরি করা হচ্ছে।'
+            : 'HTTPS certificate verified & saved — regenerating pairing QR.'
+          : isBn
+          ? 'HTTPS কনফিগারেশন বন্ধ করা হয়েছে।'
+          : 'HTTPS configuration disabled.'
+      );
+      setShowTlsConfig(false);
+      await handleStartMobilePairing();
+    } catch (err: any) {
+      toast.error(err?.message || (isBn ? 'TLS সার্টিফিকেট যাচাই ব্যর্থ হয়েছে' : 'TLS certificate validation failed'));
+    } finally {
+      setTlsSaving(false);
     }
   };
 
@@ -460,12 +503,81 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                       <Copy className="w-3 h-3" />
                       <span>{isBn ? 'লিংক কপি' : 'Copy Link'}</span>
                     </button>
-                    {!pairingOffer.isHttps && (
-                      <p className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded-md p-1.5 text-left">
+                    {pairingOffer.isHttps ? (
+                      <div className="text-[10px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2 py-1 text-left w-full">
                         {isBn
-                          ? 'দ্রষ্টব্য: লোকাল Wi-Fi HTTP-তে মোবাইল ব্রাউজার ক্যামেরা ব্লক করতে পারে। ক্যামেরার জন্য HTTPS (TLS) ব্যবহার করুন অথবা স্ট্যান্ডঅ্যালোন PWA / USB ইনপুট ব্যবহার করুন।'
-                          : 'Note: Mobile browsers restrict camera access on plain HTTP LAN URLs. Configure TLS (HTTPS) for LAN camera scanning, or use Standalone HTTPS PWA / USB input.'}
-                      </p>
+                          ? 'HTTPS (TLS) সক্রিয় — লাইভ ক্যামেরা ও ফটো QR স্ক্যান সমর্থিত।'
+                          : 'HTTPS (TLS) active — continuous live camera & photo QR supported.'}
+                        {tlsStatus?.isSelfSigned && (
+                          <div className="text-amber-700 mt-0.5">
+                            {isBn
+                              ? 'সতর্কতা: সেলফ-সাইনড সার্টিফিকেট — ফোনে রুট CA ইনস্টল না থাকলে ব্রাউজার ক্যামেরা ব্লক করতে পারে।'
+                              : 'Warning: Self-signed certificate — install your local CA on mobile devices for trusted browser camera access.'}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-1.5 text-left w-full space-y-1">
+                        <p>
+                          {isBn
+                            ? 'লোকাল HTTP মোড: Android/iOS ফোনে "ক্যামেরা ফটো QR স্ক্যান" ও ম্যানুয়াল ইনপুট সরাসরি কাজ করবে। লাইভ ভিডিও ক্যামেরার জন্য নিচ থেকে বিশ্বস্ত HTTPS সার্টিফিকেট যুক্ত করুন।'
+                            : 'Local HTTP mode: "Camera Photo QR Scan" & manual input work offline on Android/iOS. Configure a trusted HTTPS certificate below for continuous live camera.'}
+                        </p>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowTlsConfig((v) => !v)}
+                      className="text-[11px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                    >
+                      {showTlsConfig
+                        ? isBn
+                          ? 'HTTPS সেটিংস লুকান'
+                          : 'Hide HTTPS Settings'
+                        : isBn
+                        ? 'HTTPS (TLS) সার্টিফিকেট সেটআপ'
+                        : 'Configure Trusted HTTPS (TLS)'}
+                    </button>
+                    {showTlsConfig && (
+                      <div className="w-full text-left bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-2 text-[11px]">
+                        <div className="font-bold text-slate-800">
+                          {isBn ? 'বিশ্বস্ত LAN HTTPS সার্টিফিকেট (.crt/.pem + .key)' : 'Trusted LAN HTTPS Certificate (.crt/.pem + .key)'}
+                        </div>
+                        <input
+                          type="text"
+                          value={tlsCertPath}
+                          onChange={(e) => setTlsCertPath(e.target.value)}
+                          placeholder={isBn ? 'সার্টিফিকেট পাথ (যেমন C:\\certs\\lan.pem)' : 'Certificate path (e.g. C:\\certs\\lan.pem)'}
+                          className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono text-[10px]"
+                        />
+                        <input
+                          type="text"
+                          value={tlsKeyPath}
+                          onChange={(e) => setTlsKeyPath(e.target.value)}
+                          placeholder={isBn ? 'প্রাইভেট কী পাথ (যেমন C:\\certs\\lan-key.pem)' : 'Private key path (e.g. C:\\certs\\lan-key.pem)'}
+                          className="w-full px-2 py-1 border border-slate-300 rounded bg-white font-mono text-[10px]"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={tlsSaving || !tlsCertPath.trim() || !tlsKeyPath.trim()}
+                            onClick={() => handleSaveTlsConfig(true)}
+                            className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {isBn ? 'যাচাই ও সংরক্ষণ' : 'Validate & Enable'}
+                          </button>
+                          {tlsStatus?.configured && (
+                            <button
+                              type="button"
+                              disabled={tlsSaving}
+                              onClick={() => handleSaveTlsConfig(false)}
+                              className="px-2 py-1 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                            >
+                              {isBn ? 'বন্ধ করুন' : 'Disable'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     )}
                   </div>
                 )}
@@ -484,7 +596,9 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                     </div>
                   ) : (
                     <div className="divide-y divide-slate-100">
-                      {mobileSessions.map((s) => (
+                      {mobileSessions.map((s) => {
+                        const health = (s as any).connectionHealth as string | undefined;
+                        return (
                         <div key={s.scannerId} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                           <div>
                             <div className="font-bold text-slate-900 flex items-center gap-1.5">
@@ -500,6 +614,17 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                               >
                                 {s.status}
                               </span>
+                              {s.status === 'approved' && health && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                    health === 'online'
+                                      ? 'bg-sky-50 text-sky-700'
+                                      : 'bg-amber-50 text-amber-700'
+                                  }`}
+                                >
+                                  {health === 'online' ? (isBn ? 'সক্রিয়' : 'Live') : isBn ? 'সংযোগ দুর্বল' : 'Stale'}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-slate-500">
                               {isBn ? 'সফল স্ক্যান' : 'Scans'}: {s.successfulScans} • {isBn ? 'পেন্ডিং' : 'Pending'}: {s.pendingCount} •{' '}
@@ -528,7 +653,8 @@ export const QrAttendanceScannerPanel: React.FC<QrAttendanceScannerPanelProps> =
                             )}
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

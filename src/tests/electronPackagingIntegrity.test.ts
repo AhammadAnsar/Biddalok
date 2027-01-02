@@ -89,6 +89,10 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
       path.join(appDir, 'dist', 'index.html'),
       `<!doctype html><html><head><script type="module" src="./assets/index-ok.js"></script><link rel="stylesheet" href="./assets/missing.css"></head></html>`
     );
+    fs.writeFileSync(
+      path.join(appDir, 'dist', 'mobile-scanner.html'),
+      `<!doctype html><html><head><script type="module" src="./assets/index-ok.js"></script></head></html>`
+    );
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
@@ -117,6 +121,10 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
       path.join(appDir, 'dist', 'index.html'),
       `<!doctype html><html><head><script type="module" src="./assets/index-ok.js"></script></head></html>`
     );
+    fs.writeFileSync(
+      path.join(appDir, 'dist', 'mobile-scanner.html'),
+      `<!doctype html><html><head><script type="module" src="./assets/index-ok.js"></script></head></html>`
+    );
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
@@ -136,7 +144,7 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     expect(() => verifyAppAsar(asarPath)).toThrow(/sharedAttendanceRules\.cjs/);
   });
 
-  it('verifyAppAsar passes when app.asar contains dist/index.html, all referenced assets, and Electron + attendance runtime scripts', async () => {
+  it('verifyAppAsar passes when app.asar contains dist/index.html, dist/mobile-scanner.html, all referenced assets, and Electron + attendance runtime scripts', async () => {
     const appDir = path.join(tempDir, 'valid-app');
     fs.mkdirSync(path.join(appDir, 'dist', 'assets'), { recursive: true });
     fs.mkdirSync(path.join(appDir, 'electron'), { recursive: true });
@@ -147,8 +155,13 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
       path.join(appDir, 'dist', 'index.html'),
       `<!doctype html><html><head><script type="module" src="./assets/index-ok.js"></script><link rel="stylesheet" href="./assets/index-ok.css"></head></html>`
     );
+    fs.writeFileSync(
+      path.join(appDir, 'dist', 'mobile-scanner.html'),
+      `<!doctype html><html><head><script type="module" src="./assets/mobile-ok.js"></script></head></html>`
+    );
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.css'), 'body{}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'mobile-ok.js'), 'console.log(2);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'database.cjs'), '');
@@ -166,7 +179,7 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     await asar.createPackage(appDir, asarPath);
 
     const summary = verifyAppAsar(asarPath);
-    expect(summary.referencedAssets).toBe(2);
-    expect(summary.distAssetCount).toBe(2);
+    expect(summary.referencedAssets).toBe(3);
+    expect(summary.distAssetCount).toBe(3);
   });
 });

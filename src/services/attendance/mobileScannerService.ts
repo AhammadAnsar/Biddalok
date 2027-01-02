@@ -82,6 +82,64 @@ export async function decodeQrFromVideoFrame(
   return decoded?.data ? String(decoded.data) : null;
 }
 
+/**
+ * Validates that a host URL is a well-formed http/https origin.
+ * Rejects javascript:, file:, data:, or malformed host strings.
+ */
+export function validateHostOrigin(rawUrl: string): string | null {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Offline Camera-Photo QR Decoder (supported fallback mode on Android Chrome & iOS Safari
+ * when running over plain LAN HTTP where browsers block continuous getUserMedia camera streams).
+ * Uses bundled jsQR over a multi-scale offscreen canvas — zero internet or external API needed.
+ */
+export async function decodeQrFromImageFile(file: File): Promise<string | null> {
+  if (!file) return null;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to load captured image'));
+      el.src = objectUrl;
+    });
+
+    const maxSizes = [1200, 720, 480];
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+
+    for (const maxDim of maxSizes) {
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || img.width || 1, img.naturalHeight || img.height || 1));
+      const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+      const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const decoded = jsQR(imgData.data, imgData.width, imgData.height, {
+        inversionAttempts: 'attemptBoth',
+      });
+      if (decoded?.data) return String(decoded.data);
+    }
+    return null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 let memoryPendingQueue: MobileQueuedScan[] = [];
 
 // ============================================================================
@@ -316,10 +374,10 @@ export async function syncConnectedMobileQueue(
   };
 }
 
-export async function sendMobileHeartbeat(
+export async function sendMobileHeartbeatStatus(
   session: StoredConnectedScannerSession,
   pendingCount: number
-): Promise<boolean> {
+): Promise<{ ok: boolean; unauthorized?: boolean }> {
   try {
     const base = session.hostUrl.replace(/\/+$/, '');
     const resp = await fetch(`${base}/api/mobile-scanner/heartbeat`, {
@@ -330,9 +388,38 @@ export async function sendMobileHeartbeat(
       },
       body: JSON.stringify({ pendingCount }),
     });
-    return resp.ok;
+    if (resp.status === 401) return { ok: false, unauthorized: true };
+    return { ok: resp.ok };
   } catch {
-    return false;
+    return { ok: false };
+  }
+}
+
+export async function sendMobileHeartbeat(
+  session: StoredConnectedScannerSession,
+  pendingCount: number
+): Promise<boolean> {
+  const res = await sendMobileHeartbeatStatus(session, pendingCount);
+  return res.ok;
+}
+
+export async function disconnectConnectedMobileSession(
+  session: StoredConnectedScannerSession
+): Promise<void> {
+  try {
+    const base = session.hostUrl.replace(/\/+$/, '');
+    await fetch(`${base}/api/mobile-scanner/disconnect`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.sessionToken}`,
+      },
+      body: '{}',
+    });
+  } catch {
+    // Clear local session even if host is unreachable
+  } finally {
+    saveStoredConnectedSession(null);
   }
 }
 
@@ -399,4 +486,40 @@ export async function stopHostMobileServer(): Promise<void> {
   const api = getDesktopMobileScannerApi();
   if (!api) return;
   await api.stopServer(getHostToken());
+}
+
+export interface MobileScannerTlsStatus {
+  configured: boolean;
+  valid: boolean;
+  source?: 'env' | 'settings' | 'none';
+  isHttpsActive?: boolean;
+  certPath?: string;
+  keyPath?: string;
+  subject?: string;
+  issuer?: string;
+  subjectAltName?: string;
+  validFrom?: string;
+  validTo?: string;
+  isSelfSigned?: boolean;
+  error?: string;
+}
+
+export async function getHostMobileTlsStatus(): Promise<MobileScannerTlsStatus | null> {
+  assertPermission('attendance:manage');
+  const api = getDesktopMobileScannerApi();
+  if (!api || typeof api.getTlsStatus !== 'function') return null;
+  return api.getTlsStatus(getHostToken());
+}
+
+export async function configureHostMobileTls(payload: {
+  enabled: boolean;
+  certPath?: string;
+  keyPath?: string;
+}): Promise<MobileScannerTlsStatus> {
+  assertPermission('attendance:devices');
+  const api = getDesktopMobileScannerApi();
+  if (!api || typeof api.configureTls !== 'function') {
+    throw new Error('TLS configuration requires Biddalok Desktop.');
+  }
+  return api.configureTls(getHostToken(), payload);
 }

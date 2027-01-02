@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   CloudOff,
   Flashlight,
+  Image as ImageIcon,
   Keyboard,
   RefreshCw,
   ShieldCheck,
@@ -29,7 +30,9 @@ import type {
   MobileVerifiedIdentity,
 } from '../../types';
 import {
+  decodeQrFromImageFile,
   decodeQrFromVideoFrame,
+  disconnectConnectedMobileSession,
   enqueueMobileScan,
   generateMobileEventId,
   loadMobilePendingQueue,
@@ -37,10 +40,11 @@ import {
   pollMobilePairingStatus,
   requestMobilePairing,
   saveStoredConnectedSession,
-  sendMobileHeartbeat,
+  sendMobileHeartbeatStatus,
   submitConnectedMobileScan,
   submitStandaloneMobileScan,
   syncConnectedMobileQueue,
+  validateHostOrigin,
   type StoredConnectedScannerSession,
 } from '../../services/attendance/mobileScannerService';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
@@ -84,11 +88,17 @@ export const MobileQrScannerPage: React.FC = () => {
   const location = useLocation();
   const { language, institution, students, staff, academicClasses, academicSections } = useAppStore();
   const { isAuthenticated, currentUser } = useAuthStore();
-  const isBn = language !== 'en';
+  const [localLang, setLocalLang] = useState<'bn' | 'en'>(() => (language === 'en' ? 'en' : 'bn'));
+  const isBn = localLang !== 'en';
 
-  const searchParams = new URLSearchParams(location.search);
-  const pairTokenParam = searchParams.get('pair') || '';
-  const hostUrlParam = searchParams.get('host') || '';
+  const routerParams = new URLSearchParams(location.search);
+  const windowParams =
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+  const pairTokenParam = routerParams.get('pair') || windowParams.get('pair') || '';
+  const rawHostParam = routerParams.get('host') || windowParams.get('host') || '';
+  const hostUrlParam =
+    validateHostOrigin(rawHostParam) ||
+    (pairTokenParam && typeof window !== 'undefined' ? validateHostOrigin(window.location.origin) || '' : '');
 
   const [connectedSession, setConnectedSession] = useState<StoredConnectedScannerSession | null>(() =>
     loadStoredConnectedSession()
@@ -97,7 +107,10 @@ export const MobileQrScannerPage: React.FC = () => {
     pairTokenParam && hostUrlParam ? 'requesting' : 'idle'
   );
   const [pairingError, setPairingError] = useState<string | null>(null);
-  const [deviceName, setDeviceName] = useState(() => {
+  const [hostReachable, setHostReachable] = useState(true);
+  const [photoDecoding, setPhotoDecoding] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const [deviceName] = useState(() => {
     const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
     if (/iPhone|iPad/i.test(ua)) return 'iOS Scanner';
     if (/Android/i.test(ua)) return 'Android Scanner';
@@ -167,14 +180,41 @@ export const MobileQrScannerPage: React.FC = () => {
     };
   }, [connectedSession]);
 
-  // Periodic heartbeat in connected mode
+  // Periodic revocation-aware heartbeat & pending queue reconciliation in connected mode
   useEffect(() => {
     if (!connectedSession) return;
+    let active = true;
+    const runBeat = async () => {
+      const res = await sendMobileHeartbeatStatus(connectedSession, loadMobilePendingQueue().length);
+      if (!active) return;
+      if (res.unauthorized) {
+        saveStoredConnectedSession(null);
+        setConnectedSession(null);
+        setPairingState('error');
+        setPairingError(
+          isBn
+            ? 'ডেস্কটপ হোস্ট থেকে এই স্ক্যানার সেশন বিচ্ছিন্ন বা বাতিল করা হয়েছে। নতুন পেয়ারিং QR স্ক্যান করুন।'
+            : 'This scanner session was revoked or expired by the desktop host. Scan a new pairing QR.'
+        );
+        return;
+      }
+      setHostReachable(res.ok);
+      if (res.ok && loadMobilePendingQueue().length > 0) {
+        syncConnectedMobileQueue(connectedSession)
+          .then(() => {
+            if (active) setPendingQueue(loadMobilePendingQueue());
+          })
+          .catch(() => {});
+      }
+    };
     const timer = window.setInterval(() => {
-      sendMobileHeartbeat(connectedSession, loadMobilePendingQueue().length).catch(() => {});
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [connectedSession]);
+      void runBeat();
+    }, 12000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [connectedSession, isBn]);
 
   // Handle incoming pairing link (?pair=...&host=...)
   useEffect(() => {
@@ -502,17 +542,53 @@ export const MobileQrScannerPage: React.FC = () => {
     }
   };
 
-  const handleDisconnectHost = () => {
+  const handleDisconnectHost = async () => {
     stopCamera();
-    saveStoredConnectedSession(null);
+    if (connectedSession) {
+      await disconnectConnectedMobileSession(connectedSession);
+    } else {
+      saveStoredConnectedSession(null);
+    }
     setConnectedSession(null);
     setPairingState('idle');
+  };
+
+  const handlePhotoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPhotoDecoding(true);
+    setCameraError(null);
+    try {
+      const decoded = await decodeQrFromImageFile(file);
+      if (!decoded) {
+        if (soundEnabled) playScannerTone('error');
+        triggerVibration('error');
+        setCameraError(
+          isBn
+            ? 'ছবিতে কোনো QR কোড শনাক্ত করা যায়নি। পরিষ্কার আলোতে কার্ডের QR-এর কাছাকাছি ছবি তুলুন।'
+            : 'No QR code detected in photo. Hold the camera closer to the ID card QR in good lighting.'
+        );
+        return;
+      }
+      await handleDecodedPayload(decoded);
+    } catch {
+      setCameraError(
+        isBn
+          ? 'ছবি থেকে QR কোড পড়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+          : 'Could not decode QR from captured photo. Please try again.'
+      );
+    } finally {
+      setPhotoDecoding(false);
+    }
   };
 
   const activeInstTitle =
     connectedSession?.institutionName ||
     (isBn ? institution?.nameBn || institution?.name : institution?.name || institution?.nameBn) ||
     'বিদ্যালোক';
+
+  const effectiveConnected = isOnline && (!isConnectedMode || hostReachable);
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
@@ -525,12 +601,12 @@ export const MobileQrScannerPage: React.FC = () => {
           <div className="min-w-0">
             <div className="text-sm font-bold truncate">{activeInstTitle}</div>
             <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-              <span>{isConnectedMode ? (isBn ? 'ডেস্কটপ সংযুক্ত মোড' : 'Desktop Connected') : isBn ? 'স্ট্যান্ডঅ্যালোন স্ক্যানার' : 'Standalone Scanner'}</span>
+              <span>{isConnectedMode ? (isBn ? 'ডেস্কটপ সংযুক্ত' : 'Desktop Connected') : isBn ? 'স্ট্যান্ডঅ্যালোন' : 'Standalone'}</span>
               <span>•</span>
-              {isOnline ? (
-                <span className="text-emerald-400 inline-flex items-center gap-0.5"><Wifi className="w-3 h-3" /> {isBn ? 'অনলাইন' : 'Online'}</span>
+              {effectiveConnected ? (
+                <span className="text-emerald-400 inline-flex items-center gap-0.5"><Wifi className="w-3 h-3" /> {isBn ? 'সংযুক্ত' : 'Connected'}</span>
               ) : (
-                <span className="text-amber-400 inline-flex items-center gap-0.5"><WifiOff className="w-3 h-3" /> {isBn ? 'অফলাইন' : 'Offline'}</span>
+                <span className="text-amber-400 inline-flex items-center gap-0.5"><WifiOff className="w-3 h-3" /> {isBn ? 'অফলাইন / কিউ মোড' : 'Offline / Queue'}</span>
               )}
             </div>
           </div>
@@ -549,6 +625,14 @@ export const MobileQrScannerPage: React.FC = () => {
               {syncingQueue && <RefreshCw className="w-3 h-3 animate-spin" />}
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setLocalLang((l) => (l === 'bn' ? 'en' : 'bn'))}
+            className="px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-bold cursor-pointer"
+            aria-label="Switch Language"
+          >
+            {isBn ? 'EN' : 'বাং'}
+          </button>
           <button
             type="button"
             onClick={() => setSoundEnabled((v) => !v)}
@@ -586,9 +670,16 @@ export const MobileQrScannerPage: React.FC = () => {
         )}
 
         {pairingState === 'error' && pairingError && (
-          <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 p-3 text-xs text-rose-200 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
-            <span>{pairingError}</span>
+          <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 p-3 text-xs text-rose-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+            <div>
+              <div className="font-semibold">{pairingError}</div>
+              <div className="text-[11px] text-rose-200/80 mt-0.5">
+                {isBn
+                  ? 'ডেস্কটপ Attendance Studio → QR স্ক্যানার থেকে "নতুন পেয়ারিং QR" তৈরি করে পুনরায় স্ক্যান করুন।'
+                  : 'Generate a fresh pairing QR from Desktop Attendance Studio → QR Scanner and scan again.'}
+              </div>
+            </div>
           </div>
         )}
 
@@ -628,6 +719,16 @@ export const MobileQrScannerPage: React.FC = () => {
           </select>
         </div>
 
+        {/* Hidden Native Camera Photo Input (Offline Fallback on HTTP LAN for Android Chrome & iOS Safari) */}
+        <input
+          ref={photoInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          onChange={handlePhotoFileSelected}
+          className="hidden"
+        />
+
         {/* Camera Viewfinder */}
         <div className="relative rounded-2xl overflow-hidden bg-slate-900 border border-slate-800 aspect-[4/3] flex items-center justify-center">
           <video ref={videoRef} playsInline muted className={`w-full h-full object-cover ${cameraActive ? '' : 'hidden'}`} />
@@ -636,19 +737,48 @@ export const MobileQrScannerPage: React.FC = () => {
           {!cameraActive && (
             <div className="text-center p-5 space-y-3">
               <Camera className="w-10 h-10 text-slate-500 mx-auto" />
-              <div className="text-xs text-slate-400">
-                {isBn
-                  ? 'আইডি কার্ডের QR কোড স্ক্যান করতে ক্যামেরা চালু করুন (কোনো ভিডিও রেকর্ড বা আপলোড করা হয় না)।'
-                  : 'Start rear camera to scan ID card QR codes (no video is ever recorded or uploaded).'}
+              <div className="text-xs text-slate-300 max-w-sm mx-auto">
+                {isSecure
+                  ? isBn
+                    ? 'লাইভ ক্যামেরা চালু করে আইডি কার্ডের QR স্ক্যান করুন (কোনো ভিডিও রেকর্ড বা আপলোড হয় না)।'
+                    : 'Start live camera to scan ID card QR codes (no video is ever recorded or uploaded).'
+                  : isBn
+                  ? 'লোকাল HTTP সংযোগে মোবাইল ব্রাউজার লাইভ ভিডিও ক্যামেরা বন্ধ রাখে। নিচের "ক্যামেরা ফটো QR স্ক্যান" (ফটো মোড) ব্যবহার করুন অথবা ডেস্কটপে বিশ্বস্ত HTTPS সার্টিফিকেট যুক্ত করুন।'
+                  : 'Mobile browsers block continuous live camera over plain LAN HTTP. Use "Camera Photo QR Scan" (photo capture mode) below, or configure a trusted HTTPS certificate on the desktop host.'}
               </div>
-              <button
-                type="button"
-                onClick={() => startCamera('environment')}
-                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
-              >
-                <Camera className="w-4 h-4" />
-                <span>{isBn ? 'ক্যামেরা চালু করুন' : 'Start Camera'}</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {isSecure && (
+                  <button
+                    type="button"
+                    onClick={() => startCamera('environment')}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4" />
+                    <span>{isBn ? 'লাইভ ক্যামেরা চালু করুন' : 'Start Live Camera'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={photoDecoding}
+                  onClick={() => photoInputRef.current?.click()}
+                  className={`px-4 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 ${
+                    isSecure
+                      ? 'bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100'
+                      : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                  }`}
+                >
+                  <ImageIcon className="w-4 h-4" />
+                  <span>
+                    {photoDecoding
+                      ? isBn
+                        ? 'QR পড়া হচ্ছে...'
+                        : 'Decoding QR...'
+                      : isBn
+                      ? 'ক্যামেরা ফটো QR স্ক্যান (ফটো মোড)'
+                      : 'Camera Photo QR Scan (Photo Mode)'}
+                  </span>
+                </button>
+              </div>
             </div>
           )}
 

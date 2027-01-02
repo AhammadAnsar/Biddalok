@@ -48,7 +48,9 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'mobileScanner:listSessions',
   'mobileScanner:approveSession',
   'mobileScanner:revokeSession',
-  'mobileScanner:stopServer'
+  'mobileScanner:stopServer',
+  'mobileScanner:getTlsStatus',
+  'mobileScanner:configureTls'
 ]);
 
 const ALLOWED_LISTEN_CHANNELS = new Set([
@@ -132,6 +134,8 @@ contextBridge.exposeInMainWorld('desktopApi', {
     approveSession: (token, scannerId, scope) => safeInvoke('mobileScanner:approveSession', token, scannerId, scope),
     revokeSession: (token, scannerId) => safeInvoke('mobileScanner:revokeSession', token, scannerId),
     stopServer: (token) => safeInvoke('mobileScanner:stopServer', token),
+    getTlsStatus: (token) => safeInvoke('mobileScanner:getTlsStatus', token),
+    configureTls: (token, payload) => safeInvoke('mobileScanner:configureTls', token, payload),
   },
   server: {
     getLanStatus: () => safeInvoke('server:get-lan-status'),
