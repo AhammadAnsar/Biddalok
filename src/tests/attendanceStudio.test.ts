@@ -30,6 +30,7 @@ import {
   processAttendanceSmsOutbox,
 } from '../services/attendance/attendanceSmsService';
 import type { AttendanceRawEvent, StaffMember, Student } from '../types';
+import { formatLiveAttendanceNotification } from '../components/attendance/AttendanceLiveNotificationFeed';
 
 const requireCjs = createRequire(import.meta.url);
 
@@ -247,11 +248,12 @@ describe('Biddalok Attendance Studio — Rules, Ingestion, Security, SMS Outbox 
         enrollmentStatus: 'enrolled',
       });
 
-      const today = getLocalDateString();
+      // Use a deterministic working day (Monday) so test never flakes on Fri/Sat weekly holidays
+      const workDay = '2026-06-15';
       const batch = [
-        { deviceId: dev.id, deviceUserId: '2606001', punchedAt: `${today}T09:04:00`, punchState: 0 },
-        { deviceId: dev.id, deviceUserId: '2606001', punchedAt: `${today}T15:55:00`, punchState: 1 },
-        { deviceId: dev.id, deviceUserId: '999999', punchedAt: `${today}T09:10:00`, punchState: 0 }, // unknown
+        { deviceId: dev.id, deviceUserId: '2606001', punchedAt: `${workDay}T09:04:00`, punchState: 0 },
+        { deviceId: dev.id, deviceUserId: '2606001', punchedAt: `${workDay}T15:55:00`, punchState: 1 },
+        { deviceId: dev.id, deviceUserId: '999999', punchedAt: `${workDay}T09:10:00`, punchState: 0 }, // unknown
       ];
 
       const first = await ingestRawEventsAndDeriveDaily(batch, {
@@ -272,7 +274,7 @@ describe('Biddalok Attendance Studio — Rules, Ingestion, Security, SMS Outbox 
       expect(second.inserted).toHaveLength(0);
       expect(second.duplicates).toBe(3);
 
-      const daily = await dexieDb.studentAttendance.where('date').equals(today).toArray();
+      const daily = await dexieDb.studentAttendance.where('date').equals(workDay).toArray();
       expect(daily).toHaveLength(1);
       expect(daily[0].status).toBe('present');
       expect(daily[0].inTime).toBe('09:04');
@@ -285,9 +287,10 @@ describe('Biddalok Attendance Studio — Rules, Ingestion, Security, SMS Outbox 
       // Monthly register report computes percentage dynamically
       const report = await buildMonthlyRegisterReport({
         personType: 'student',
-        yearMonth: today.slice(0, 7),
+        yearMonth: workDay.slice(0, 7),
         students: [sampleStudent],
         staff: [sampleStaff],
+        now: new Date(2026, 5, 15, 17, 0, 0),
       });
       expect(report.rows).toHaveLength(1);
       expect(report.rows[0].presentDays).toBe(1);
@@ -1034,6 +1037,246 @@ describe('Biddalok Attendance Studio — Rules, Ingestion, Security, SMS Outbox 
       await sup.stopManual();
     });
   });
+
+  // =========================================================================
+  // Suite 7: Manual Retry Join, Reused Device ID (999901) Protection,
+  //          Live Notifications Phrasing & Large-Dataset Class Report Speed
+  // =========================================================================
+  describe('7. Retry Join, Reused Device ID Guard, Live Notifications & Class Report Performance', () => {
+    it('joins an in-flight connection attempt on manual retry instead of racing concurrent connects', async () => {
+      const { DeviceSupervisor } = requireCjs(path.join(process.cwd(), 'electron/attendanceDeviceManager.cjs'));
+
+      let connectCalls = 0;
+      let dbRow: any = {
+        id: 'dev_join_test',
+        vendor: 'zkteco_tcp',
+        host: '192.168.0.201',
+        port: 4370,
+        serialNumber: 'SN_JOIN',
+        status: 'disconnected',
+        isEnabled: true,
+      };
+
+      class SlowConnectAdapter {
+        async connect() {
+          connectCalls++;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        async getDeviceInfo() {
+          return {
+            serialNumber: 'SN_JOIN',
+            model: 'K50-A',
+            firmware: 'Ver 6.60',
+            totalUsersOnDevice: 19,
+            totalFingersOnDevice: 18,
+            totalLogsOnDevice: 1199,
+            clockOffsetSec: 0,
+            deviceTimeIso: new Date().toISOString(),
+          };
+        }
+        async startLiveCapture() {}
+        async readSizes() {
+          return { users: 19, fingers: 18, records: 1199 };
+        }
+        async disconnect() {}
+      }
+
+      const sup = new DeviceSupervisor('dev_join_test', {
+        getDeviceRow: () => ({ ...dbRow }),
+        updateDeviceInDb: (_id: string, patch: any) => {
+          dbRow = { ...dbRow, ...patch };
+          return dbRow;
+        },
+        getAdapterClass: () => SlowConnectAdapter,
+        loadDeviceCommKey: () => '0',
+        syncDeviceLogs: async () => ({ ok: true, totalOnDevice: 1199 }),
+        emitToRenderer: () => {},
+        keepaliveIntervalMs: 60_000,
+      });
+
+      // Fire 3 concurrent manual startLive() calls -> must share the exact same in-flight connect!
+      const [r1, r2, r3] = await Promise.all([
+        sup.startLive({ resetRetry: true }),
+        sup.startLive({ resetRetry: true }),
+        sup.startLive({ resetRetry: true }),
+      ]);
+      expect(connectCalls).toBe(1);
+      expect(r1?.id).toBe('dev_join_test');
+      expect(r2?.id).toBe('dev_join_test');
+      expect(r3?.id).toBe('dev_join_test');
+      await sup.stopManual();
+    });
+
+    it('prevents reused device ID (999901) from misattributing historical punches recorded before effectiveFrom', () => {
+      const { persistAndDeriveBatchSqlite } = requireCjs(path.join(process.cwd(), 'electron/attendanceDerivation.cjs'));
+      const memDb = new Database(':memory:');
+      memDb.exec(`
+        CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE attendanceShifts (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE holidays (id TEXT PRIMARY KEY, date TEXT, type TEXT, rawJson TEXT);
+        CREATE TABLE leaveRequests (id TEXT PRIMARY KEY, staffId TEXT, startDate TEXT, endDate TEXT, status TEXT, rawJson TEXT);
+        CREATE TABLE attendanceDeviceUsers (id TEXT PRIMARY KEY, deviceId TEXT, personType TEXT, personId TEXT, deviceUid INTEGER, deviceUserId TEXT, displayName TEXT, isDeviceAdmin INTEGER, enrollmentStatus TEXT, createdAt TEXT, updatedAt TEXT, rawJson TEXT);
+        CREATE TABLE attendanceRawEvents (id TEXT PRIMARY KEY, idempotencyKey TEXT UNIQUE, deviceId TEXT, deviceSerial TEXT, deviceUserId TEXT, personType TEXT, personId TEXT, date TEXT, punchedAt TEXT, punchState INTEGER, verifyMode INTEGER, source TEXT, hostReceivedAt TEXT, createdAt TEXT, rawJson TEXT);
+        CREATE TABLE students (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE enrollments (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE staff (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE studentAttendance (id TEXT PRIMARY KEY, studentId TEXT, classId TEXT, sectionId TEXT, date TEXT, status TEXT, note TEXT, createdAt TEXT, updatedAt TEXT, recordedBy TEXT, rawJson TEXT);
+        CREATE TABLE staffAttendance (id TEXT PRIMARY KEY, staffId TEXT, date TEXT, status TEXT, rawJson TEXT);
+        CREATE TABLE messageQueue (id TEXT PRIMARY KEY, recipientId TEXT, status TEXT, createdAt TEXT, rawJson TEXT);
+      `);
+
+      memDb.prepare('INSERT INTO students (id, rawJson) VALUES (?, ?)').run(
+        'stu_new_owner',
+        JSON.stringify({ id: 'stu_new_owner', name: 'New Student', classId: 'cls_6', sectionId: 'sec_a', status: 'active' })
+      );
+      // Old test ID 999901 reassigned to stu_new_owner effective 2026-12-30T10:00:00
+      memDb.prepare(
+        'INSERT INTO attendanceDeviceUsers (id, deviceId, personType, personId, deviceUid, deviceUserId, displayName, isDeviceAdmin, enrollmentStatus, createdAt, updatedAt, rawJson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(
+        'dm_reuse',
+        'dev_reuse',
+        'student',
+        'stu_new_owner',
+        20,
+        '999901',
+        'New Student',
+        0,
+        'uploaded',
+        '2026-12-30T10:00:00',
+        '2026-12-30T10:00:00',
+        JSON.stringify({ effectiveFrom: '2026-12-30T10:00:00' })
+      );
+
+      const res = persistAndDeriveBatchSqlite(
+        memDb,
+        { id: 'dev_reuse', serialNumber: 'SN1', clockOffsetSec: 0 },
+        [
+          { userId: '999901', punchedAt: '2026-12-28T09:00:00', punchState: 0, verifyMode: 1 }, // OLD punch -> MUST NOT be attributed to stu_new_owner!
+          { userId: '999901', punchedAt: '2026-12-30T10:05:00', punchState: 0, verifyMode: 1 }, // NEW punch -> MUST be attributed!
+        ],
+        'biometric_sync',
+        { isHistoricalSync: true }
+      );
+
+      expect(res.unknownUserCount).toBe(1);
+      const attDates = (memDb.prepare('SELECT date FROM studentAttendance WHERE studentId = ?').all('stu_new_owner') as any[]).map((r) => r.date);
+      expect(attDates).toEqual(['2026-12-30']);
+      memDb.close();
+    });
+
+    it('formats natural Bengali/English live attendance notifications and never falsely claims departure on ambiguous punches', () => {
+      const staffMember: StaffMember = {
+        id: 'stf_ansar',
+        name: 'Ansar Ahammad',
+        nameBn: 'আনসার আহাম্মদ',
+        designation: 'Teacher',
+        designationBn: 'শিক্ষক',
+        subject: 'আইসিটি',
+      } as any;
+      const student: Student = {
+        id: 'stu_nusrat',
+        name: 'Nusrat Jahan',
+        nameBn: 'নুসরাত জাহান',
+        classId: 'cls_6',
+        sectionId: 'sec_ka',
+        roll: '01',
+      } as any;
+      const classes = [{ id: 'cls_6', name: 'Class 6', nameBn: '৬ষ্ঠ শ্রেণি' }] as any;
+      const sections = [{ id: 'sec_ka', name: 'A', nameBn: 'ক শাখা' }] as any;
+
+      const staffOutBn = formatLiveAttendanceNotification(
+        {
+          eventId: 'e1',
+          idempotencyKey: 'k1',
+          personType: 'staff',
+          personId: 'stf_ansar',
+          date: '2026-12-30',
+          punchedAt: '2026-12-30T17:00:00',
+          verifiedAction: 'out',
+        },
+        { isBn: true, students: [student], staff: [staffMember], classes, sections }
+      );
+      expect(staffOutBn.message).toBe('আনসার আহাম্মদ, শিক্ষক (আইসিটি), বিকাল ০৫:০০ টায় বিদ্যালয় থেকে বের হলেন।');
+
+      const stuInBn = formatLiveAttendanceNotification(
+        {
+          eventId: 'e2',
+          idempotencyKey: 'k2',
+          personType: 'student',
+          personId: 'stu_nusrat',
+          date: '2026-12-30',
+          punchedAt: '2026-12-30T08:58:00',
+          verifiedAction: 'in',
+        },
+        { isBn: true, students: [student], staff: [staffMember], classes, sections }
+      );
+      expect(stuInBn.message).toBe('নুসরাত জাহান (৬ষ্ঠ শ্রেণি, ক শাখা, রোল ০১), সকাল ০৮:৫৮ টায় বিদ্যালয়ে প্রবেশ করলেন।');
+
+      const ambiguousBn = formatLiveAttendanceNotification(
+        {
+          eventId: 'e3',
+          idempotencyKey: 'k3',
+          personType: 'staff',
+          personId: 'stf_ansar',
+          date: '2026-12-30',
+          punchedAt: '2026-12-30T13:15:00',
+          verifiedAction: 'punch',
+        },
+        { isBn: true, students: [student], staff: [staffMember], classes, sections }
+      );
+      expect(ambiguousBn.message).not.toContain('বের হলেন');
+      expect(ambiguousBn.message).toContain('হাজিরা নিবন্ধিত হয়েছে');
+    });
+
+    it('benchmarks class-wise monthly register performance on synthetic 1,000-student / 20,000-record dataset', async () => {
+      const students: Student[] = [];
+      const records: any[] = [];
+      for (let i = 0; i < 1000; i++) {
+        const cls = `cls_${(i % 10) + 1}`;
+        const id = `stu_perf_${i}`;
+        students.push({
+          id,
+          studentId: `26${String(i).padStart(5, '0')}`,
+          name: `Student ${i}`,
+          nameBn: `শিক্ষার্থী ${i}`,
+          roll: String((i % 100) + 1),
+          classId: cls,
+          sectionId: 'sec_a',
+          status: 'active',
+        } as any);
+        // 20 attendance days per student = 20,000 daily records
+        for (let d = 1; d <= 20; d++) {
+          const ds = `2026-11-${String(d).padStart(2, '0')}`;
+          records.push({
+            id: `sa_${id}_${ds}`,
+            studentId: id,
+            classId: cls,
+            sectionId: 'sec_a',
+            date: ds,
+            status: d % 10 === 0 ? 'absent' : 'present',
+            createdAt: ds,
+            updatedAt: ds,
+          });
+        }
+      }
+      await dexieDb.studentAttendance.bulkPut(records);
+
+      const t0 = performance.now();
+      const clsReport = await buildMonthlyRegisterReport({
+        personType: 'student',
+        yearMonth: '2026-11',
+        students,
+        staff: [],
+        classId: 'cls_6',
+        now: new Date(2026, 10, 30),
+      });
+      const elapsedMs = Math.round(performance.now() - t0);
+
+      expect(clsReport.rows).toHaveLength(100);
+      expect(elapsedMs).toBeLessThan(3000);
+    });
+  });
 });
+
 
 

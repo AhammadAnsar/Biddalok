@@ -33,6 +33,11 @@ import {
   defaultUnions,
   LocationItem,
 } from '../constants/bdLocations';
+import {
+  migrateAcademicClassesWithCodes,
+  sortAcademicSessionsDesc,
+  sortAdmissionYearsDesc,
+} from '../utils/academicOrdering';
 
 export type StartupStage = 'open' | 'migrate' | 'reconcile' | 'hydrate' | 'ready' | 'error';
 
@@ -139,6 +144,21 @@ class Orchestrator {
       const persistedInstitution = await DatabaseProvider.getSettings('institution');
       if (persistedInstitution && (persistedInstitution.name || persistedInstitution.nameBn || persistedInstitution.eiin)) {
         patch.institution = { ...currentStore.institution, ...persistedInstitution };
+        const storeInst = currentStore.institution;
+        const storageLostConfirmedProfile =
+          storeInst?.institutionProfileConfirmed === true &&
+          Boolean(storeInst?.institutionType && storeInst?.institutionSubtype) &&
+          (!persistedInstitution.institutionType || !persistedInstitution.institutionSubtype);
+        if (storageLostConfirmedProfile) {
+          patch.institution = {
+            ...patch.institution,
+            institutionType: storeInst.institutionType,
+            institutionSubtype: storeInst.institutionSubtype,
+            institutionProfileConfirmed: true,
+            institutionProfileConfirmedAt: storeInst.institutionProfileConfirmedAt,
+          };
+          DatabaseProvider.saveSettings('institution', patch.institution).catch(() => {});
+        }
       }
 
       const persistedAuthorityLogos = await DatabaseProvider.getSettings('authorityLogos');
@@ -208,12 +228,31 @@ class Orchestrator {
           return seedRows;
         };
 
-        patch.academicClasses = await hydrateCanonicalAcademicTable(
+        const persistedRetiredCodes = await DatabaseProvider.getSettings('retiredClassCodes');
+        const retiredClassCodes: string[] = Array.isArray(persistedRetiredCodes)
+          ? persistedRetiredCodes.filter((c: unknown): c is string => typeof c === 'string')
+          : currentStore.retiredClassCodes || [];
+        patch.retiredClassCodes = retiredClassCodes;
+
+        const rawAcademicClasses = await hydrateCanonicalAcademicTable(
           'academicClasses',
           dexieData.academicClasses,
           currentStore.academicClasses,
           defaultClasses
         );
+        const migratedClasses = migrateAcademicClassesWithCodes(rawAcademicClasses, {
+          institutionType: (patch.institution || currentStore.institution)?.institutionType,
+          retiredCodes: retiredClassCodes,
+        });
+        patch.academicClasses = migratedClasses.classes;
+        if (migratedClasses.changed) {
+          try {
+            await DatabaseProvider.replaceAll('academicClasses', migratedClasses.classes);
+          } catch {
+            // Deferred if pre-login RBAC blocks write
+          }
+        }
+
         patch.academicGroups = await hydrateCanonicalAcademicTable(
           'academicGroups',
           dexieData.academicGroups,
@@ -226,17 +265,21 @@ class Orchestrator {
           currentStore.academicSections,
           defaultSections
         );
-        patch.academicSessions = await hydrateCanonicalAcademicTable(
-          'academicSessions',
-          dexieData.academicSessions,
-          currentStore.academicSessions,
-          defaultSessions
+        patch.academicSessions = sortAcademicSessionsDesc(
+          await hydrateCanonicalAcademicTable(
+            'academicSessions',
+            dexieData.academicSessions,
+            currentStore.academicSessions,
+            defaultSessions
+          )
         );
-        patch.admissionYears = await hydrateCanonicalAcademicTable(
-          'admissionYears',
-          dexieData.admissionYears,
-          currentStore.admissionYears,
-          defaultAdmissionYears
+        patch.admissionYears = sortAdmissionYearsDesc(
+          await hydrateCanonicalAcademicTable(
+            'admissionYears',
+            dexieData.admissionYears,
+            currentStore.admissionYears,
+            defaultAdmissionYears
+          )
         );
 
         if (Array.isArray(dexieData.issuedTestimonials) && dexieData.issuedTestimonials.length > 0) {
@@ -520,6 +563,34 @@ class Orchestrator {
 
     // 3. Common institutional settings & master lookups strictly from SQLite system_settings
     await this.hydrateCommonSettings(patch, currentStore);
+
+    // 3.5 Deterministic canonical class-code migration & master-data ordering (SQLite)
+    try {
+      const persistedRetired = await DatabaseProvider.getSettings('retiredClassCodes');
+      const retiredCodes: string[] = Array.isArray(persistedRetired)
+        ? persistedRetired.filter((c: unknown): c is string => typeof c === 'string')
+        : currentStore.retiredClassCodes || [];
+      patch.retiredClassCodes = retiredCodes;
+
+      if (Array.isArray(patch.academicClasses) && patch.academicClasses.length > 0) {
+        const migrated = migrateAcademicClassesWithCodes(patch.academicClasses, {
+          institutionType: (patch.institution || currentStore.institution)?.institutionType,
+          retiredCodes,
+        });
+        patch.academicClasses = migrated.classes;
+        if (migrated.changed) {
+          await DatabaseProvider.replaceAll('academicClasses', migrated.classes);
+        }
+      }
+      if (Array.isArray(patch.academicSessions) && patch.academicSessions.length > 0) {
+        patch.academicSessions = sortAcademicSessionsDesc(patch.academicSessions);
+      }
+      if (Array.isArray(patch.admissionYears) && patch.admissionYears.length > 0) {
+        patch.admissionYears = sortAdmissionYearsDesc(patch.admissionYears);
+      }
+    } catch (e) {
+      console.warn('[PostLoginHydrate] Academic master ordering/code migration note:', e);
+    }
 
     if (Object.keys(patch).length > 0) {
       useAppStore.setState(patch);

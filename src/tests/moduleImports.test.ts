@@ -56,6 +56,11 @@ describe('Page Modules Import & Integrity Verification', () => {
     expect(mod.default).toBeDefined();
   });
 
+  it('imports AdmissionSelectionPage successfully', async () => {
+    const mod = await import('../pages/students/AdmissionSelectionPage');
+    expect(mod.default).toBeDefined();
+  });
+
   it('imports ClassAndSection successfully', async () => {
     const mod = await import('../pages/ClassAndSection');
     expect(mod.default).toBeDefined();

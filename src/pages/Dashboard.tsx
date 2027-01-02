@@ -16,7 +16,9 @@ import {
   FileCheck,
   BarChart3,
   PieChart as PieChartIcon,
-  Settings
+  Settings,
+  AlertTriangle,
+  Wallet
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { useAuthStore } from '../store/useAuthStore';
@@ -26,6 +28,13 @@ import { PieDonutChart, VerticalBarChart } from '../components/ui/DataCharts';
 import { isActiveStudent } from '../utils/studentStatus';
 import { findClass } from '../utils/academicRelations';
 import { toBengaliNumber, getBengaliClassName } from '../utils/bengaliUtils';
+import {
+  examResultMatchesAcademicContext,
+  financialTransactionMatchesAcademicContext,
+  resolveDashboardAcademicContext,
+  sortAcademicClasses,
+  studentMatchesAcademicContext,
+} from '../utils/academicOrdering';
 import {
   studentHasRevenueScholarshipFacility,
   studentHasStipendFacility
@@ -39,6 +48,9 @@ const Dashboard: React.FC = () => {
     examTerms,
     academicClasses,
     academicSections,
+    admissionYears,
+    academicSessions,
+    financialTransactions,
     staff,
     institution,
     designationPermissions
@@ -109,16 +121,32 @@ const Dashboard: React.FC = () => {
     day: 'numeric'
   });
 
-  // Real database-driven institutional analytics
+  // Authoritative default Admission Year & Academic Session from Academic → Class & Section
+  const dashboardContext = useMemo(
+    () =>
+      resolveDashboardAcademicContext({
+        admissionYears: admissionYears || [],
+        academicSessions: academicSessions || [],
+        language,
+      }),
+    [admissionYears, academicSessions, language]
+  );
+
+  // Real database-driven institutional analytics (scoped to active default year/session where applicable)
   const analytics = useMemo(() => {
-    const activeStudents = (students || []).filter(isActiveStudent);
+    const contextActiveStudents = (students || []).filter(
+      (st) =>
+        isActiveStudent(st) &&
+        studentMatchesAcademicContext(st, dashboardContext, academicSessions || [])
+    );
+
     let maleCount = 0;
     let femaleCount = 0;
     let otherGenderCount = 0;
     let stipendCount = 0;
     let scholarshipCount = 0;
 
-    activeStudents.forEach((st) => {
+    contextActiveStudents.forEach((st) => {
       const g = String(st.gender || '').trim().toLowerCase();
       if (g === 'female' || g === 'girl' || g === 'ছাত্রী' || g === 'নারী' || g === 'f') {
         femaleCount += 1;
@@ -132,12 +160,13 @@ const Dashboard: React.FC = () => {
       if (studentHasRevenueScholarshipFacility(st)) scholarshipCount += 1;
     });
 
-    const configuredClasses = [...(academicClasses || [])]
-      .filter((c) => c.status !== 'inactive')
-      .sort((a, b) => (a.orderIndex || 0) - (b.orderIndex || 0));
+    // Canonical class ordering across the entire ERP
+    const configuredClasses = sortAcademicClasses(
+      (academicClasses || []).filter((c) => c.status !== 'inactive')
+    );
 
     const classBars = configuredClasses.map((cls) => {
-      const matching = activeStudents.filter((st) => {
+      const matching = contextActiveStudents.filter((st) => {
         const resolved = findClass(st.classId || st.class, academicClasses);
         return resolved?.id === cls.id || resolved?.name === cls.name;
       });
@@ -153,7 +182,7 @@ const Dashboard: React.FC = () => {
       return {
         id: cls.id,
         label: shortLabel,
-        hint: isBn ? cls.nameBn || cls.name : cls.name,
+        hint: `${cls.code ? `[${cls.code}] ` : ''}${isBn ? cls.nameBn || cls.name : cls.name}`,
         value: matching.length,
         secondaryValue: girls,
         color: '#4f46e5',
@@ -161,31 +190,62 @@ const Dashboard: React.FC = () => {
       };
     });
 
+    const contextExamResults = (examResults || []).filter((r) =>
+      examResultMatchesAcademicContext(r, dashboardContext)
+    );
+
+    const contextTransactions = (financialTransactions || []).filter((tx) =>
+      financialTransactionMatchesAcademicContext(tx, dashboardContext)
+    );
+    let totalIncome = 0;
+    let totalExpense = 0;
+    for (const tx of contextTransactions) {
+      const amt = Number(tx.amount) || 0;
+      if (tx.type === 'income') totalIncome += amt;
+      else if (tx.type === 'expense') totalExpense += amt;
+    }
+
+    // Global institution-level metrics
     const activeStaff = (staff || []).filter(
       (s) => !s.status || s.status === 'active' || s.status === 'on_leave'
     );
 
     return {
-      totalActive: activeStudents.length,
+      totalActive: contextActiveStudents.length,
       maleCount,
       femaleCount,
       otherGenderCount,
       stipendCount,
       scholarshipCount,
       femalePct:
-        activeStudents.length > 0
-          ? Math.round((femaleCount / activeStudents.length) * 100)
+        contextActiveStudents.length > 0
+          ? Math.round((femaleCount / contextActiveStudents.length) * 100)
           : 0,
       classBars,
       totalClasses: configuredClasses.length,
       totalSections: (academicSections || []).length,
       activeStaffCount: activeStaff.length,
       totalStaffCount: (staff || []).length,
-      examRecordsCount: (examResults || []).length,
+      examRecordsCount: contextExamResults.length,
       examTermsCount: (examTerms || []).length,
-      recentStudents: activeStudents.slice(0, 6)
+      totalIncome,
+      totalExpense,
+      netBalance: totalIncome - totalExpense,
+      transactionCount: contextTransactions.length,
+      recentStudents: contextActiveStudents.slice(0, 6)
     };
-  }, [students, academicClasses, academicSections, staff, examResults, examTerms, isBn]);
+  }, [
+    students,
+    academicClasses,
+    academicSections,
+    academicSessions,
+    dashboardContext,
+    staff,
+    examResults,
+    examTerms,
+    financialTransactions,
+    isBn
+  ]);
 
   const kpiItems: KpiStripItem[] = useMemo(() => {
     const raw: (KpiStripItem & { requiredPath: string })[] = [
@@ -236,6 +296,20 @@ const Dashboard: React.FC = () => {
         accentClass: 'bg-teal-50 text-teal-600 dark:bg-teal-950/70 dark:text-teal-400',
         to: '/exam',
         requiredPath: '/exam'
+      },
+      {
+        id: 'kpi_finance',
+        label: isBn ? 'আর্থিক আয় (নির্বাচিত বর্ষ)' : 'Income (Active Context)',
+        value: isBn
+          ? `৳${toBengaliNumber(analytics.totalIncome.toLocaleString('en-US'))}`
+          : `৳${analytics.totalIncome.toLocaleString('en-US')}`,
+        sublabel: isBn
+          ? `ব্যয় ৳${toBengaliNumber(analytics.totalExpense.toLocaleString('en-US'))} • ${toBengaliNumber(analytics.transactionCount)}টি লেনদেন`
+          : `Expense ৳${analytics.totalExpense.toLocaleString('en-US')} • ${analytics.transactionCount} txns`,
+        icon: Wallet,
+        accentClass: 'bg-sky-50 text-sky-600 dark:bg-sky-950/70 dark:text-sky-400',
+        to: '/finance',
+        requiredPath: '/finance'
       }
     ];
 
@@ -298,14 +372,45 @@ const Dashboard: React.FC = () => {
               <CheckCircle2 className="w-3 h-3" />
               <span>{isBn ? BN_DICT['offline_safe'] : EN_DICT['offline_safe']}</span>
             </span>
+            {dashboardContext.hasValidYearDefault && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold border border-indigo-200/80 dark:border-indigo-800/70 tabular-nums">
+                <Calendar className="w-3 h-3" />
+                <span>
+                  {isBn
+                    ? `ভর্তি সাল: ${dashboardContext.admissionYearLabel}`
+                    : `Admission Year: ${dashboardContext.admissionYearLabel}`}
+                </span>
+              </span>
+            )}
+            {dashboardContext.hasValidSessionDefault && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 text-[11px] font-semibold border border-sky-200/80 dark:border-sky-800/70 tabular-nums">
+                <BookOpen className="w-3 h-3" />
+                <span>
+                  {isBn
+                    ? `সেশন: ${dashboardContext.sessionLabel}`
+                    : `Session: ${dashboardContext.sessionLabel}`}
+                </span>
+              </span>
+            )}
           </div>
-          <p className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          <p className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             <Calendar className="w-3.5 h-3.5 text-slate-400" />
             <span>{currentDate}</span>
             {institution?.eiin && (
               <>
                 <span className="text-slate-300 dark:text-slate-600">•</span>
                 <span className="font-mono">EIIN: {institution.eiin}</span>
+              </>
+            )}
+            {hasAccess('/academic/class-section') && dashboardContext.hasValidDefaults && (
+              <>
+                <span className="text-slate-300 dark:text-slate-600">•</span>
+                <Link
+                  to="/academic/class-section"
+                  className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                >
+                  {isBn ? 'ডিফল্ট বর্ষ/সেশন পরিবর্তন' : 'Change default year/session'}
+                </Link>
               </>
             )}
           </p>
@@ -332,6 +437,39 @@ const Dashboard: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Clear Setup Instruction when Default Admission Year or Academic Session is missing/ambiguous */}
+      {!dashboardContext.hasValidDefaults && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/40 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="text-xs sm:text-sm font-bold text-amber-950 dark:text-amber-100">
+                {isBn
+                  ? 'ডিফল্ট ভর্তি সাল অথবা একাডেমিক সেশন নির্ধারিত নেই'
+                  : 'Default Admission Year or Academic Session is not configured'}
+              </p>
+              <p className="text-xs text-amber-800 dark:text-amber-200/90">
+                {isBn
+                  ? 'সঠিক শিক্ষাবর্ষভিত্তিক শিক্ষার্থী, ফলাফল ও আর্থিক সারসংক্ষেপ দেখার জন্য একাডেমিক → শ্রেণি ও শাখা থেকে ঠিক একটি ডিফল্ট ভর্তি সাল এবং একটি ডিফল্ট একাডেমিক সেশন নির্ধারণ করুন।'
+                  : 'To display accurate year/session-scoped students, results, and financial summaries, set exactly one default Admission Year and one default Academic Session in Academic → Class & Section.'}
+              </p>
+            </div>
+          </div>
+          {hasAccess('/academic/class-section') && (
+            <Link
+              to="/academic/class-section"
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>{isBn ? 'শ্রেণি ও শাখা সেটআপ করুন' : 'Configure Defaults'}</span>
+            </Link>
+          )}
+        </div>
+      )}
 
       {/* Unified Kestrel Segmented KPI Strip */}
       <KpiStrip items={kpiItems} />
@@ -513,13 +651,17 @@ const Dashboard: React.FC = () => {
                         </div>
                       </td>
                       <td className="px-3 py-2 text-slate-700 dark:text-slate-300 font-medium">
-                        {student.class || '—'}
+                        {(() => {
+                          const clsObj = findClass(student.classId || student.class, academicClasses);
+                          if (clsObj) return isBn ? clsObj.nameBn || clsObj.name : clsObj.name;
+                          return student.class || '—';
+                        })()}
                       </td>
                       <td className="px-4 py-2 text-right">
                         <span className="text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded">
                           {isBn
-                            ? toBengaliNumber(student.session || '2026')
-                            : student.session || '2026'}
+                            ? toBengaliNumber(student.session || dashboardContext.sessionName || '—')
+                            : student.session || dashboardContext.sessionName || '—'}
                         </span>
                       </td>
                     </tr>

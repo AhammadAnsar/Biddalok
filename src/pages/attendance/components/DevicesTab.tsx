@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -17,12 +17,14 @@ import {
 } from 'lucide-react';
 import type {
   AcademicClass,
+  AttendanceDeviceConnectionStatus,
   AttendanceDeviceRecord,
   AttendanceDeviceUserMap,
   AttendancePersonType,
   AttendanceRawEvent,
   DeviceConnectionTestResult,
   DeviceEnrollResult,
+  DeviceUserSummary,
   StaffMember,
   Student,
 } from '../../../types';
@@ -33,6 +35,7 @@ import {
   enrollDeviceUserFinger,
   fetchDeviceUsersFromTerminal,
   reconcileUnmappedTerminalUser,
+  removeUnmappedDeviceUser,
   removeUserFromDeviceOnly,
   saveAttendanceDevice,
   syncAttendanceDeviceClock,
@@ -43,6 +46,46 @@ import {
 import { toBengaliNumber } from '../../../utils/bengaliUtils';
 import { isActiveStudent } from '../../../utils/studentStatus';
 import { toast } from '../../../utils/toast';
+
+export function formatDeviceStatusBadge(status: AttendanceDeviceConnectionStatus, isBn: boolean): { label: string; cls: string } {
+  switch (status) {
+    case 'connected':
+      return {
+        label: isBn ? 'সংযুক্ত' : 'Connected',
+        cls: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+      };
+    case 'connecting':
+      return {
+        label: isBn ? 'সংযোগ হচ্ছে...' : 'Connecting',
+        cls: 'bg-sky-50 text-sky-700 border border-sky-200',
+      };
+    case 'syncing':
+      return {
+        label: isBn ? 'সিঙ্ক হচ্ছে...' : 'Syncing',
+        cls: 'bg-indigo-50 text-indigo-700 border border-indigo-200',
+      };
+    case 'reconnecting':
+      return {
+        label: isBn ? 'পুনঃসংযোগ হচ্ছে...' : 'Reconnecting',
+        cls: 'bg-amber-50 text-amber-700 border border-amber-200',
+      };
+    case 'offline':
+      return {
+        label: isBn ? 'অফলাইন' : 'Offline',
+        cls: 'bg-rose-50 text-rose-700 border border-rose-200',
+      };
+    case 'error':
+      return {
+        label: isBn ? 'ত্রুটি' : 'Error',
+        cls: 'bg-rose-50 text-rose-700 border border-rose-200',
+      };
+    default:
+      return {
+        label: isBn ? 'বিচ্ছিন্ন' : 'Disconnected',
+        cls: 'bg-slate-100 text-slate-600 border border-slate-200',
+      };
+  }
+}
 
 function allocateStableTerminalId(
   rawPrimaryId: string | undefined,
@@ -89,6 +132,17 @@ interface DevicesTabProps {
 
 const PAGE_SIZE = 25;
 
+interface UnifiedTerminalUserRow {
+  key: string;
+  deviceUserId: string;
+  deviceUid: number;
+  terminalName: string;
+  isAdmin: boolean;
+  presentOnTerminal: boolean;
+  mapping?: AttendanceDeviceUserMap;
+  unmappedPunchCount: number;
+}
+
 export const DevicesTab: React.FC<DevicesTabProps> = ({
   isBn,
   isDesktop,
@@ -114,7 +168,7 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
   const [testResult, setTestResult] = useState<DeviceConnectionTestResult | null>(null);
   const [savingDevice, setSavingDevice] = useState(false);
 
-  // Selected Device & Mapping State
+  // Selected Device & Upload State
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(devices[0]?.id || '');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [personTab, setPersonTab] = useState<AttendancePersonType>('student');
@@ -128,13 +182,41 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
     result: DeviceEnrollResult;
   } | null>(null);
 
-  // Unmapped User Reconciliation State
+  // Complete Unified Terminal User Directory State
+  const [terminalUsers, setTerminalUsers] = useState<DeviceUserSummary[]>([]);
+  const [loadingTerminalUsers, setLoadingTerminalUsers] = useState(false);
+  const [dirSearch, setDirSearch] = useState('');
+  const [dirFilter, setDirFilter] = useState<'all' | 'mapped' | 'unmapped' | 'admin'>('all');
+  const [dirPage, setDirPage] = useState(0);
   const [reconcileTargetId, setReconcileTargetId] = useState<Record<string, string>>({});
 
   const activeDevice = useMemo(
     () => devices.find((d) => d.id === selectedDeviceId) || devices[0] || null,
     [devices, selectedDeviceId]
   );
+
+  const loadTerminalUsers = async (devId: string, silent = false) => {
+    if (!isDesktop || !devId) return;
+    setLoadingTerminalUsers(true);
+    try {
+      const res = await fetchDeviceUsersFromTerminal(devId);
+      setTerminalUsers(res.users || []);
+    } catch (err: any) {
+      if (!silent) {
+        toast.error(err?.message || (isBn ? 'টার্মিনাল ইউজার লোড ব্যর্থ হয়েছে।' : 'Failed to load terminal users.'));
+      }
+    } finally {
+      setLoadingTerminalUsers(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeDevice?.id && isDesktop && canManageDevices) {
+      loadTerminalUsers(activeDevice.id, true);
+    } else {
+      setTerminalUsers([]);
+    }
+  }, [activeDevice?.id, isDesktop, canManageDevices]);
 
   const activeMappings = useMemo(
     () => (activeDevice ? mappings.filter((m) => m.deviceId === activeDevice.id) : []),
@@ -146,21 +228,99 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
     [activeMappings]
   );
 
-  const unmappedDeviceUserIds = useMemo(() => {
-    if (!activeDevice) return [];
-    const mappedIds = new Set(activeMappings.map((m) => m.deviceUserId));
+  const unmappedPunchCounts = useMemo(() => {
     const counts = new Map<string, number>();
+    if (!activeDevice) return counts;
     for (const ev of recentEvents) {
-      if (ev.deviceId === activeDevice.id && ev.personType === 'unknown' && !mappedIds.has(ev.deviceUserId)) {
+      if (ev.deviceId === activeDevice.id && ev.personType === 'unknown') {
         counts.set(ev.deviceUserId, (counts.get(ev.deviceUserId) || 0) + 1);
       }
     }
-    return Array.from(counts.entries()).map(([deviceUserId, count]) => ({ deviceUserId, count }));
-  }, [activeDevice, activeMappings, recentEvents]);
+    return counts;
+  }, [activeDevice, recentEvents]);
+
+  const unifiedDirectoryRows = useMemo<UnifiedTerminalUserRow[]>(() => {
+    const byUserId = new Map<string, UnifiedTerminalUserRow>();
+    const mapByUserId = new Map(activeMappings.map((m) => [String(m.deviceUserId), m]));
+
+    // 1. All actual physical terminal users (mapped, unmapped, protected admins)
+    for (const tu of terminalUsers) {
+      const uidStr = String(tu.userId);
+      const mapping = mapByUserId.get(uidStr);
+      byUserId.set(uidStr, {
+        key: `term_${tu.uid}_${uidStr}`,
+        deviceUserId: uidStr,
+        deviceUid: tu.uid,
+        terminalName: tu.name || mapping?.displayName || uidStr,
+        isAdmin: Boolean(tu.isAdmin || mapping?.isDeviceAdmin),
+        presentOnTerminal: true,
+        mapping,
+        unmappedPunchCount: unmappedPunchCounts.get(uidStr) || 0,
+      });
+    }
+
+    // 2. Any canonical mappings not yet read back (e.g. offline/web view)
+    for (const m of activeMappings) {
+      const uidStr = String(m.deviceUserId);
+      if (!byUserId.has(uidStr)) {
+        byUserId.set(uidStr, {
+          key: `map_${m.id}`,
+          deviceUserId: uidStr,
+          deviceUid: m.deviceUid,
+          terminalName: m.displayName,
+          isAdmin: Boolean(m.isDeviceAdmin),
+          presentOnTerminal: false,
+          mapping: m,
+          unmappedPunchCount: 0,
+        });
+      }
+    }
+
+    // 3. Any unmapped IDs seen in recent raw punches not currently on terminal
+    for (const [uidStr, cnt] of unmappedPunchCounts.entries()) {
+      if (!byUserId.has(uidStr)) {
+        byUserId.set(uidStr, {
+          key: `raw_${uidStr}`,
+          deviceUserId: uidStr,
+          deviceUid: 0,
+          terminalName: isBn ? 'অশনাক্ত পাঞ্চ আইডি' : 'Unmapped Punch ID',
+          isAdmin: false,
+          presentOnTerminal: false,
+          mapping: undefined,
+          unmappedPunchCount: cnt,
+        });
+      }
+    }
+
+    const q = dirSearch.trim().toLowerCase();
+    return Array.from(byUserId.values())
+      .filter((row) => {
+        if (dirFilter === 'mapped' && !row.mapping) return false;
+        if (dirFilter === 'unmapped' && (row.mapping || row.isAdmin)) return false;
+        if (dirFilter === 'admin' && !row.isAdmin) return false;
+        if (!q) return true;
+        return (
+          row.deviceUserId.toLowerCase().includes(q) ||
+          row.terminalName.toLowerCase().includes(q) ||
+          (row.mapping?.displayName || '').toLowerCase().includes(q) ||
+          String(row.deviceUid).includes(q)
+        );
+      })
+      .sort((a, b) => Number(b.isAdmin) - Number(a.isAdmin) || a.deviceUid - b.deviceUid || a.deviceUserId.localeCompare(b.deviceUserId));
+  }, [terminalUsers, activeMappings, unmappedPunchCounts, dirSearch, dirFilter, isBn]);
+
+  const dirTotalPages = Math.max(1, Math.ceil(unifiedDirectoryRows.length / PAGE_SIZE));
+  const pagedDirectoryRows = useMemo(
+    () => unifiedDirectoryRows.slice(dirPage * PAGE_SIZE, (dirPage + 1) * PAGE_SIZE),
+    [unifiedDirectoryRows, dirPage]
+  );
 
   const candidatePeople = useMemo(() => {
     const q = personSearch.trim().toLowerCase();
-    const usedIds = new Set(activeMappings.map((m) => m.deviceUserId));
+    const usedIds = new Set([
+      ...activeMappings.map((m) => m.deviceUserId),
+      ...terminalUsers.map((u) => String(u.userId)),
+    ]);
 
     if (personTab === 'student') {
       return students
@@ -454,6 +614,9 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
     setBusyAction(`verify_${dev.id}`);
     try {
       const res = await fetchDeviceUsersFromTerminal(dev.id);
+      if (activeDevice?.id === dev.id) {
+        setTerminalUsers(res.users || []);
+      }
       await onRefresh();
       toast.success(
         isBn
@@ -474,15 +637,50 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
     }
     const ok = window.confirm(
       isBn
-        ? `শুধুমাত্র বায়োমেট্রিক ডিভাইস থেকে "${mapping.displayName}" (ID: ${mapping.deviceUserId}) মুছে ফেলতে চান? বিদ্যালোকের শিক্ষার্থী/স্টাফ প্রোফাইল ও পূর্বের হাজিরা সম্পূর্ণ নিরাপদ থাকবে।`
-        : `Remove "${mapping.displayName}" (ID: ${mapping.deviceUserId}) from the biometric terminal ONLY? Their Biddalok profile and historical attendance will remain intact.`
+        ? `শুধুমাত্র বায়োমেট্রিক ডিভাইস থেকে "${mapping.displayName}" (UID: ${mapping.deviceUid}, ID: ${mapping.deviceUserId}) মুছে ফেলতে চান? বিদ্যালোকের শিক্ষার্থী/স্টাফ প্রোফাইল ও পূর্বের হাজিরা সম্পূর্ণ নিরাপদ থাকবে।`
+        : `Remove "${mapping.displayName}" (UID: ${mapping.deviceUid}, ID: ${mapping.deviceUserId}) from the biometric terminal ONLY? Their Biddalok profile and historical attendance will remain intact.`
     );
     if (!ok) return;
     setBusyAction(`del_${mapping.id}`);
     try {
       await removeUserFromDeviceOnly(mapping);
       await onRefresh();
+      if (activeDevice) await loadTerminalUsers(activeDevice.id, true);
       toast.success(isBn ? 'ডিভাইস থেকে ব্যবহারকারী অপসারণ করা হয়েছে।' : 'Removed user from terminal.');
+    } catch (err: any) {
+      toast.error(err?.message || 'Delete failed');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDeleteUnmappedTerminalUser = async (row: UnifiedTerminalUserRow) => {
+    if (!activeDevice) return;
+    if (row.isAdmin) {
+      toast.error(isBn ? 'সুরক্ষিত ডিভাইস অ্যাডমিন মুছা যাবে না।' : 'Protected device admin cannot be deleted.');
+      return;
+    }
+    if (!row.deviceUid) {
+      toast.error(isBn ? 'ডিভাইস থেকে মুছতে আগে রিফ্রেশ করে UID যাচাই করুন।' : 'Refresh terminal directory to verify UID before deleting.');
+      return;
+    }
+    const ok = window.confirm(
+      isBn
+        ? `বায়োমেট্রিক টার্মিনাল থেকে অম্যাপড ইউজার "${row.terminalName}" (UID: ${row.deviceUid}, ID: ${row.deviceUserId}) মুছে ফেলতে চান? পূর্বের হাজিরা রেকর্ড সংরক্ষিত থাকবে।`
+        : `Delete unmapped terminal user "${row.terminalName}" (UID: ${row.deviceUid}, ID: ${row.deviceUserId}) from the terminal ONLY? Historical attendance logs will remain intact.`
+    );
+    if (!ok) return;
+    setBusyAction(`del_unmapped_${row.deviceUserId}`);
+    try {
+      await removeUnmappedDeviceUser({
+        deviceId: activeDevice.id,
+        deviceUid: row.deviceUid,
+        deviceUserId: row.deviceUserId,
+        isAdmin: row.isAdmin,
+      });
+      await onRefresh();
+      await loadTerminalUsers(activeDevice.id, true);
+      toast.success(isBn ? 'টার্মিনাল থেকে ইউজার মুছে ফেলা হয়েছে।' : 'Deleted user from terminal.');
     } catch (err: any) {
       toast.error(err?.message || 'Delete failed');
     } finally {
@@ -679,17 +877,14 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
                     </div>
                   </div>
                 </div>
-                <span
-                  className={`px-2 py-0.5 text-xs font-medium rounded-full ${
-                    dev.status === 'connected'
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : dev.status === 'error'
-                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                      : 'bg-slate-100 text-slate-600 border border-slate-200'
-                  }`}
-                >
-                  {dev.status}
-                </span>
+                {(() => {
+                  const badge = formatDeviceStatusBadge(dev.status, isBn);
+                  return (
+                    <span className={`px-2 py-0.5 text-xs font-medium rounded-full ${badge.cls}`}>
+                      {badge.label}
+                    </span>
+                  );
+                })()}
               </div>
 
               <div className="mt-3 grid grid-cols-3 gap-2 text-xs bg-slate-50 rounded-lg p-2.5">
@@ -727,8 +922,8 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
                         onClick={() => handleToggleConnect(dev)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
                       >
-                        {dev.status === 'connected' ? <WifiOff className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
-                        {dev.status === 'connected' ? (isBn ? 'বিচ্ছিন্ন' : 'Disconnect') : isBn ? 'সংযুক্ত করুন' : 'Connect'}
+                        {dev.status === 'connected' || dev.status === 'syncing' ? <WifiOff className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
+                        {dev.status === 'connected' || dev.status === 'syncing' ? (isBn ? 'বিচ্ছিন্ন' : 'Disconnect') : isBn ? 'সংযুক্ত করুন' : 'Connect'}
                       </button>
                       <button
                         type="button"
@@ -772,62 +967,6 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
           );
         })}
       </div>
-
-      {/* Unmapped Terminal User Reconciliation Panel */}
-      {activeDevice && canManageDevices && unmappedDeviceUserIds.length > 0 && (
-        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
-          <div className="text-sm font-semibold text-amber-950">
-            {isBn
-              ? `অশনাক্ত টার্মিনাল ইউজার সমন্বয় (${fmt(unmappedDeviceUserIds.length)}টি আইডি)`
-              : `Unmapped Terminal User Reconciliation (${unmappedDeviceUserIds.length} IDs)`}
-          </div>
-          <p className="text-xs text-amber-900">
-            {isBn
-              ? 'নিচের টার্মিনাল আইডিগুলো বিদ্যমান শিক্ষার্থী বা স্টাফের সাথে যুক্ত করুন। পূর্বের পাঞ্চগুলো নিরাপদে পুনঃপ্রক্রিয়াকরণ হবে (কোনো ঐতিহাসিক SMS পাঠানো হবে না)।'
-              : 'Link these terminal IDs to existing student or staff profiles. Historical punches will be reprocessed safely without sending historical SMS.'}
-          </p>
-          <div className="space-y-2">
-            {unmappedDeviceUserIds.map((u) => (
-              <div key={u.deviceUserId} className="bg-white border border-amber-200 rounded-lg p-2.5 flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs font-semibold text-slate-900 min-w-[100px]">
-                  ID: {u.deviceUserId} ({fmt(u.count)})
-                </span>
-                <select
-                  value={reconcileTargetId[u.deviceUserId] || ''}
-                  onChange={(e) =>
-                    setReconcileTargetId((prev) => ({ ...prev, [u.deviceUserId]: e.target.value }))
-                  }
-                  className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
-                >
-                  <option value="">{isBn ? 'বিদ্যমান ব্যক্তি নির্বাচন করুন...' : 'Select existing person...'}</option>
-                  <optgroup label={isBn ? 'শিক্ষার্থী' : 'Students'}>
-                    {students.filter(isActiveStudent).map((s) => (
-                      <option key={s.id} value={`student|${s.id}`}>
-                        {isBn ? s.nameBn || s.name : s.name} ({s.studentId || s.roll})
-                      </option>
-                    ))}
-                  </optgroup>
-                  <optgroup label={isBn ? 'শিক্ষক ও কর্মচারী' : 'Teachers & Staff'}>
-                    {staff.map((st) => (
-                      <option key={st.id} value={`staff|${st.id}`}>
-                        {isBn ? st.nameBn || st.name : st.name} ({st.customStaffId || st.pdsId || 'Staff'})
-                      </option>
-                    ))}
-                  </optgroup>
-                </select>
-                <button
-                  type="button"
-                  disabled={busyAction === `rec_${u.deviceUserId}`}
-                  onClick={() => handleReconcileUnmapped(u.deviceUserId)}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {isBn ? 'যুক্ত ও সিঙ্ক' : 'Link & Reprocess'}
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Guided On-Device Enrollment Notice when Remote Enroll is Unsupported */}
       {enrollGuidance && (
@@ -995,71 +1134,230 @@ export const DevicesTab: React.FC<DevicesTabProps> = ({
             )}
           </div>
 
-          {/* Right: Mapped Device Users & Enrollment Actions */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+          {/* Right: Complete Unified Terminal User Directory (ALL Actual Device Users) */}
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h4 className="text-sm font-semibold text-slate-900">
-                  {isBn ? 'ম্যাপকৃত টার্মিনাল ইউজার' : 'Mapped Terminal Users'}
+                  {isBn ? 'টার্মিনাল ইউজার ডিরেক্টরি (সকল ইউজার)' : 'Terminal User Directory (All Users)'}
                 </h4>
                 <p className="text-xs text-slate-500">
-                  {fmt(activeMappings.length)} {isBn ? 'জন সংযুক্ত' : 'mapped'}
+                  {fmt(unifiedDirectoryRows.length)} {isBn ? 'জন' : 'users'} •{' '}
+                  {fmt(activeMappings.length)} {isBn ? 'ম্যাপকৃত' : 'mapped'}
                 </p>
               </div>
-              <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
-                <ShieldAlert className="w-3.5 h-3.5 text-slate-400" />
-                {isBn ? 'অ্যাডমিন সুরক্ষিত' : 'Admins protected'}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-500 inline-flex items-center gap-1">
+                  <ShieldAlert className="w-3.5 h-3.5 text-slate-400" />
+                  {isBn ? 'অ্যাডমিন সুরক্ষিত' : 'Admins protected'}
+                </span>
+                {isDesktop && (
+                  <button
+                    type="button"
+                    disabled={loadingTerminalUsers}
+                    onClick={() => activeDevice && loadTerminalUsers(activeDevice.id, false)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingTerminalUsers ? 'animate-spin' : ''}`} />
+                    {isBn ? 'রিফ্রেশ' : 'Refresh'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="p-3 border-b border-slate-100 flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[140px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-2" />
+                <input
+                  type="text"
+                  value={dirSearch}
+                  onChange={(e) => { setDirSearch(e.target.value); setDirPage(0); }}
+                  placeholder={isBn ? 'টার্মিনাল নাম, UID বা ID খুঁজুন...' : 'Search name, UID, or User ID...'}
+                  className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-[11px]">
+                {(
+                  [
+                    { id: 'all', bn: 'সব', en: 'All' },
+                    { id: 'mapped', bn: 'ম্যাপকৃত', en: 'Mapped' },
+                    { id: 'unmapped', bn: 'অম্যাপড', en: 'Unmapped' },
+                    { id: 'admin', bn: 'অ্যাডমিন', en: 'Admins' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => { setDirFilter(tab.id); setDirPage(0); }}
+                    className={`px-2 py-1 rounded-md font-medium ${
+                      dirFilter === tab.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                    }`}
+                  >
+                    {isBn ? tab.bn : tab.en}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
-              {activeMappings.length === 0 ? (
+              {pagedDirectoryRows.length === 0 ? (
                 <div className="p-6 text-center text-xs text-slate-500">
-                  {isBn ? 'এখনো কোনো শিক্ষার্থী বা স্টাফ এই ডিভাইসে ম্যাপ করা হয়নি।' : 'No students or staff mapped to this device yet.'}
+                  {loadingTerminalUsers
+                    ? isBn ? 'টার্মিনাল থেকে ইউজার পড়া হচ্ছে...' : 'Reading users from terminal...'
+                    : isBn ? 'এই ফিল্টারে কোনো টার্মিনাল ইউজার পাওয়া যায়নি।' : 'No terminal users match the current filter.'}
                 </div>
               ) : (
-                activeMappings.map((m) => (
-                  <div key={m.id} className="px-4 py-2.5 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-medium text-slate-900">
-                        {m.displayName}{' '}
-                        <span className="font-mono text-[11px] text-slate-500">#{m.deviceUserId}</span>
+                pagedDirectoryRows.map((row) => (
+                  <div key={row.key} className="px-4 py-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium text-slate-900">
+                          <span className="truncate">{row.mapping ? row.mapping.displayName : row.terminalName}</span>
+                          <span className="font-mono text-[11px] text-slate-500">#{row.deviceUserId}</span>
+                          {row.isAdmin && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-900 text-white">
+                              {isBn ? 'অ্যাডমিন (সুরক্ষিত)' : 'Admin (Protected)'}
+                            </span>
+                          )}
+                          {!row.isAdmin && row.mapping && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              {row.mapping.personType === 'staff'
+                                ? isBn ? 'স্টাফ' : 'Staff'
+                                : isBn ? 'শিক্ষার্থী' : 'Student'}
+                            </span>
+                          )}
+                          {!row.isAdmin && !row.mapping && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-amber-50 text-amber-800 border border-amber-200">
+                              {isBn ? 'অম্যাপড' : 'Unmapped'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          UID {row.deviceUid || '—'}
+                          {row.mapping && (
+                            <>
+                              {' '}•{' '}
+                              <span className={row.mapping.enrollmentStatus === 'enrolled' ? 'text-emerald-700 font-medium' : 'text-slate-600'}>
+                                {row.mapping.enrollmentStatus === 'enrolled'
+                                  ? isBn ? 'এনরোল্ড' : 'Enrolled'
+                                  : isBn ? 'টার্মিনালে সংরক্ষিত' : 'On Terminal'}
+                              </span>
+                            </>
+                          )}
+                          {row.unmappedPunchCount > 0 && (
+                            <span className="text-amber-700">
+                              {' '}• {fmt(row.unmappedPunchCount)} {isBn ? 'অম্যাপড পাঞ্চ' : 'unmapped punches'}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-500">
-                        {m.personType} • UID {m.deviceUid} •{' '}
-                        <span className={m.enrollmentStatus === 'enrolled' ? 'text-emerald-700 font-medium' : 'text-amber-700'}>
-                          {m.enrollmentStatus}
-                        </span>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {row.mapping && isDesktop && (
+                          <button
+                            type="button"
+                            disabled={busyAction === `enroll_${row.mapping.id}`}
+                            onClick={() => handleEnrollFinger(row.mapping!)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+                          >
+                            <Fingerprint className="w-3.5 h-3.5" />
+                            {isBn ? 'ফিঙ্গার' : 'Enroll'}
+                          </button>
+                        )}
+                        {!row.isAdmin && row.mapping && (
+                          <button
+                            type="button"
+                            disabled={busyAction === `del_${row.mapping.id}`}
+                            onClick={() => handleRemoveMapping(row.mapping!)}
+                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-md"
+                            title={isBn ? 'শুধুমাত্র ডিভাইস থেকে মুছুন' : 'Delete from terminal only'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {!row.isAdmin && !row.mapping && row.presentOnTerminal && isDesktop && (
+                          <button
+                            type="button"
+                            disabled={busyAction === `del_unmapped_${row.deviceUserId}`}
+                            onClick={() => handleDeleteUnmappedTerminalUser(row)}
+                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-md"
+                            title={isBn ? 'শুধুমাত্র টার্মিনাল থেকে মুছুন' : 'Delete unmapped user from terminal'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      {isDesktop && (
+
+                    {/* Inline mapping control for unmapped non-admin terminal users */}
+                    {!row.mapping && !row.isAdmin && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <select
+                          value={reconcileTargetId[row.deviceUserId] || ''}
+                          onChange={(e) =>
+                            setReconcileTargetId((prev) => ({ ...prev, [row.deviceUserId]: e.target.value }))
+                          }
+                          className="flex-1 min-w-[160px] px-2 py-1 text-[11px] border border-slate-300 rounded-md bg-white"
+                        >
+                          <option value="">{isBn ? 'বিদ্যমান শিক্ষার্থী/স্টাফ নির্বাচন করুন...' : 'Map to existing person...'}</option>
+                          <optgroup label={isBn ? 'শিক্ষার্থী' : 'Students'}>
+                            {students.filter(isActiveStudent).map((s) => (
+                              <option key={s.id} value={`student|${s.id}`}>
+                                {isBn ? s.nameBn || s.name : s.name} ({s.studentId || s.roll})
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label={isBn ? 'শিক্ষক ও কর্মচারী' : 'Teachers & Staff'}>
+                            {staff.map((st) => (
+                              <option key={st.id} value={`staff|${st.id}`}>
+                                {isBn ? st.nameBn || st.name : st.name} ({st.customStaffId || st.pdsId || 'Staff'})
+                              </option>
+                            ))}
+                          </optgroup>
+                        </select>
                         <button
                           type="button"
-                          disabled={busyAction === `enroll_${m.id}`}
-                          onClick={() => handleEnrollFinger(m)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+                          disabled={busyAction === `rec_${row.deviceUserId}`}
+                          onClick={async () => {
+                            await handleReconcileUnmapped(row.deviceUserId);
+                            if (activeDevice) await loadTerminalUsers(activeDevice.id, true);
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-semibold rounded-md bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
                         >
-                          <Fingerprint className="w-3.5 h-3.5" />
-                          {isBn ? 'ফিঙ্গার' : 'Enroll'}
+                          {isBn ? 'ম্যাপ করুন' : 'Map'}
                         </button>
-                      )}
-                      {!m.isDeviceAdmin && (
-                        <button
-                          type="button"
-                          disabled={busyAction === `del_${m.id}`}
-                          onClick={() => handleRemoveMapping(m)}
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-md"
-                          title={isBn ? 'শুধুমাত্র ডিভাইস থেকে মুছুন' : 'Remove from terminal only'}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 ))
               )}
             </div>
+
+            {dirTotalPages > 1 && (
+              <div className="px-4 py-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                <span>
+                  {isBn ? `পৃষ্ঠা ${fmt(dirPage + 1)} / ${fmt(dirTotalPages)}` : `Page ${dirPage + 1} of ${dirTotalPages}`}
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={dirPage === 0}
+                    onClick={() => setDirPage((p) => Math.max(0, p - 1))}
+                    className="px-2.5 py-1 rounded border border-slate-200 disabled:opacity-40"
+                  >
+                    {isBn ? 'পূর্ববর্তী' : 'Prev'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dirPage + 1 >= dirTotalPages}
+                    onClick={() => setDirPage((p) => Math.min(dirTotalPages - 1, p + 1))}
+                    className="px-2.5 py-1 rounded border border-slate-200 disabled:opacity-40"
+                  >
+                    {isBn ? 'পরবর্তী' : 'Next'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

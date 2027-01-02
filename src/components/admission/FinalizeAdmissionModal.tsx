@@ -14,6 +14,7 @@ import { confirmApplicationAdmission } from '../../services/admission/admissionO
 import { formatRollRRR } from '../../utils/generateId';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
 import { toast } from '../../utils/toast';
+import { sortAcademicClasses, sortAcademicSessionsDesc } from '../../utils/academicOrdering';
 
 interface FinalizeAdmissionModalProps {
   isOpen: boolean;
@@ -44,6 +45,9 @@ export const FinalizeAdmissionModal: React.FC<FinalizeAdmissionModalProps> = ({
   academicSessions,
   isBn,
 }) => {
+  const sortedClasses = useMemo(() => sortAcademicClasses(academicClasses), [academicClasses]);
+  const sortedSessions = useMemo(() => sortAcademicSessionsDesc(academicSessions), [academicSessions]);
+
   const initialClassId = offer?.classId || application.classId || campaign.classId || '';
   const initialSessionId = application.sessionId || campaign.sessionId || '';
   const initialGroupId = offer?.groupId || application.groupId || campaign.groupId || '';
@@ -77,8 +81,8 @@ export const FinalizeAdmissionModal: React.FC<FinalizeAdmissionModalProps> = ({
   );
 
   const resolvedSummary = useMemo(() => {
-    const cls = academicClasses.find((c) => c.id === classId);
-    const ses = academicSessions.find((s) => s.id === sessionId);
+    const cls = sortedClasses.find((c) => c.id === classId);
+    const ses = sortedSessions.find((s) => s.id === sessionId);
     const grp = academicGroups.find((g) => g.id === groupId);
     const sec = academicSections.find((s) => s.id === sectionId);
     return {
@@ -87,7 +91,7 @@ export const FinalizeAdmissionModal: React.FC<FinalizeAdmissionModalProps> = ({
       groupLabel: grp ? (isBn ? grp.nameBn || grp.name : grp.name) : '',
       sectionLabel: sec ? (isBn ? sec.nameBn || sec.name : sec.name) : '',
     };
-  }, [academicClasses, academicSessions, academicGroups, academicSections, classId, sessionId, groupId, sectionId, campaign, isBn]);
+  }, [sortedClasses, sortedSessions, academicGroups, academicSections, classId, sessionId, groupId, sectionId, campaign, isBn]);
 
   if (!isOpen) return null;
 
@@ -213,7 +217,7 @@ export const FinalizeAdmissionModal: React.FC<FinalizeAdmissionModalProps> = ({
                     required
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white dark:bg-slate-800"
                   >
-                    {academicSessions.map((s) => (
+                    {sortedSessions.map((s) => (
                       <option key={s.id} value={s.id}>
                         {isBn ? s.nameBn || s.name : s.name}
                       </option>
@@ -228,9 +232,9 @@ export const FinalizeAdmissionModal: React.FC<FinalizeAdmissionModalProps> = ({
                     required
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white dark:bg-slate-800"
                   >
-                    {academicClasses.map((c) => (
+                    {sortedClasses.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {isBn ? c.nameBn || c.name : c.name}
+                        {c.code ? `${c.code} — ` : ''}{isBn ? c.nameBn || c.name : c.name}
                       </option>
                     ))}
                   </select>

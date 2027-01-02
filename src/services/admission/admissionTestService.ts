@@ -29,6 +29,7 @@ import {
   computeFreeSeats,
   getAdmissionActor,
   getAdmissionInstitutionId,
+  isApplicationEligibleForSelection,
 } from './admissionCoreService';
 
 async function sha256Hex(payload: string): Promise<string> {
@@ -197,7 +198,7 @@ export async function assignAdmissionExamCandidates(
       ]);
 
       const eligibleApps = apps
-        .filter((a) => a.status === 'eligible' && a.assignedRoute === 'admission_test')
+        .filter((a) => isApplicationEligibleForSelection(a, 'admission_test'))
         .sort((a, b) => a.applicationNo.localeCompare(b.applicationNo));
 
       const existingByAppId = new Map<string, AdmissionTestEntry>(
@@ -222,6 +223,23 @@ export async function assignAdmissionExamCandidates(
       const emptyScores: Record<string, number | null> = {};
       for (const comp of plan.components) {
         emptyScores[comp.id] = null;
+      }
+
+      // Atomically align clean submitted/under_review candidates (manual or Excel-imported) to eligible/admission_test
+      const promotedApps: AdmissionApplication[] = [];
+      for (const app of eligibleApps) {
+        if (app.status !== 'eligible' || app.assignedRoute !== 'admission_test') {
+          promotedApps.push({
+            ...app,
+            status: 'eligible',
+            assignedRoute: 'admission_test',
+            revision: app.revision + 1,
+            updatedAt: now,
+          });
+        }
+      }
+      if (promotedApps.length > 0) {
+        await tx.admissionApplications.bulkPut(promotedApps);
       }
 
       // Compute room occupancy for existing entries

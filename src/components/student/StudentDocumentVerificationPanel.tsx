@@ -14,7 +14,6 @@ import {
 } from 'lucide-react';
 import { Student } from '../../types';
 import { canonicalDb as db } from '../../db/canonicalClient';
-import { executeCommand } from '../../store/commandBridge';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useAppStore } from '../../store/useAppStore';
 import { checkPermission } from '../../security/guard';
@@ -173,7 +172,7 @@ interface Props {
 export const StudentDocumentVerificationPanel: React.FC<Props> = ({ student, isBn }) => {
   const { currentUser } = useAuthStore();
   const { academicClasses, academicGroups, academicSections, academicSessions, learnedLocations } = useAppStore();
-  const canVerify = checkPermission('students:edit') || checkPermission('testimonial:verify');
+  const canVerify = checkPermission('students:edit');
   const canDownloadMedia = checkPermission('media:read');
 
   const [records, setRecords] = useState<Record<string, FieldVerificationRecord>>({});
@@ -183,7 +182,6 @@ export const StudentDocumentVerificationPanel: React.FC<Props> = ({ student, isB
 
   useEffect(() => {
     let active = true;
-    if (typeof indexedDB === 'undefined') return;
     db.studentDocumentVerifications
       .where('studentId')
       .equals(student.id)
@@ -236,11 +234,6 @@ export const StudentDocumentVerificationPanel: React.FC<Props> = ({ student, isB
     };
     try {
       await db.studentDocumentVerifications.put(rec as any);
-      try {
-        await executeCommand('insertOrReplace', 'studentDocumentVerifications', rec);
-      } catch {
-        // ignore if desktop IPC unavailable
-      }
       setRecords((prev) => ({ ...prev, [fieldKey]: rec }));
     } catch {
       toast.error(isBn ? 'যাচাই স্ট্যাটাস সংরক্ষণ ব্যর্থ হয়েছে।' : 'Failed to save verification status.');

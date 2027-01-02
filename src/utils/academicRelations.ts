@@ -155,9 +155,10 @@ export function findClass(
   const idStr = String(identifier).trim();
   const lower = idStr.toLowerCase();
 
-  // 1. Exact ID / English name / Bengali name match
+  // 1. Exact ID / immutable class code / English name / Bengali name match
   const exact =
     classes.find(c => c.id === idStr) ||
+    classes.find(c => c.code && c.code.trim().toLowerCase() === lower) ||
     classes.find(c => c.name.toLowerCase() === lower) ||
     classes.find(c => c.nameBn && c.nameBn.trim().toLowerCase() === lower);
   if (exact) return exact;

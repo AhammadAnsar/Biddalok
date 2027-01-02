@@ -29,6 +29,12 @@ import {
 } from './institutionalPrintPdf';
 import { toBengaliNumber } from './bengaliUtils';
 import { computeFreeSeats } from '../services/admission/admissionCoreService';
+import {
+  AdmissionDetachableSheetDocument,
+  AdmissionFormDocument,
+  AdmissionOfficialDocumentProps,
+} from '../components/admission/AdmissionOfficialDocuments';
+import { loadSavedAdmissionFormDesign } from '../components/admission/AdmissionDocumentStudioModal';
 
 export async function exportApplicantRegisterPdf(params: {
   institution?: Institution | null;
@@ -303,62 +309,471 @@ export async function exportSelectionResultPdf(params: {
   run: AdmissionSelectionRun;
   isBn: boolean;
   includeAuditProof?: boolean;
+  studentMap?: Map<string, import('../types').Student>;
+  applicantMap?: Map<string, AdmissionApplicant>;
+  testEntries?: AdmissionTestEntry[];
+  sectionOrGroupLabel?: string;
+  memoNo?: string;
+  listScope?: 'both' | 'selected' | 'waiting';
 }): Promise<boolean> {
-  const { institution, staff, campaign, run, isBn, includeAuditProof } = params;
-
-  // Privacy-minimized public result columns (NO NID, DOB, mobile, or address!)
-  const rows = run.entries.map((e, idx) => [
-    isBn ? toBengaliNumber(idx + 1) : idx + 1,
-    e.applicationNo,
-    e.publicDisplayName,
-    e.quotaCode,
-    e.score !== undefined && e.score !== null ? (isBn ? toBengaliNumber(e.score) : e.score) : '-',
-    e.outcome === 'selected'
-      ? isBn ? 'নির্বাচিত (Selected)' : 'Selected'
-      : e.outcome === 'waitlisted'
-        ? isBn ? `অপেক্ষমাণ #${toBengaliNumber(e.waitlistPosition || e.rank)}` : `Waitlist #${e.waitlistPosition || e.rank}`
-        : e.outcome === 'tie_review'
-          ? isBn ? 'টাই পর্যালোচনা' : 'Tie Review'
-          : isBn ? 'অনির্বাচিত' : 'Not Selected',
-  ]);
-
-  const subtitleParts = [
-    isBn ? `রান নং: ${run.runNo} (${run.status})` : `Run: ${run.runNo} (${run.status})`,
-    isBn ? `শ্রেণি: ${campaign.classLabelBn || campaign.classLabel}` : `Class: ${campaign.classLabel}`,
-    includeAuditProof ? `SHA-256: ${run.resultHash.slice(0, 16)}...` : undefined,
-    run.algorithmVersion ? `Algo: ${run.algorithmVersion}` : undefined,
-    run.sourceAuthority ? `${run.sourceAuthority} (${run.sourceRound || ''})` : undefined,
-  ].filter(Boolean);
-
-  return exportInstitutionalTablePdf({
+  const {
     institution,
     staff,
+    campaign,
+    run,
     isBn,
-    orientation: 'portrait',
-    title:
-      run.runType === 'local_lottery'
-        ? isBn
-          ? `লটারি নির্বাচন ফলাফল ও অডিট তালিকা — ${campaign.titleBn}`
-          : `Lottery Selection Result & Audit Summary — ${campaign.titleEn}`
-        : run.runType === 'admission_test'
+    includeAuditProof,
+    studentMap,
+    applicantMap,
+    testEntries,
+    sectionOrGroupLabel,
+    memoNo,
+    listScope = 'both',
+  } = params;
+
+  const head = resolveHeadmasterSignatory(institution, staff, isBn);
+  const instName = isBn
+    ? institution?.nameBn || institution?.name || 'শিক্ষা প্রতিষ্ঠান'
+    : institution?.name || institution?.nameBn || 'Educational Institution';
+  const addr = formatInstitutionAddressLine(institution, isBn) || institution?.address || '';
+  const mobileVal = institution?.mobile || '';
+  const emailVal = institution?.email || '';
+  const websiteVal = institution?.website || '';
+  const logoSrc = institution?.logoUrl || (institution as { logo?: string } | null | undefined)?.logo || '';
+
+  const yearRaw = campaign.admissionYearLabel || campaign.sessionLabel || new Date().getFullYear().toString();
+  const yearDisplay = isBn ? toBengaliNumber(yearRaw) : yearRaw;
+  const classDisplay = isBn ? campaign.classLabelBn || campaign.classLabel : campaign.classLabel;
+  const deptDisplay = sectionOrGroupLabel?.trim() || (isBn ? 'সাধারণ' : 'General');
+
+  const formatIsoDate = (iso?: string) => {
+    const raw = (iso || new Date().toISOString()).slice(0, 10);
+    const [yyyy, mm, dd] = raw.split('-');
+    const formatted = dd && mm && yyyy ? `${dd}/${mm}/${yyyy}` : raw;
+    return isBn ? toBengaliNumber(formatted) : formatted;
+  };
+
+  const publishedDateDisplay = formatIsoDate(run.publishedAt || run.createdAt);
+  const printDateDisplay = formatIsoDate(new Date().toISOString());
+  const memoDisplay =
+    memoNo?.trim() ||
+    campaign.circularRef?.trim() ||
+    (isBn ? `ভর্তি/${yearDisplay}/${toBengaliNumber(run.version)}` : `ADM/${yearDisplay}/${run.version}`);
+
+  const testEntryByStudent = new Map<string, AdmissionTestEntry>();
+  for (const te of testEntries || []) {
+    if (te?.applicantId) testEntryByStudent.set(te.applicantId, te);
+  }
+
+  const selectedList = run.entries
+    .filter((e) => e.outcome === 'selected')
+    .sort((a, b) => a.rank - b.rank);
+  const waitingList = run.entries
+    .filter((e) => e.outcome === 'waitlisted')
+    .sort((a, b) => (a.waitlistPosition || a.rank) - (b.waitlistPosition || b.rank));
+
+  const ROWS_PER_PAGE = 16;
+  const chunkRows = <T,>(arr: T[], size: number): T[][] => {
+    if (arr.length === 0) return [[]];
+    const pages: T[][] = [];
+    for (let i = 0; i < arr.length; i += size) {
+      pages.push(arr.slice(i, i + size));
+    }
+    return pages;
+  };
+
+  type SheetSection = {
+    kind: 'selected' | 'waiting';
+    sectionTitle: string;
+    rollRangeText: string;
+    entries: typeof run.entries;
+  };
+
+  const sections: SheetSection[] = [];
+  if (listScope === 'both' || listScope === 'selected') {
+    const maxSelRoll = String(Math.max(1, selectedList.length)).padStart(3, '0');
+    sections.push({
+      kind: 'selected',
+      sectionTitle: isBn ? 'প্রাথমিক নির্বাচিত শিক্ষার্থী তালিকা' : 'Primary Selected Student List',
+      rollRangeText:
+        selectedList.length > 0
           ? isBn
-            ? `ভর্তি পরীক্ষার মেধা ও অপেক্ষমাণ তালিকা — ${campaign.titleBn}`
-            : `Admission Test Merit & Waiting List — ${campaign.titleEn}`
-          : isBn
-            ? `অনুমোদিত ভর্তি নির্বাচন ফলাফল — ${campaign.titleBn}`
-            : `Approved Admission Selection Result — ${campaign.titleEn}`,
-    subtitle: subtitleParts.join(' | '),
-    columns: [
-      { header: isBn ? 'ক্রম' : 'SL', align: 'center', width: '48px' },
-      { header: isBn ? 'আবেদন নম্বর' : 'Application No', width: '120px' },
-      { header: isBn ? 'প্রার্থীর নাম' : 'Candidate Name' },
-      { header: isBn ? 'কোটা' : 'Quota', align: 'center', width: '88px' },
-      { header: isBn ? 'স্কোর' : 'Score', align: 'center', width: '72px' },
-      { header: isBn ? 'ফলাফল' : 'Outcome', align: 'center', width: '125px' },
-    ],
-    rows,
-    filename: `admission_result_${run.runNo}.pdf`,
+            ? `০০১ – ${toBengaliNumber(maxSelRoll)}`
+            : `001 – ${maxSelRoll}`
+          : '—',
+      entries: selectedList,
+    });
+  }
+  if (
+    listScope === 'waiting' ||
+    (listScope === 'both' && waitingList.length > 0)
+  ) {
+    sections.push({
+      kind: 'waiting',
+      sectionTitle: isBn ? 'অপেক্ষমাণ শিক্ষার্থী তালিকা' : 'Waiting Student List',
+      rollRangeText:
+        waitingList.length > 0
+          ? isBn
+            ? `অপেক্ষমাণ ০১ – ${toBengaliNumber(String(waitingList.length).padStart(2, '0'))}`
+            : `Waiting 01 – ${String(waitingList.length).padStart(2, '0')}`
+          : '—',
+      entries: waitingList,
+    });
+  }
+
+  const mainHeadingText =
+    run.runType === 'local_lottery'
+      ? isBn
+        ? `ভর্তি লটারী ${yearDisplay} ফলাফল`
+        : `Admission Lottery ${yearDisplay} Result`
+      : isBn
+        ? `ভর্তি পরীক্ষা ${yearDisplay} ফলাফল`
+        : `Admission Test ${yearDisplay} Result`;
+
+  const renderedPages: React.ReactNode[] = [];
+
+  sections.forEach((sec) => {
+    const entryChunks = chunkRows(sec.entries, ROWS_PER_PAGE);
+    entryChunks.forEach((chunk, chunkIdx) => {
+      renderedPages.push(
+        <div
+          key={`${sec.kind}-${chunkIdx}`}
+          data-pdf-page="true"
+          style={{
+            width: '794px',
+            height: '1123px',
+            padding: '34px 42px 32px 42px',
+            boxSizing: 'border-box',
+            backgroundColor: '#ffffff',
+            color: '#0f172a',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+            fontFamily: "'Noto Serif Bengali', 'Hind Siliguri', system-ui, sans-serif",
+          }}
+        >
+          {/* TOP + TABLE AREA */}
+          <div>
+            {/* Institutional Letterhead Pad */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', paddingBottom: '10px' }}>
+              <div style={{ width: '64px', flexShrink: 0 }}>
+                {logoSrc ? (
+                  <img
+                    src={logoSrc}
+                    alt="Logo"
+                    style={{ width: '58px', height: '58px', objectFit: 'contain' }}
+                  />
+                ) : null}
+              </div>
+              <div style={{ flex: 1, textAlign: 'center' }}>
+                <div style={{ fontSize: '21px', fontWeight: 800, color: '#0f172a', lineHeight: 1.25 }}>
+                  {instName}
+                </div>
+                <div style={{ fontSize: '11.5px', color: '#334155', marginTop: '3px' }}>
+                  {isBn ? 'ঠিকানা: ' : 'Address: '}
+                  {addr || (isBn ? 'প্রযোজ্য নয়' : 'N/A')}
+                </div>
+                <div style={{ fontSize: '11px', color: '#334155', marginTop: '2px' }}>
+                  {isBn ? 'মোবাইল: ' : 'Mobile: '}
+                  {mobileVal ? (isBn ? toBengaliNumber(mobileVal) : mobileVal) : '—'}
+                  {'   |   '}
+                  {isBn ? 'ইমেইল: ' : 'Email: '}
+                  {emailVal || '—'}
+                  {'   |   '}
+                  {isBn ? 'ওয়েবসাইট: ' : 'Website: '}
+                  {websiteVal || '—'}
+                </div>
+              </div>
+              <div style={{ width: '64px', flexShrink: 0 }} />
+            </div>
+
+            {/* Double Horizontal Pad Divider (========================) */}
+            <div
+              style={{
+                borderTop: '2.4px solid #0f172a',
+                borderBottom: '1px solid #0f172a',
+                height: '3px',
+                marginBottom: '8px',
+              }}
+            />
+
+            {/* Memo / Ref No & Date Row */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontSize: '11.5px',
+                fontWeight: 600,
+                color: '#1e293b',
+                marginBottom: '12px',
+              }}
+            >
+              <span>
+                {isBn ? 'সূত্র/স্মারক নং: ' : 'Ref/Memo No: '}
+                {memoDisplay}
+              </span>
+              <span>
+                {isBn ? 'তারিখ: ' : 'Date: '}
+                {publishedDateDisplay}
+              </span>
+            </div>
+
+            {/* Result Title & Class / Section / Roll Summary */}
+            <div style={{ textAlign: 'center', marginBottom: '12px' }}>
+              <div style={{ fontSize: '17px', fontWeight: 800, color: '#0f172a' }}>
+                {mainHeadingText}
+              </div>
+              <div style={{ fontSize: '12px', fontWeight: 600, color: '#334155', marginTop: '4px' }}>
+                {isBn ? 'শ্রেণি: ' : 'Class: '}
+                <strong>{classDisplay}</strong>
+                {', '}
+                {isBn ? 'বিভাগ/শাখা: ' : 'Group/Section: '}
+                <strong>{deptDisplay}</strong>
+                {', '}
+                {isBn ? 'রোল: ' : 'Roll: '}
+                <strong>{sec.rollRangeText}</strong>
+              </div>
+              <div
+                style={{
+                  display: 'inline-block',
+                  marginTop: '8px',
+                  padding: '4px 18px',
+                  border: '1.5px solid #0f172a',
+                  borderRadius: '4px',
+                  backgroundColor: '#f8fafc',
+                  fontSize: '14px',
+                  fontWeight: 800,
+                  color: '#0f172a',
+                }}
+              >
+                {sec.sectionTitle}
+                {entryChunks.length > 1
+                  ? isBn
+                    ? ` (পৃষ্ঠা ${toBengaliNumber(chunkIdx + 1)}/${toBengaliNumber(entryChunks.length)})`
+                    : ` (Page ${chunkIdx + 1}/${entryChunks.length})`
+                  : ''}
+              </div>
+            </div>
+
+            {/* Publication Date & Print Date Row */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                fontSize: '11.5px',
+                fontWeight: 600,
+                color: '#334155',
+                marginBottom: '8px',
+              }}
+            >
+              <span>
+                {isBn ? 'ফলাফল প্রকাশের তারিখ: ' : 'Result Publication Date: '}
+                {publishedDateDisplay}
+              </span>
+              <span>
+                {isBn ? 'মুদ্রণের তারিখ: ' : 'Print Date: '}
+                {printDateDisplay}
+              </span>
+            </div>
+
+            {/* Official 6-Column Result Table */}
+            <table
+              style={{
+                width: '100%',
+                borderCollapse: 'collapse',
+                fontSize: '11.5px',
+                color: '#0f172a',
+              }}
+            >
+              <thead>
+                <tr style={{ backgroundColor: '#f1f5f9' }}>
+                  <th style={{ border: '1px solid #1e293b', padding: '7px 6px', textAlign: 'center', width: '78px', fontWeight: 800 }}>
+                    {isBn ? 'মেরিট পজিশন' : 'Merit Pos.'}
+                  </th>
+                  <th style={{ border: '1px solid #1e293b', padding: '7px 8px', textAlign: 'left', fontWeight: 800 }}>
+                    {isBn ? 'শিক্ষার্থীর নাম' : 'Student Name'}
+                  </th>
+                  <th style={{ border: '1px solid #1e293b', padding: '7px 8px', textAlign: 'left', fontWeight: 800 }}>
+                    {isBn ? 'পিতার নাম' : "Father's Name"}
+                  </th>
+                  <th style={{ border: '1px solid #1e293b', padding: '7px 6px', textAlign: 'center', width: '126px', fontWeight: 800 }}>
+                    {isBn ? 'ফরম / পরীক্ষার রোল' : 'Form / Exam Roll'}
+                  </th>
+                  <th style={{ border: '1px solid #1e293b', padding: '7px 6px', textAlign: 'center', width: '104px', fontWeight: 800 }}>
+                    {isBn ? 'স্কোর/প্রাপ্ত নম্বর' : 'Score / Marks'}
+                  </th>
+                  <th style={{ border: '1px solid #1e293b', padding: '7px 6px', textAlign: 'center', width: '108px', fontWeight: 800 }}>
+                    {isBn ? 'মন্তব্য' : 'Remarks'}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {chunk.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      style={{
+                        border: '1px solid #334155',
+                        padding: '18px',
+                        textAlign: 'center',
+                        color: '#64748b',
+                      }}
+                    >
+                      {isBn ? 'এই তালিকায় কোনো শিক্ষার্থী নেই।' : 'No candidates in this list.'}
+                    </td>
+                  </tr>
+                ) : (
+                  chunk.map((entry, rIdx) => {
+                    const stu = studentMap?.get(entry.applicantId);
+                    const ap = applicantMap?.get(entry.applicantId);
+                    const te = testEntryByStudent.get(entry.applicantId);
+
+                    const studentName = isBn
+                      ? stu?.nameBn || stu?.name || ap?.nameBn || ap?.name || entry.publicDisplayName || '—'
+                      : stu?.name || stu?.nameBn || ap?.name || ap?.nameBn || entry.publicDisplayName || '—';
+
+                    const fatherName = isBn
+                      ? stu?.fatherNameBn || stu?.fatherName || ap?.fatherNameBn || ap?.fatherName || '—'
+                      : stu?.fatherName || stu?.fatherNameBn || ap?.fatherName || ap?.fatherNameBn || '—';
+
+                    const formOrExamRoll = te?.admissionExamRoll
+                      ? stu?.formNo && stu.formNo !== te.admissionExamRoll
+                        ? `${stu.formNo} / ${te.admissionExamRoll}`
+                        : te.admissionExamRoll
+                      : stu?.formNo || entry.applicationNo || stu?.studentId || '—';
+
+                    const scoreDisplay =
+                      entry.score !== undefined && entry.score !== null
+                        ? isBn
+                          ? toBengaliNumber(entry.score)
+                          : String(entry.score)
+                        : run.runType === 'local_lottery'
+                          ? isBn
+                            ? `লটারি #${toBengaliNumber(entry.drawOrder || entry.rank)}`
+                            : `Draw #${entry.drawOrder || entry.rank}`
+                          : '—';
+
+                    const rawExt = (entry.externalStatus || '').trim();
+                    let remarkText =
+                      sec.kind === 'selected'
+                        ? isBn
+                          ? 'প্রাথমিক নির্বাচিত'
+                          : 'Selected'
+                        : isBn
+                          ? `অপেক্ষমাণ-${toBengaliNumber(entry.waitlistPosition || chunkIdx * ROWS_PER_PAGE + rIdx + 1)}`
+                          : `Waiting-${entry.waitlistPosition || chunkIdx * ROWS_PER_PAGE + rIdx + 1}`;
+
+                    if (rawExt.startsWith('ADMITTED:')) {
+                      const assignedRoll = rawExt.slice('ADMITTED:'.length).trim();
+                      remarkText = isBn
+                        ? `ভর্তি (রোল ${toBengaliNumber(assignedRoll)})`
+                        : `Admitted (${assignedRoll})`;
+                    } else if (rawExt === 'NOT_ADMITTED') {
+                      remarkText = isBn ? 'ভর্তি হয়নি' : 'Not Admitted';
+                    }
+
+                    const posNumber =
+                      sec.kind === 'selected'
+                        ? entry.rank
+                        : entry.waitlistPosition || chunkIdx * ROWS_PER_PAGE + rIdx + 1;
+                    const meritDisplay = isBn
+                      ? toBengaliNumber(String(posNumber).padStart(2, '0'))
+                      : String(posNumber).padStart(2, '0');
+
+                    return (
+                      <tr key={entry.applicantId || `${sec.kind}-${rIdx}`}>
+                        <td style={{ border: '1px solid #334155', padding: '6px', textAlign: 'center', fontWeight: 700 }}>
+                          {meritDisplay}
+                        </td>
+                        <td style={{ border: '1px solid #334155', padding: '6px 8px', fontWeight: 700 }}>
+                          {studentName}
+                        </td>
+                        <td style={{ border: '1px solid #334155', padding: '6px 8px' }}>
+                          {fatherName}
+                        </td>
+                        <td style={{ border: '1px solid #334155', padding: '6px', textAlign: 'center', fontFamily: 'monospace', fontWeight: 700 }}>
+                          {formOrExamRoll}
+                        </td>
+                        <td style={{ border: '1px solid #334155', padding: '6px', textAlign: 'center', fontWeight: 700 }}>
+                          {scoreDisplay}
+                        </td>
+                        <td style={{ border: '1px solid #334155', padding: '6px', textAlign: 'center', fontSize: '11px' }}>
+                          {remarkText}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+
+            {includeAuditProof && (
+              <div style={{ marginTop: '6px', fontSize: '9.5px', color: '#64748b', fontFamily: 'monospace' }}>
+                Run: {run.runNo} | Algo: {run.algorithmVersion || run.runType} | SHA-256: {run.resultHash.slice(0, 24)}
+              </div>
+            )}
+          </div>
+
+          {/* BOTTOM: 3-Column Admission Committee Signatories */}
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr 1fr',
+              gap: '24px',
+              alignItems: 'end',
+              paddingTop: '28px',
+              fontSize: '11.5px',
+              color: '#0f172a',
+            }}
+          >
+            <div style={{ textAlign: 'center' }}>
+              <div style={{ height: '30px' }} />
+              <div style={{ borderTop: '1px solid #1e293b', paddingTop: '5px', fontWeight: 700 }}>
+                {isBn ? 'সদস্য/শ্রেণি শিক্ষক' : 'Member / Class Teacher'}
+              </div>
+              <div style={{ fontSize: '11px', color: '#334155' }}>
+                {isBn ? 'ভর্তি কমিটি' : 'Admission Committee'}
+              </div>
+            </div>
+
+            <div style={{ textAlign: 'center' }}>
+              <div style={{ height: '30px' }} />
+              <div style={{ borderTop: '1px solid #1e293b', paddingTop: '5px', fontWeight: 700 }}>
+                {isBn ? 'আহ্বায়ক' : 'Convener'}
+              </div>
+              <div style={{ fontSize: '11px', color: '#334155' }}>
+                {isBn ? 'ভর্তি কমিটি' : 'Admission Committee'}
+              </div>
+            </div>
+
+            <div style={{ textAlign: 'center' }}>
+              <div style={{ height: '30px', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }}>
+                {head.signature ? (
+                  <img
+                    src={head.signature}
+                    alt="Head Signature"
+                    style={{ maxHeight: '28px', objectFit: 'contain', marginBottom: '2px' }}
+                  />
+                ) : null}
+              </div>
+              <div style={{ borderTop: '1px solid #1e293b', paddingTop: '5px', fontWeight: 700 }}>
+                {isBn ? 'সদস্য সচিব/প্রধান শিক্ষক' : 'Member Secretary / Head Teacher'}
+              </div>
+              <div style={{ fontSize: '11px', color: '#334155' }}>{instName}</div>
+            </div>
+          </div>
+        </div>
+      );
+    });
   });
+
+  return exportReactElementToPdf(
+    <div>{renderedPages}</div>,
+    `admission_result_${run.runNo}.pdf`,
+    'portrait'
+  );
 }
 
 export async function exportFinalAdmissionSummaryPdf(params: {
@@ -692,3 +1107,59 @@ export function exportAdmissionApplicationsExcel(params: {
   XLSX.utils.book_append_sheet(wb, ws, isBn ? 'ভর্তি_আবেদন' : 'Admissions');
   XLSX.writeFile(wb, `biddalok_admissions_${campaign.code}.xlsx`);
 }
+
+/**
+ * Downloads the code-native 2-page Official Admission Form PDF (immediately usable after save/import).
+ * Automatically applies institution-scoped saved Form Design Settings.
+ */
+export async function exportOfficialAdmissionFormPdf(
+  params: AdmissionOfficialDocumentProps
+): Promise<boolean> {
+  const design = params.design
+    ? params.design
+    : await loadSavedAdmissionFormDesign(params.institution?.id, 'admission_form');
+  return exportReactElementToPdf(
+    <AdmissionFormDocument {...params} design={design} />,
+    `admission_form_${params.application.applicationNo}.pdf`,
+    'portrait'
+  );
+}
+
+/**
+ * Downloads the code-native 1-page Detachable Admit Card + Admission Confirmation PDF.
+ */
+export async function exportDetachableAdmitConfirmationPdf(
+  params: AdmissionOfficialDocumentProps
+): Promise<boolean> {
+  const design = params.design
+    ? params.design
+    : await loadSavedAdmissionFormDesign(params.institution?.id, 'detachable_sheet');
+  return exportReactElementToPdf(
+    <AdmissionDetachableSheetDocument {...params} design={design} />,
+    `admit_confirmation_${params.application.applicationNo}.pdf`,
+    'portrait'
+  );
+}
+
+/**
+ * Downloads the complete 3-page Admission Document Packet (2-page Form + 1-page Detachable Sheet).
+ */
+export async function exportCompleteAdmissionPacketPdf(
+  params: AdmissionOfficialDocumentProps
+): Promise<boolean> {
+  const formDesign = params.design
+    ? params.design
+    : await loadSavedAdmissionFormDesign(params.institution?.id, 'admission_form');
+  const detachableDesign = params.design
+    ? params.design
+    : await loadSavedAdmissionFormDesign(params.institution?.id, 'detachable_sheet');
+  return exportReactElementToPdf(
+    <div>
+      <AdmissionFormDocument {...params} design={formDesign} />
+      <AdmissionDetachableSheetDocument {...params} design={detachableDesign} />
+    </div>,
+    `complete_admission_packet_${params.application.applicationNo}.pdf`,
+    'portrait'
+  );
+}
+

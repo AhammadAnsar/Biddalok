@@ -16,6 +16,11 @@ import {
   DOCUMENT_TYPE_LABELS,
 } from '../../services/admission/admissionCoreService';
 import { toast } from '../../utils/toast';
+import {
+  sortAcademicClasses,
+  sortAcademicSessionsDesc,
+  sortAdmissionYearsDesc,
+} from '../../utils/academicOrdering';
 
 interface CampaignPolicyModalProps {
   isOpen: boolean;
@@ -85,9 +90,13 @@ export const CampaignPolicyModal: React.FC<CampaignPolicyModalProps> = ({
   academicGroups,
   academicSections,
 }) => {
-  const defaultYear = admissionYears.find((y) => y.isDefault) || admissionYears[0];
-  const defaultSession = academicSessions.find((s) => s.isDefault) || academicSessions[0];
-  const defaultClass = academicClasses.find((c) => c.isDefault) || academicClasses[0];
+  const sortedYears = useMemo(() => sortAdmissionYearsDesc(admissionYears), [admissionYears]);
+  const sortedSessions = useMemo(() => sortAcademicSessionsDesc(academicSessions), [academicSessions]);
+  const sortedClasses = useMemo(() => sortAcademicClasses(academicClasses), [academicClasses]);
+
+  const defaultYear = sortedYears.find((y) => y.isDefault) || sortedYears[0];
+  const defaultSession = sortedSessions.find((s) => s.isDefault) || sortedSessions[0];
+  const defaultClass = sortedClasses.find((c) => c.isDefault) || sortedClasses[0];
 
   const [titleInput, setTitleInput] = useState('');
   const [admissionYearId, setAdmissionYearId] = useState(defaultYear?.id || '');
@@ -124,9 +133,9 @@ export const CampaignPolicyModal: React.FC<CampaignPolicyModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const selectedClass = useMemo(() => academicClasses.find((c) => c.id === classId), [academicClasses, classId]);
-  const selectedYear = useMemo(() => admissionYears.find((y) => y.id === admissionYearId), [admissionYears, admissionYearId]);
-  const selectedSession = useMemo(() => academicSessions.find((s) => s.id === sessionId), [academicSessions, sessionId]);
+  const selectedClass = useMemo(() => sortedClasses.find((c) => c.id === classId), [sortedClasses, classId]);
+  const selectedYear = useMemo(() => sortedYears.find((y) => y.id === admissionYearId), [sortedYears, admissionYearId]);
+  const selectedSession = useMemo(() => sortedSessions.find((s) => s.id === sessionId), [sortedSessions, sessionId]);
 
   const suggestedTitleBn = selectedClass
     ? `${selectedClass.nameBn || selectedClass.name} ভর্তি ${selectedYear?.yearBn || selectedSession?.nameBn || selectedYear?.year || ''}`.trim()
@@ -302,7 +311,7 @@ export const CampaignPolicyModal: React.FC<CampaignPolicyModalProps> = ({
                 required
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium"
               >
-                {academicSessions.map((s) => (
+                {sortedSessions.map((s) => (
                   <option key={s.id} value={s.id}>
                     {isBn ? s.nameBn || s.name : s.name}
                   </option>
@@ -319,9 +328,9 @@ export const CampaignPolicyModal: React.FC<CampaignPolicyModalProps> = ({
                 required
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium"
               >
-                {academicClasses.map((c) => (
+                {sortedClasses.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {isBn ? c.nameBn || c.name : c.name}
+                    {c.code ? `${c.code} — ` : ''}{isBn ? c.nameBn || c.name : c.name}
                   </option>
                 ))}
               </select>

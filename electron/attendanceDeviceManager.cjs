@@ -30,8 +30,19 @@ const supervisors = new Map(); // deviceId -> DeviceSupervisor
 let boundMainWindow = null;
 let initialized = false;
 
-const KEEPALIVE_INTERVAL_MS = 30_000;
+const KEEPALIVE_INTERVAL_MS = 15_000;
+const KEEPALIVE_TIMEOUT_MS = 5_000;
 const OVERLAP_WINDOW_MS = 48 * 60 * 60 * 1000; // 48-hour catch-up overlap to recover older missed logs
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`ETIMEDOUT: ${label || 'Operation timed out'}`)), ms);
+    }),
+  ]);
+}
 
 function registerVendorAdapter(vendorKey, AdapterClass) {
   ADAPTER_REGISTRY.set(vendorKey, AdapterClass);
@@ -248,6 +259,7 @@ class DeviceSupervisor {
     this.state = 'disconnected';
     this._queue = Promise.resolve();
     this._queueAls = new AsyncLocalStorage();
+    this._activeConnectPromise = null;
     this._needsCatchupRecovery = false;
     this._lastKnownLogCount = null;
     this._lastSuccessfulCatchupMs = 0;
@@ -261,13 +273,14 @@ class DeviceSupervisor {
         deps.persistLiveEvent ||
         ((updatedDevice, ev) => {
           const db = getDbInstance();
-          if (!db) return { newEvents: [] };
+          if (!db) return { newEvents: [], notifications: [] };
           return persistAndDeriveBatchSqlite(db, updatedDevice, [ev], 'biometric_live', {
             isHistoricalSync: false,
           });
         }),
       emitToRenderer: deps.emitToRenderer || emitToRenderer,
       keepaliveIntervalMs: deps.keepaliveIntervalMs ?? KEEPALIVE_INTERVAL_MS,
+      keepaliveTimeoutMs: deps.keepaliveTimeoutMs ?? KEEPALIVE_TIMEOUT_MS,
       periodicRecoveryIntervalMs: deps.periodicRecoveryIntervalMs ?? 5 * 60_000,
       backoffBaseMs: deps.backoffBaseMs ?? 3000,
       backoffMaxMs: deps.backoffMaxMs ?? 60_000,
@@ -312,8 +325,24 @@ class DeviceSupervisor {
   async startLive(options = {}) {
     this.manualDisconnect = false;
     if (options.resetRetry) this.retryCount = 0;
+    // Join an in-flight connect/reconnect attempt rather than racing it!
+    if (this._activeConnectPromise) {
+      return this._activeConnectPromise;
+    }
+    // Cancel any sleeping backoff timer so manual retry connects immediately without racing
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const syncCatchUp = options.syncCatchUp !== false;
-    return this.enqueue(() => this._connectLiveInternal({ syncCatchUp }));
+    const promise = this.enqueue(() => this._connectLiveInternal({ syncCatchUp }));
+    this._activeConnectPromise = promise;
+    promise.finally(() => {
+      if (this._activeConnectPromise === promise) {
+        this._activeConnectPromise = null;
+      }
+    }).catch(() => {});
+    return promise;
   }
 
   async stopManual() {
@@ -403,6 +432,8 @@ class DeviceSupervisor {
       // Automatic missed-log catch-up on startup, every reconnect, every interrupted temporary op,
       // or whenever a prior sync/persistence failure set _needsCatchupRecovery.
       if (syncCatchUp || this._needsCatchupRecovery) {
+        this.state = 'syncing';
+        this._deps.updateDeviceInDb(this.deviceId, { status: 'syncing' });
         try {
           const syncRes = await this._deps.syncDeviceLogs(adapter, updated);
           this._needsCatchupRecovery = false;
@@ -418,6 +449,11 @@ class DeviceSupervisor {
           await adapter.disconnect().catch(() => {});
           return null;
         }
+        this.state = 'connected';
+        this._deps.updateDeviceInDb(this.deviceId, {
+          status: 'connected',
+          lastHealthyAt: new Date().toISOString(),
+        });
       }
 
       await adapter.startLiveCapture(
@@ -438,6 +474,8 @@ class DeviceSupervisor {
               this._deps.emitToRenderer('attendance:live-event', {
                 deviceId: this.deviceId,
                 events: res.newEvents,
+                notifications: res.notifications || [],
+                isCatchUp: false,
                 derivedInMain: true,
               });
             }
@@ -453,15 +491,20 @@ class DeviceSupervisor {
         }
       );
 
-      // Start keepalive health probe & punch-loss recovery check in a fresh async context
+      // Start responsive keepalive health probe & punch-loss recovery check in a fresh async context
       this._queueAls.exit(() => {
         this.keepaliveTimer = setInterval(() => {
           if (myEpoch !== this.epoch || this.manualDisconnect || !this.adapter) return;
           this.enqueue(async () => {
             if (myEpoch !== this.epoch || this.manualDisconnect || !this.adapter) return;
             try {
-              const sizes = await this.adapter.readSizes();
+              const sizes = await withTimeout(
+                this.adapter.readSizes(),
+                this._deps.keepaliveTimeoutMs,
+                'Terminal heartbeat timeout'
+              );
               this._deps.updateDeviceInDb(this.deviceId, {
+                status: 'connected',
                 lastHealthyAt: new Date().toISOString(),
                 totalUsersOnDevice: sizes.users,
                 totalFingersOnDevice: sizes.fingers,
@@ -498,9 +541,11 @@ class DeviceSupervisor {
       await adapter.disconnect().catch(() => {});
       this._needsCatchupRecovery = true;
       const fmtErr = formatActionableError(err);
-      this.state = 'error';
+      const isNetworkOffline =
+        fmtErr.code === 'TIMEOUT' || fmtErr.code === 'HOST_UNREACHABLE' || fmtErr.code === 'CONN_REFUSED';
+      this.state = isNetworkOffline ? 'offline' : 'error';
       this._deps.updateDeviceInDb(this.deviceId, {
-        status: 'error',
+        status: this.state,
         lastError: fmtErr.message,
         lastErrorBn: fmtErr.messageBn,
       });

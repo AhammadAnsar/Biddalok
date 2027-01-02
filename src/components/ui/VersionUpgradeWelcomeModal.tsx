@@ -83,16 +83,16 @@ export const VersionUpgradeWelcomeModal: React.FC = () => {
 
   const highlights = isBn
     ? [
-        'শিক্ষার্থী এনরোলমেন্টে ইন-অ্যাপ ৩৫×৪৫ মিমি বাংলাদেশ সরকারি মানের .svg (<= ১৫০ KB) ফটো ক্রপার, ০০১–৯৯৯ রোল প্যাডিং, ১৭-ডিজিট জন্ম নিবন্ধন ও লাইভ বাংলা/ইংরেজি স্ক্রিপ্ট ভ্যালিডেশন যুক্ত হয়েছে।',
-        'পূর্ণাঙ্গ শিক্ষার্থী রিপোর্ট ১-পৃষ্ঠার A4 PDF, দ্বিভাষিক Excel ইমপোর্ট/এক্সপোর্ট, PDF/OCR/Gemini স্মার্ট ইমপোর্ট এবং প্রোফাইলে একক মার্কশিট ও ফিল্ড-ভিত্তিক ডকুমেন্ট যাচাইকরণ যুক্ত হয়েছে।',
-        'পুরনো ইনস্টলেশনের জন্য অটো লেআউট ও স্কিমা মার্জ (এক-ক্লিক লেআউট মার্জ ব্যানার) এবং একক ডিফল্ট একাডেমিক ক্যাটাগরি নীতি কার্যকর করা হয়েছে।',
-        'package.json থেকে একক ভার্সন সোর্স (Single Source of Truth), ভার্সনড PWA ক্যাশ রিভিশন ও অটোমেটেড ভার্সন কনসিস্টেন্সি CI গেট যুক্ত হয়েছে।'
+        'প্রতিষ্ঠানের ধরন ও উপধরন নিশ্চিতকরণ ব্যানার প্রতিবার চালুতে ফিরে আসার সমস্যা স্থায়ীভাবে সমাধান করা হয়েছে — একবার নিশ্চিত করলেই তা স্থায়ীভাবে সংরক্ষিত থাকবে।',
+        'Attendance Studio (ZKTeco TCP ডিভাইস কানেক্টর, লাইভ নোটিফিকেশন ফিড, মাসিক রিপোর্ট ও PDF/Excel প্যারিটি, SQLite v13 / Dexie v23) যুক্ত হয়েছে।',
+        'সহজ সরাসরি ভর্তি (নতুন ভর্তি), ঐচ্ছিক ভর্তি নির্বাচন (ভর্তি পরীক্ষা ও ৪-অ্যাভাটার লাইভ লটারি স্টুডিও), ২-পৃষ্ঠার ভর্তি ফরম ও ফরম ডিজাইন স্টুডিও যুক্ত হয়েছে।',
+        'একক-কর্তৃত্ব ডাটাবেজ আর্কিটেকচার, আইসোলেটেড কনকারেন্ট ট্রানজ্যাকশন এবং FK-সেফ শিক্ষার্থী ডিলিট ও একাডেমিক অর্ডারিং যুক্ত হয়েছে।'
       ]
     : [
-        'Added in-app 35×45mm BD Govt .svg (<= 150 KB) photo/document cropper, 001–999 roll padding, 17-digit BRN & <= 7-digit ID validation, and live BN/EN script enforcement.',
-        'Delivered 1-page A4 Full Student Report PDF, unified bilingual Excel round-trip, Smart Import PDF/OCR/Gemini runner, single-student marksheet modal, and field-by-field document verification with zoom lightbox.',
-        'Added Legacy Layout & Schema Merge service with 1-click banner, single-default academic category invariants, and clean migration protection for existing installations.',
-        'Enforced Single Source of Truth application versioning (server.ts, backupService, Vite PWA cacheId) with an automated CI & release version-consistency gate.'
+        'Permanently fixed the one-time Institution Type & Subtype confirmation banner reappearing on every desktop launch — confirmed profiles now persist durably.',
+        'Integrated Attendance Studio with ZKTeco TCP connector, hardened DeviceSupervisor, live notification feed, and monthly report/PDF/Excel parity (SQLite v13 / Dexie v23).',
+        'Delivered simplified direct enrollment, optional Admission Selection (Exam & 4-Avatar Live Lottery Studio), merit-roll finalization, and 2-page Admission Form Design Studio.',
+        'Hardened single-authority database architecture with isolated concurrent transactions, OCC conflict detection, FK-safe student deletion, and canonical academic ordering.'
       ];
 
   return (

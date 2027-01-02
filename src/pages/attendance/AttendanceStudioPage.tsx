@@ -140,40 +140,113 @@ export default function AttendanceStudioPage() {
     loadAll();
   }, [loadAll]);
 
-  // Subscribe to live Electron biometric push events (main process already derived atomically)
+  // Subscribe to live Electron biometric push events (update ONLY affected rows; never full workspace reload on live punch!)
   useEffect(() => {
     const api = typeof window !== 'undefined' ? (window as any).desktopApi?.attendance : null;
     if (!api) return;
 
     const offLive = api.onLiveEvent(
-      async (payload: { events?: AttendanceRawEvent[]; isCatchUp?: boolean; derivedInMain?: boolean }) => {
-        if (Array.isArray(payload?.events) && payload.events.length > 0) {
-          try {
-            if (!payload.derivedInMain) {
-              await deriveDailyAttendanceForEvents(payload.events, {
-                students,
-                staff,
-                institutionName,
-                isHistoricalSync: Boolean(payload.isCatchUp),
-              });
-            }
+      async (payload: {
+        events?: AttendanceRawEvent[];
+        notifications?: Array<{ personType: 'student' | 'staff'; personId: string; date: string; dailyRecord?: any }>;
+        isCatchUp?: boolean;
+        derivedInMain?: boolean;
+      }) => {
+        if (!Array.isArray(payload?.events) || payload.events.length === 0) return;
+        try {
+          if (!payload.derivedInMain) {
+            await deriveDailyAttendanceForEvents(payload.events, {
+              students,
+              staff,
+              institutionName,
+              isHistoricalSync: Boolean(payload.isCatchUp),
+            });
             await loadAll();
-          } catch (err) {
-            console.error('[AttendanceStudio] Live refresh error:', err);
+            return;
           }
+
+          // Batch catch-up -> refresh once
+          if (payload.isCatchUp) {
+            await loadAll();
+            return;
+          }
+
+          // Incremental live update: prepend today's events & patch ONLY affected daily attendance rows
+          const todayEvs = payload.events.filter((e) => e.date === todayDate);
+          if (todayEvs.length > 0) {
+            setRecentEvents((prev) => {
+              const seen = new Set(prev.map((x) => x.id));
+              const fresh = todayEvs.filter((x) => !seen.has(x.id));
+              return [...fresh, ...prev].slice(0, 100);
+            });
+            setTotalEventsToday((prev) => prev + todayEvs.length);
+          }
+
+          const notifs = Array.isArray(payload.notifications) ? payload.notifications : [];
+          for (const n of notifs) {
+            if (!n.dailyRecord) continue;
+            if (n.personType === 'student' && n.date === todayDate) {
+              setStudentAttendanceToday((prev) => {
+                const idx = prev.findIndex((r) => r.studentId === n.personId && r.date === n.date);
+                if (idx >= 0) {
+                  const copy = [...prev];
+                  copy[idx] = n.dailyRecord;
+                  return copy;
+                }
+                return [...prev, n.dailyRecord];
+              });
+            } else if (n.personType === 'staff') {
+              if (n.date === todayDate) {
+                setStaffAttendanceToday((prev) => {
+                  const idx = prev.findIndex((r) => r.staffId === n.personId && r.date === n.date);
+                  if (idx >= 0) {
+                    const copy = [...prev];
+                    copy[idx] = n.dailyRecord;
+                    return copy;
+                  }
+                  return [...prev, n.dailyRecord];
+                });
+              }
+              if (n.date === staffDate) {
+                setStaffAttendanceSelected((prev) => {
+                  const idx = prev.findIndex((r) => r.staffId === n.personId && r.date === n.date);
+                  if (idx >= 0) {
+                    const copy = [...prev];
+                    copy[idx] = n.dailyRecord;
+                    return copy;
+                  }
+                  return [...prev, n.dailyRecord];
+                });
+              }
+            }
+          }
+        } catch (err) {
+          console.error('[AttendanceStudio] Incremental live update error:', err);
         }
       }
     );
 
-    const offStatus = api.onDeviceStatus(() => {
-      loadAll();
+    const offStatus = api.onDeviceStatus((updatedDev: AttendanceDeviceRecord | undefined) => {
+      if (updatedDev && updatedDev.id) {
+        setDevices((prev) => {
+          const idx = prev.findIndex((d) => d.id === updatedDev.id);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = updatedDev;
+            return copy;
+          }
+          return [...prev, updatedDev];
+        });
+      } else {
+        loadAll();
+      }
     });
 
     return () => {
       offLive?.();
       offStatus?.();
     };
-  }, [students, staff, institutionName, loadAll]);
+  }, [students, staff, institutionName, todayDate, staffDate, loadAll]);
 
   const handleTabSelect = (tab: StudioTab) => {
     setActiveTab(tab);
@@ -248,6 +321,7 @@ export default function AttendanceStudioPage() {
           todayDate={todayDate}
           students={students}
           staff={staff}
+          classes={academicClasses}
           studentAttendanceToday={studentAttendanceToday}
           staffAttendanceToday={staffAttendanceToday}
           devices={devices}

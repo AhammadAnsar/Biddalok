@@ -311,7 +311,12 @@ function deriveAndUpsertGroupInTx({
         );
       }
     }
-    return true;
+    return {
+      derived,
+      prevInTime: existing?.inTime || '',
+      prevOutTime: existing?.outTime || '',
+      nextRec,
+    };
   }
 
   // Staff member
@@ -364,7 +369,12 @@ function deriveAndUpsertGroupInTx({
   };
 
   stmts.upsertStfAtt.run(nextRec.id, nextRec.staffId, nextRec.date, nextRec.status, JSON.stringify(nextRec));
-  return true;
+  return {
+    derived,
+    prevInTime: existing?.inTime || '',
+    prevOutTime: existing?.outTime || '',
+    nextRec,
+  };
 }
 
 function prepareStatements(db) {
@@ -422,16 +432,28 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
   const enrollmentsByStudent = loadEnrollmentsByStudent(db);
 
   const mapRows = db
-    .prepare('SELECT deviceUserId, personType, personId FROM attendanceDeviceUsers WHERE deviceId = ?')
+    .prepare('SELECT deviceUserId, personType, personId, rawJson FROM attendanceDeviceUsers WHERE deviceId = ?')
     .all(device.id);
   const userMap = new Map();
   for (const m of mapRows) {
-    userMap.set(String(m.deviceUserId), { personType: m.personType, personId: m.personId });
+    let effectiveFrom = null;
+    try {
+      const parsed = m.rawJson ? JSON.parse(m.rawJson) : null;
+      if (parsed && typeof parsed.effectiveFrom === 'string' && parsed.effectiveFrom.trim()) {
+        effectiveFrom = parsed.effectiveFrom.trim().slice(0, 19);
+      }
+    } catch {}
+    userMap.set(String(m.deviceUserId), {
+      personType: m.personType,
+      personId: m.personId,
+      effectiveFrom,
+    });
   }
 
   const stmts = prepareStatements(db);
 
   const newEvents = [];
+  const notifications = [];
   let duplicateCount = 0;
   let unknownUserCount = 0;
   let derivedCount = 0;
@@ -440,7 +462,7 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
 
   const BATCH_SIZE = 500;
   const runSlice = db.transaction((slice) => {
-    const affected = new Map(); // key -> { personType, personId, date, allowSms, isReconcileMissing }
+    const affected = new Map(); // key -> { personType, personId, date, allowSms, isReconcileMissing, triggerEvent }
 
     for (const log of slice) {
       const deviceUserId = String(log.userId || '').trim();
@@ -451,7 +473,11 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
       const punchState = Number(log.punchState) || 0;
       const verifyMode = Number(log.verifyMode) || 0;
       const idempotencyKey = buildRawEventIdempotencyKey(device.id, deviceUserId, punchedAt, punchState);
-      const mapped = userMap.get(deviceUserId);
+      const mappedRaw = userMap.get(deviceUserId);
+      // Prevent reused device IDs (e.g. old test ID 999901) from misattributing punches recorded BEFORE effectiveFrom
+      const isBeforeEffective =
+        mappedRaw && mappedRaw.effectiveFrom && punchedAt.slice(0, 19) < mappedRaw.effectiveFrom;
+      const mapped = mappedRaw && !isBeforeEffective ? mappedRaw : null;
       const personType = mapped ? mapped.personType : 'unknown';
       const personId = mapped ? mapped.personId : null;
       const hostReceivedAt = log.hostReceivedAt || nowIso;
@@ -499,7 +525,14 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
           unknownUserCount++;
         } else if (personId) {
           const key = `${personType}|${personId}|${date}`;
-          affected.set(key, { personType, personId, date, allowSms: !isHistoricalSync, isReconcileMissing: false });
+          affected.set(key, {
+            personType,
+            personId,
+            date,
+            allowSms: !isHistoricalSync,
+            isReconcileMissing: false,
+            triggerEvent: record,
+          });
         }
       } else {
         duplicateCount++;
@@ -512,7 +545,14 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
                 ? Boolean(stmts.selectStuAtt.get(personId, date))
                 : Boolean(stmts.selectStfAtt.get(personId, date));
             if (!hasDaily) {
-              affected.set(key, { personType, personId, date, allowSms: false, isReconcileMissing: true });
+              affected.set(key, {
+                personType,
+                personId,
+                date,
+                allowSms: false,
+                isReconcileMissing: true,
+                triggerEvent: null,
+              });
             }
           }
         }
@@ -524,7 +564,7 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
     }
 
     for (const grp of affected.values()) {
-      const ok = deriveAndUpsertGroupInTx({
+      const res = deriveAndUpsertGroupInTx({
         db,
         grp,
         stmts,
@@ -539,9 +579,36 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
         allowSms: grp.allowSms,
         recordedByLabel: grp.isReconcileMissing ? 'Biometric Reconciliation' : 'Biometric Terminal',
       });
-      if (ok) {
+      if (res) {
         derivedCount++;
         if (grp.isReconcileMissing) reconciledMissingCount++;
+
+        // Build verified live notification metadata ONLY for newly committed live events (never historical/catch-up)
+        if (!isHistoricalSync && grp.triggerEvent && res.derived) {
+          const { derived, prevInTime, prevOutTime, nextRec } = res;
+          let verifiedAction = 'punch';
+          if (derived.outTime && !prevOutTime && (derived.isExplicitOut || grp.triggerEvent.punchState === 1 || grp.triggerEvent.punchState === 5)) {
+            verifiedAction = 'out';
+          } else if (derived.outTime && !prevOutTime && prevInTime) {
+            // Verified first/last OUT strictly after minOutGapMinutes
+            verifiedAction = 'out';
+          } else if (derived.inTime && !prevInTime) {
+            verifiedAction = 'in';
+          }
+          notifications.push({
+            eventId: grp.triggerEvent.id,
+            idempotencyKey: grp.triggerEvent.idempotencyKey,
+            personType: grp.personType,
+            personId: grp.personId,
+            date: grp.date,
+            punchedAt: grp.triggerEvent.punchedAt,
+            verifiedAction,
+            status: nextRec.status,
+            inTime: nextRec.inTime || '',
+            outTime: nextRec.outTime || '',
+            dailyRecord: nextRec,
+          });
+        }
       }
     }
   });
@@ -550,7 +617,15 @@ function persistAndDeriveBatchSqlite(db, device, rawLogs, source, options = {}) 
     runSlice(rawLogs.slice(i, i + BATCH_SIZE));
   }
 
-  return { newEvents, duplicateCount, unknownUserCount, derivedCount, reconciledMissingCount, maxPunchedAt };
+  return {
+    newEvents,
+    notifications,
+    duplicateCount,
+    unknownUserCount,
+    derivedCount,
+    reconciledMissingCount,
+    maxPunchedAt,
+  };
 }
 
 /**
@@ -624,10 +699,25 @@ function reconcileMissingDailyAttendanceSqlite(db, options = {}) {
  * Reconciles previously unmapped raw events for (deviceId, deviceUserId) once mapped
  * to a canonical student or staff member — strictly with ZERO historical SMS.
  */
-function reconcileUnmappedEventsForUser(db, { deviceId, deviceUserId, personType, personId }) {
-  const rows = db
-    .prepare("SELECT id, date, rawJson FROM attendanceRawEvents WHERE deviceId = ? AND deviceUserId = ? AND (personType = 'unknown' OR personId IS NULL)")
-    .all(deviceId, String(deviceUserId));
+function reconcileUnmappedEventsForUser(
+  db,
+  { deviceId, deviceUserId, personType, personId, effectiveFrom }
+) {
+  const effPrefix =
+    typeof effectiveFrom === 'string' && effectiveFrom.trim()
+      ? effectiveFrom.trim().slice(0, 19)
+      : null;
+  const rows = effPrefix
+    ? db
+        .prepare(
+          "SELECT id, date, punchedAt, rawJson FROM attendanceRawEvents WHERE deviceId = ? AND deviceUserId = ? AND (personType = 'unknown' OR personId IS NULL) AND substr(punchedAt, 1, 19) >= ?"
+        )
+        .all(deviceId, String(deviceUserId), effPrefix)
+    : db
+        .prepare(
+          "SELECT id, date, punchedAt, rawJson FROM attendanceRawEvents WHERE deviceId = ? AND deviceUserId = ? AND (personType = 'unknown' OR personId IS NULL)"
+        )
+        .all(deviceId, String(deviceUserId));
   if (rows.length === 0) return { updatedRawCount: 0, derivedDays: 0 };
 
   const settings = loadSettings(db);

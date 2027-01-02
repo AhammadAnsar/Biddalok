@@ -8,6 +8,15 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { Institution, Language, Student, AcademicSession, AdmissionYearItem, AcademicClass, AcademicGroup, AcademicSection, StaffMember, TestimonialSettings, AttestationSettings, IssuedTestimonial, ExamResult, WhiteLabelSettings, ExamTerm, SubjectItem, GradingRule, ExamRoutineItem, AdmitCardSettings, MarksheetStudioSettings, MasterLookupItem, ClassTeacherAssignment, SubjectTeacherAssignment, PayrollMonthlySheet, StaffDesignationItem, StaffSubjectItem, ManagingCommitteeInfo, ManagingCommitteeMember, SubCommittee, SubCommitteeMember, DesignationPermission, BankMasterItem, BankBranchItem, MasterSubject, Room, CurriculumDefinition, CurriculumSubjectMapping, PassLogicType, SubjectCategoryType, FinancialTransaction, StudentIdCardSettings, StaffIdCardSettings , FollowupCampaign, FollowupTeam, FollowupAssignment, FollowupVisit, SystemFontSettings, UiPreferences, ExamineeSelectionRecord, ExamDailyAttendanceRecord, AuthorityLogoItem, WebsiteConfig, PublicWebsiteBundle, WebsitePublicationSnapshot, MeritRankingPolicyConfig, ExamMarksDeletionSnapshot } from '../types';
 import { DEFAULT_MERIT_RANKING_POLICY } from '../utils/examCalculations';
 import {
+  getCanonicalClassOrderRank,
+  isValidCanonicalClassCode,
+  normalizeClassCode,
+  resolveDeterministicClassCode,
+  sortAcademicClasses,
+  sortAcademicSessionsDesc,
+  sortAdmissionYearsDesc,
+} from '../utils/academicOrdering';
+import {
   applyAssessmentReconciliationPlan,
   AssessmentReconciliationReport,
   ComponentMigrationMap,
@@ -354,7 +363,7 @@ export interface AppState {
  students: Student[];
  addStudent: (student: Student) => void;
  updateStudent: (id: string, student: Partial<Student>) => void;
- deleteStudent: (id: string) => void;
+ deleteStudent: (id: string) => Promise<void>;
  bulkAddStudents: (newStudents: Student[]) => void;
  bulkUpdateStudents: (updatedStudents: Student[]) => void;
 
@@ -386,7 +395,7 @@ export interface AppState {
   updateOtherScholarship: (id: string, record: Partial<import('../types').OtherScholarshipRecord>) => void;
   deleteOtherScholarship: (id: string) => void;
 
- bulkDeleteStudents: (ids: string[]) => void;
+ bulkDeleteStudents: (ids: string[]) => Promise<void>;
 
  staff: StaffMember[];
  addStaffMember: (member: StaffMember) => void;
@@ -481,9 +490,12 @@ export interface AppState {
  setDefaultAdmissionYear: (id: string) => void;
 
  academicClasses: AcademicClass[];
+ retiredClassCodes: string[];
  addAcademicClass: (cls: AcademicClass) => void;
  updateAcademicClass: (id: string, cls: Partial<AcademicClass>) => void;
- deleteAcademicClass: (id: string) => void;
+ deleteAcademicClass: (id: string) => boolean;
+ archiveAcademicClass: (id: string) => void;
+ restoreAcademicClass: (id: string) => void;
  setDefaultClass: (id: string) => void;
 
  academicGroups: AcademicGroup[];
@@ -749,30 +761,30 @@ const defaultInstitution: Institution = {
  defaultSession: '2026',
 };
 
-export const defaultSessions: AcademicSession[] = [
-  { id: 'sess-2026-s', name: '2026', nameBn: '২০২৬', isDefault: true },
-  { id: 'sess-2024', name: '2024-2025', nameBn: '২০২৪-২০২৫', isDefault: false },
-  { id: 'sess-2025', name: '2025-2026', nameBn: '২০২৫-২০২৬', isDefault: false },
-  { id: 'sess-2026', name: '2026-2027', nameBn: '২০২৬-২০২৭', isDefault: false },
+export const defaultSessions: AcademicSession[] = sortAcademicSessionsDesc([
   { id: 'sess-2027', name: '2027-2028', nameBn: '২০২৭-২০২৮', isDefault: false },
-];
+  { id: 'sess-2026-s', name: '2026', nameBn: '২০২৬', isDefault: true },
+  { id: 'sess-2026', name: '2026-2027', nameBn: '২০২৬-২০২৭', isDefault: false },
+  { id: 'sess-2025', name: '2025-2026', nameBn: '২০২৫-২০২৬', isDefault: false },
+  { id: 'sess-2024', name: '2024-2025', nameBn: '২০২৪-২০২৫', isDefault: false },
+]);
 
-export const defaultAdmissionYears: AdmissionYearItem[] = [
-  { id: 'yr-2023', year: '2023', yearBn: '২০২৩', isDefault: false },
-  { id: 'yr-2024', year: '2024', yearBn: '২০২৪', isDefault: false },
-  { id: 'yr-2025', year: '2025', yearBn: '২০২৫', isDefault: false },
-  { id: 'yr-2026', year: '2026', yearBn: '২০২৬', isDefault: true },
-  { id: 'yr-2027', year: '2027', yearBn: '২০২৭', isDefault: false },
+export const defaultAdmissionYears: AdmissionYearItem[] = sortAdmissionYearsDesc([
   { id: 'yr-2028', year: '2028', yearBn: '২০২৮', isDefault: false },
-];
+  { id: 'yr-2027', year: '2027', yearBn: '২০২৭', isDefault: false },
+  { id: 'yr-2026', year: '2026', yearBn: '২০২৬', isDefault: true },
+  { id: 'yr-2025', year: '2025', yearBn: '২০২৫', isDefault: false },
+  { id: 'yr-2024', year: '2024', yearBn: '২০২৪', isDefault: false },
+  { id: 'yr-2023', year: '2023', yearBn: '২০২৩', isDefault: false },
+]);
 
-export const defaultClasses: AcademicClass[] = [
-  { id: 'cls_six', name: 'Six', nameEn: 'Six', nameBn: 'ষষ্ঠ', code: '6', status: 'active', isDefault: true, orderIndex: 1 },
-  { id: 'cls_seven', name: 'Seven', nameEn: 'Seven', nameBn: 'সপ্তম', code: '7', status: 'active', isDefault: false, orderIndex: 2 },
-  { id: 'cls_eight', name: 'Eight', nameEn: 'Eight', nameBn: 'অষ্টম', code: '8', status: 'active', isDefault: false, orderIndex: 3 },
-  { id: 'cls_nine', name: 'Nine', nameEn: 'Nine', nameBn: 'নবম', code: '9', status: 'active', isDefault: false, orderIndex: 4 },
-  { id: 'cls_ten', name: 'Ten', nameEn: 'Ten', nameBn: 'দশম', code: '10', status: 'active', isDefault: false, orderIndex: 5 },
-];
+export const defaultClasses: AcademicClass[] = sortAcademicClasses([
+  { id: 'cls_six', name: 'Six', nameEn: 'Six', nameBn: 'ষষ্ঠ', code: 'C06', status: 'active', isDefault: true, orderIndex: getCanonicalClassOrderRank('C06') },
+  { id: 'cls_seven', name: 'Seven', nameEn: 'Seven', nameBn: 'সপ্তম', code: 'C07', status: 'active', isDefault: false, orderIndex: getCanonicalClassOrderRank('C07') },
+  { id: 'cls_eight', name: 'Eight', nameEn: 'Eight', nameBn: 'অষ্টম', code: 'C08', status: 'active', isDefault: false, orderIndex: getCanonicalClassOrderRank('C08') },
+  { id: 'cls_nine', name: 'Nine', nameEn: 'Nine', nameBn: 'নবম', code: 'C09', status: 'active', isDefault: false, orderIndex: getCanonicalClassOrderRank('C09') },
+  { id: 'cls_ten', name: 'Ten', nameEn: 'Ten', nameBn: 'দশম', code: 'C10', status: 'active', isDefault: false, orderIndex: getCanonicalClassOrderRank('C10') },
+]);
 
 export const defaultGroups: AcademicGroup[] = [
   { id: 'grp_general', name: 'General', nameBn: 'সাধারণ', isDefault: true },
@@ -2704,19 +2716,26 @@ export const useAppStore = create<AppState>()(
  },
  deleteStudent: (id) => {
  assertPermission('students:delete', 'Delete Student');
- safePersist('students', 'delete', DatabaseProvider.delete('students', id));
+ let prevSnapshot: Partial<AppState> | null = null;
+ let touchedSiblings: Student[] = [];
+ let nextScholarshipsForSave: import('../types').ScholarshipRecord[] = [];
  set((state) => {
+ prevSnapshot = {
+ students: state.students,
+ scholarships: state.scholarships,
+ examResults: state.examResults,
+ followupAssignments: state.followupAssignments,
+ followupVisits: state.followupVisits,
+ };
  const nextScholarships = (state.scholarships || []).filter((r) => r.studentId !== id);
+ nextScholarshipsForSave = nextScholarships;
  const nextExamResults = (state.examResults || []).filter((r) => r.studentId !== id);
  const nextFollowupAssignments = (state.followupAssignments || []).filter((a) => a.studentId !== id);
  const nextFollowupVisits = (state.followupVisits || []).filter((v) => v.studentId !== id);
- DatabaseProvider.saveSettings('scholarships', nextScholarships).catch(() => {});
 
  const isBnLang = state.language !== 'en';
  const cleaned = removeReciprocalSiblingsOnDelete(state.students || [], id, isBnLang);
- cleaned.touchedSiblings.forEach((sib) => {
- safePersist('students', 'sync', DatabaseProvider.insertOrReplace('students', sib));
- });
+ touchedSiblings = cleaned.touchedSiblings;
 
  return {
  students: cleaned.students,
@@ -2725,6 +2744,25 @@ export const useAppStore = create<AppState>()(
  followupAssignments: nextFollowupAssignments,
  followupVisits: nextFollowupVisits,
  };
+ });
+
+ return DatabaseProvider.delete('students', id)
+ .then(() => {
+ DatabaseProvider.saveSettings('scholarships', nextScholarshipsForSave).catch(() => {});
+ touchedSiblings.forEach((sib) => {
+ safePersist('students', 'sync', DatabaseProvider.insertOrReplace('students', sib));
+ });
+ })
+ .catch((err) => {
+ const msg = String((err as Error)?.message || err || '');
+ if (msg.includes('MissingAPIError') || msg.includes('IndexedDB API missing')) {
+ console.error('[Persistence Failure] Domain: students | Operation: delete ->', err);
+ return;
+ }
+ if (prevSnapshot) {
+ set(prevSnapshot);
+ }
+ throw err;
  });
  },
  bulkAddStudents: (newStudents) => {
@@ -3125,14 +3163,22 @@ export const useAppStore = create<AppState>()(
 
  bulkDeleteStudents: (ids: string[]) => {
  assertPermission('students:delete', 'Bulk Delete Students');
- safePersist('students', 'delete', DatabaseProvider.bulkDelete('students', ids));
+ let prevSnapshot: Partial<AppState> | null = null;
+ let nextScholarshipsForSave: import('../types').ScholarshipRecord[] = [];
  set((state) => {
+ prevSnapshot = {
+ students: state.students,
+ scholarships: state.scholarships,
+ examResults: state.examResults,
+ followupAssignments: state.followupAssignments,
+ followupVisits: state.followupVisits,
+ };
  const idSet = new Set(ids);
  const nextScholarships = (state.scholarships || []).filter((r) => !idSet.has(r.studentId));
+ nextScholarshipsForSave = nextScholarships;
  const nextExamResults = (state.examResults || []).filter((r) => !idSet.has(r.studentId));
  const nextFollowupAssignments = (state.followupAssignments || []).filter((a) => !idSet.has(a.studentId));
  const nextFollowupVisits = (state.followupVisits || []).filter((v) => !idSet.has(v.studentId));
- DatabaseProvider.saveSettings('scholarships', nextScholarships).catch(() => {});
  return {
  students: (state.students || []).filter((s) => !idSet.has(s.id)),
  scholarships: nextScholarships,
@@ -3140,6 +3186,22 @@ export const useAppStore = create<AppState>()(
  followupAssignments: nextFollowupAssignments,
  followupVisits: nextFollowupVisits,
  };
+ });
+
+ return DatabaseProvider.bulkDelete('students', ids)
+ .then(() => {
+ DatabaseProvider.saveSettings('scholarships', nextScholarshipsForSave).catch(() => {});
+ })
+ .catch((err) => {
+ const msg = String((err as Error)?.message || err || '');
+ if (msg.includes('MissingAPIError') || msg.includes('IndexedDB API missing')) {
+ console.error('[Persistence Failure] Domain: students | Operation: delete ->', err);
+ return;
+ }
+ if (prevSnapshot) {
+ set(prevSnapshot);
+ }
+ throw err;
  });
  },
 
@@ -3838,9 +3900,11 @@ export const useAppStore = create<AppState>()(
  addAcademicSession: (sess) => {
  set((state) => {
    const base = state.academicSessions || defaultSessions;
-   const next = sess.isDefault
-     ? [...base.map((s) => ({ ...s, isDefault: false })), sess]
-     : [...base, sess];
+   const next = sortAcademicSessionsDesc(
+     sess.isDefault
+       ? [...base.map((s) => ({ ...s, isDefault: false })), sess]
+       : [...base, sess]
+   );
    safePersist('academicSessions', 'sync', DatabaseProvider.replaceAll('academicSessions', next));
    return { academicSessions: next };
  });
@@ -3849,12 +3913,14 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const currentSessions = state.academicSessions || defaultSessions;
  const oldSess = currentSessions.find(s => s.id === id);
- const newSessions = currentSessions.map((s) =>
-   s.id === id
-     ? { ...s, ...data }
-     : data.isDefault
-     ? { ...s, isDefault: false }
-     : s
+ const newSessions = sortAcademicSessionsDesc(
+   currentSessions.map((s) =>
+     s.id === id
+       ? { ...s, ...data }
+       : data.isDefault
+       ? { ...s, isDefault: false }
+       : s
+   )
  );
  const primaryName = data.name || (oldSess ? oldSess.name : '');
 
@@ -3897,13 +3963,17 @@ export const useAppStore = create<AppState>()(
  deleteAcademicSession: (id) => {
  safePersist('academicSessions', 'delete', DatabaseProvider.delete('academicSessions', id));
  set((state) => {
-   const next = (state.academicSessions || defaultSessions).filter((s) => s.id !== id);
+   const next = sortAcademicSessionsDesc(
+     (state.academicSessions || defaultSessions).filter((s) => s.id !== id)
+   );
    return { academicSessions: next };
  });
  },
  setDefaultSession: (id) =>
  set((state) => {
- const next = (state.academicSessions || defaultSessions).map((s) => ({ ...s, isDefault: s.id === id }));
+ const next = sortAcademicSessionsDesc(
+   (state.academicSessions || defaultSessions).map((s) => ({ ...s, isDefault: s.id === id }))
+ );
  safePersist('academicSessions', 'sync', DatabaseProvider.replaceAll('academicSessions', next));
  return { academicSessions: next };
  }),
@@ -3912,9 +3982,11 @@ export const useAppStore = create<AppState>()(
  addAdmissionYear: (yr) => {
  set((state) => {
    const base = state.admissionYears || defaultAdmissionYears;
-   const next = yr.isDefault
-     ? [...base.map((y) => ({ ...y, isDefault: false })), yr]
-     : [...base, yr];
+   const next = sortAdmissionYearsDesc(
+     yr.isDefault
+       ? [...base.map((y) => ({ ...y, isDefault: false })), yr]
+       : [...base, yr]
+   );
    safePersist('admissionYears', 'sync', DatabaseProvider.replaceAll('admissionYears', next));
    return { admissionYears: next };
  });
@@ -3923,12 +3995,14 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const currentYears = state.admissionYears || defaultAdmissionYears;
  const oldYr = currentYears.find((y) => y.id === id);
- const newYears = currentYears.map((y) =>
-   y.id === id
-     ? { ...y, ...data }
-     : data.isDefault
-     ? { ...y, isDefault: false }
-     : y
+ const newYears = sortAdmissionYearsDesc(
+   currentYears.map((y) =>
+     y.id === id
+       ? { ...y, ...data }
+       : data.isDefault
+       ? { ...y, isDefault: false }
+       : y
+   )
  );
  const primaryYear = data.year || (oldYr ? oldYr.year : '');
 
@@ -3953,24 +4027,52 @@ export const useAppStore = create<AppState>()(
  deleteAdmissionYear: (id) => {
  safePersist('admissionYears', 'delete', DatabaseProvider.delete('admissionYears', id));
  set((state) => {
-   const next = (state.admissionYears || defaultAdmissionYears).filter((y) => y.id !== id);
+   const next = sortAdmissionYearsDesc(
+     (state.admissionYears || defaultAdmissionYears).filter((y) => y.id !== id)
+   );
    return { admissionYears: next };
  });
  },
  setDefaultAdmissionYear: (id) =>
  set((state) => {
- const next = (state.admissionYears || defaultAdmissionYears).map((y) => ({ ...y, isDefault: y.id === id }));
+ const next = sortAdmissionYearsDesc(
+   (state.admissionYears || defaultAdmissionYears).map((y) => ({ ...y, isDefault: y.id === id }))
+ );
  safePersist('admissionYears', 'sync', DatabaseProvider.replaceAll('admissionYears', next));
  return { admissionYears: next };
  }),
 
  academicClasses: defaultClasses,
+ retiredClassCodes: [],
  addAcademicClass: (cls) => {
  set((state) => {
    const base = state.academicClasses || defaultClasses;
-   const next = cls.isDefault
-     ? [...base.map((c) => ({ ...c, isDefault: false })), cls]
-     : [...base, cls];
+   const occupied = new Set(
+     base.map((c) => normalizeClassCode(c.code)).filter((c): c is string => Boolean(c))
+   );
+   const retired = new Set(
+     (state.retiredClassCodes || [])
+       .map((c) => normalizeClassCode(c))
+       .filter((c): c is string => Boolean(c))
+   );
+   const assignedCode = resolveDeterministicClassCode(
+     cls,
+     occupied,
+     retired,
+     state.institution?.institutionType
+   );
+   const preparedClass: AcademicClass = {
+     ...cls,
+     nameEn: cls.nameEn || cls.name,
+     code: assignedCode,
+     status: cls.status || 'active',
+     orderIndex: getCanonicalClassOrderRank(assignedCode),
+   };
+   const next = sortAcademicClasses(
+     preparedClass.isDefault
+       ? [...base.map((c) => ({ ...c, isDefault: false })), preparedClass]
+       : [...base, preparedClass]
+   );
    safePersist('academicClasses', 'sync', DatabaseProvider.replaceAll('academicClasses', next));
    return { academicClasses: next };
  });
@@ -3979,15 +4081,28 @@ export const useAppStore = create<AppState>()(
  set((state) => {
  const currentClasses = state.academicClasses || defaultClasses;
  const oldCls = currentClasses.find(c => c.id === id);
- const newClasses = currentClasses.map((c) =>
-   c.id === id
-     ? { ...c, ...data }
-     : data.isDefault
-     ? { ...c, isDefault: false }
-     : c
+ // Immutable class code: once a valid canonical code exists, renaming/editing NEVER changes it
+ const { code: _ignoredCode, id: _ignoredId, ...safePatch } = data;
+ const preservedCode = oldCls && isValidCanonicalClassCode(oldCls.code)
+   ? normalizeClassCode(oldCls.code)!
+   : oldCls?.code;
+ const newClasses = sortAcademicClasses(
+   currentClasses.map((c) =>
+     c.id === id
+       ? {
+           ...c,
+           ...safePatch,
+           nameEn: safePatch.nameEn || safePatch.name || c.nameEn || c.name,
+           code: preservedCode || c.code,
+           orderIndex: preservedCode ? getCanonicalClassOrderRank(preservedCode) : c.orderIndex,
+         }
+       : safePatch.isDefault
+       ? { ...c, isDefault: false }
+       : c
+   )
  );
- const newName = data.name || (oldCls ? oldCls.name : '');
- const newNameBn = data.nameBn || (oldCls ? oldCls.nameBn : '');
+ const newName = safePatch.name || (oldCls ? oldCls.name : '');
+ const newNameBn = safePatch.nameBn || (oldCls ? oldCls.nameBn : '');
  const primaryName = newName || newNameBn;
 
  // Cascade update to students
@@ -4055,15 +4170,92 @@ export const useAppStore = create<AppState>()(
  };
  }),
  deleteAcademicClass: (id) => {
+ const state = get();
+ const currentClasses = state.academicClasses || defaultClasses;
+ const target = currentClasses.find((c) => c.id === id);
+ if (!target) return false;
+
+ const matchesClassRef = (refId?: string, refName?: string) =>
+   refId === target.id ||
+   (Boolean(refName) && (refName === target.name || (Boolean(target.nameBn) && refName === target.nameBn)));
+
+ const hasStudentRef = (state.students || []).some((s) => matchesClassRef(s.classId, s.class));
+ const hasResultRef = (state.examResults || []).some((r) => matchesClassRef(r.classId, r.className));
+ const hasCurriculumRef = (state.curriculumMappings || []).some((m) => matchesClassRef(m.classId, m.className));
+ const hasRoutineRef = (state.examRoutines || []).some((rt) => matchesClassRef(rt.classId, rt.className));
+ const hasClassTeacherRef = (state.classTeacherAssignments || []).some((a) =>
+   matchesClassRef(a.classId, a.className)
+ );
+ const hasSubjectTeacherRef = (state.subjectTeacherAssignments || []).some((a) =>
+   matchesClassRef(a.classId, a.className)
+ );
+
+ // Prevent deletion of referenced classes to protect historical integrity
+ if (
+   hasStudentRef ||
+   hasResultRef ||
+   hasCurriculumRef ||
+   hasRoutineRef ||
+   hasClassTeacherRef ||
+   hasSubjectTeacherRef
+ ) {
+   return false;
+ }
+
+ const retiredCode = normalizeClassCode(target.code);
+ const nextRetired =
+   retiredCode && !(state.retiredClassCodes || []).includes(retiredCode)
+     ? [...(state.retiredClassCodes || []), retiredCode]
+     : state.retiredClassCodes || [];
+
  safePersist('academicClasses', 'delete', DatabaseProvider.delete('academicClasses', id));
- set((state) => {
-   const next = (state.academicClasses || defaultClasses).filter((c) => c.id !== id);
-   return { academicClasses: next };
+ if (retiredCode) {
+   safePersist('retiredClassCodes', 'sync', DatabaseProvider.saveSettings('retiredClassCodes', nextRetired));
+ }
+ set((s) => {
+   const next = sortAcademicClasses((s.academicClasses || defaultClasses).filter((c) => c.id !== id));
+   return { academicClasses: next, retiredClassCodes: nextRetired };
  });
+ return true;
  },
+ archiveAcademicClass: (id) =>
+ set((state) => {
+   const currentClasses = state.academicClasses || defaultClasses;
+   const target = currentClasses.find((c) => c.id === id);
+   if (!target) return state;
+   const retiredCode = normalizeClassCode(target.code);
+   const nextRetired =
+     retiredCode && !(state.retiredClassCodes || []).includes(retiredCode)
+       ? [...(state.retiredClassCodes || []), retiredCode]
+       : state.retiredClassCodes || [];
+   const next = sortAcademicClasses(
+     currentClasses.map((c) =>
+       c.id === id ? { ...c, status: 'inactive', isDefault: false } : c
+     )
+   );
+   safePersist('academicClasses', 'sync', DatabaseProvider.replaceAll('academicClasses', next));
+   if (retiredCode) {
+     safePersist('retiredClassCodes', 'sync', DatabaseProvider.saveSettings('retiredClassCodes', nextRetired));
+   }
+   return { academicClasses: next, retiredClassCodes: nextRetired };
+ }),
+ restoreAcademicClass: (id) =>
+ set((state) => {
+   const currentClasses = state.academicClasses || defaultClasses;
+   const next = sortAcademicClasses(
+     currentClasses.map((c) => (c.id === id ? { ...c, status: 'active' } : c))
+   );
+   safePersist('academicClasses', 'sync', DatabaseProvider.replaceAll('academicClasses', next));
+   return { academicClasses: next };
+ }),
  setDefaultClass: (id) =>
  set((state) => {
- const next = (state.academicClasses || defaultClasses).map((c) => ({ ...c, isDefault: c.id === id }));
+ const next = sortAcademicClasses(
+   (state.academicClasses || defaultClasses).map((c) => ({
+     ...c,
+     isDefault: c.id === id && c.status !== 'inactive',
+   }))
+ );
  safePersist('academicClasses', 'sync', DatabaseProvider.replaceAll('academicClasses', next));
  return { academicClasses: next };
  }),

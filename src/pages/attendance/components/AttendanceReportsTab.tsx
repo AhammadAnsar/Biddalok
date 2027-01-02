@@ -60,14 +60,30 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
 }) => {
   const fmt = (v: string | number) => (isBn ? toBengaliNumber(v) : String(v));
 
-  const [reportType, setReportType] = useState<ReportType>('monthly_register');
+  const defaultSessionId = useMemo(() => {
+    const active = sessions.find((s) => (s as any).isActive || (s as any).isCurrent || (s as any).status === 'active');
+    return active?.id || 'all';
+  }, [sessions]);
+
+  const [reportType, setReportType] = useState<ReportType>('class_summary');
   const [personType, setPersonType] = useState<AttendancePersonType>('student');
   const [yearMonth, setYearMonth] = useState(new Date().toISOString().slice(0, 7));
-  const [academicSessionId, setAcademicSessionId] = useState<string>('all');
+  const [academicSessionId, setAcademicSessionId] = useState<string>(defaultSessionId);
   const [classId, setClassId] = useState<string>('all');
   const [sectionId, setSectionId] = useState<string>('all');
+  const [staffCategory, setStaffCategory] = useState<string>('all');
   const [minAbsences, setMinAbsences] = useState<number>(3);
+  const [reportPage, setReportPage] = useState<number>(0);
   const [loading, setLoading] = useState(false);
+
+  const staffCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const st of staff) {
+      const cat = (st as any).category || (isBn ? st.designationBn || st.designation : st.designation || st.designationBn);
+      if (cat) set.add(cat);
+    }
+    return Array.from(set).sort();
+  }, [staff, isBn]);
 
   const [rows, setRows] = useState<MonthlyRegisterRow[]>([]);
   const [daysInMonth, setDaysInMonth] = useState(30);
@@ -83,11 +99,19 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
   const [smsTriggerOnIn, setSmsTriggerOnIn] = useState(settings.smsTriggerOnIn);
   const [smsTriggerOnOut, setSmsTriggerOnOut] = useState(settings.smsTriggerOnOut);
 
+  const needsClassSelectionForDetailed =
+    reportType === 'monthly_register' && personType === 'student' && classId === 'all' && classes.length > 0;
+
   const loadReport = async () => {
     setLoading(true);
     try {
       if (reportType === 'sms_outbox') {
         setSmsOutbox(await getAttendanceSmsOutbox(100));
+        return;
+      }
+      // Never load/render the entire institution's 1–31 detailed student register at once
+      if (needsClassSelectionForDetailed) {
+        setRows([]);
         return;
       }
       const targetType: AttendancePersonType =
@@ -96,16 +120,24 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
           : reportType === 'class_summary' || reportType === 'stipend_attendance'
           ? 'student'
           : personType;
+      const filteredStaff =
+        targetType === 'staff' && staffCategory !== 'all'
+          ? staff.filter((st) => {
+              const cat = (st as any).category || (isBn ? st.designationBn || st.designation : st.designation || st.designationBn);
+              return cat === staffCategory;
+            })
+          : staff;
       const res = await buildMonthlyRegisterReport({
         personType: targetType,
         yearMonth,
         students,
-        staff,
+        staff: filteredStaff,
         classId,
         sectionId,
         academicSessionId,
       });
       setRows(res.rows);
+      setReportPage(0);
       setDaysInMonth(res.daysInMonth);
       setTotalWorkingDays(res.totalWorkingDays);
       setStipendThreshold(res.stipendThreshold);
@@ -118,7 +150,7 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
 
   useEffect(() => {
     loadReport();
-  }, [reportType, personType, yearMonth, academicSessionId, classId, sectionId]);
+  }, [reportType, personType, yearMonth, academicSessionId, classId, sectionId, staffCategory]);
 
   const classSummaryRows = useMemo(() => {
     if (reportType !== 'class_summary') return [];
@@ -636,6 +668,18 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                   </select>
                 </>
               )}
+              {(personType === 'staff' || reportType === 'staff_punctuality') && staffCategories.length > 0 && (
+                <select
+                  value={staffCategory}
+                  onChange={(e) => setStaffCategory(e.target.value)}
+                  className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                >
+                  <option value="all">{isBn ? 'সকল পদবি / ক্যাটাগরি' : 'All Staff Categories'}</option>
+                  {staffCategories.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
+                </select>
+              )}
               {reportType === 'irregular_absence' && (
                 <label className="inline-flex items-center gap-1.5 text-xs text-slate-700">
                   {isBn ? 'ন্যূনতম অনুপস্থিতি:' : 'Min Absences:'}
@@ -655,11 +699,21 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
               <button type="button" onClick={loadReport} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-white hover:bg-slate-50">
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
-              <button type="button" onClick={handleExportPdf} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800">
+              <button
+                type="button"
+                disabled={needsClassSelectionForDetailed}
+                onClick={handleExportPdf}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
+              >
                 <Download className="w-3.5 h-3.5" />
                 {isBn ? 'A4 PDF প্রিন্ট' : 'Export A4 PDF'}
               </button>
-              <button type="button" onClick={handleExportExcel} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-white hover:bg-slate-50">
+              <button
+                type="button"
+                disabled={needsClassSelectionForDetailed}
+                onClick={handleExportExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40"
+              >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 Excel
               </button>
@@ -680,7 +734,7 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
                   <tr>
-                    <th className="px-4 py-2.5">{isBn ? 'শ্রেণি' : 'Class'}</th>
+                    <th className="px-4 py-2.5">{isBn ? 'শ্রেণি (বিস্তারিত দেখতে ক্লিক করুন)' : 'Class (click for 1–31 register)'}</th>
                     <th className="px-4 py-2.5 text-center">{isBn ? 'শিক্ষার্থী' : 'Students'}</th>
                     <th className="px-4 py-2.5 text-center">{isBn ? 'উপস্থিত দিন' : 'Present Days'}</th>
                     <th className="px-4 py-2.5 text-center">{isBn ? 'অনুপস্থিত দিন' : 'Absent Days'}</th>
@@ -690,8 +744,16 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {classSummaryRows.map((c) => (
-                    <tr key={c.classId}>
-                      <td className="px-4 py-2.5 font-medium text-slate-900">{c.className}</td>
+                    <tr
+                      key={c.classId}
+                      onClick={() => {
+                        setClassId(c.classId);
+                        setPersonType('student');
+                        setReportType('monthly_register');
+                      }}
+                      className="hover:bg-slate-50 cursor-pointer transition-colors"
+                    >
+                      <td className="px-4 py-2.5 font-medium text-indigo-700 hover:underline">{c.className}</td>
                       <td className="px-4 py-2.5 text-center">{fmt(c.students)}</td>
                       <td className="px-4 py-2.5 text-center text-emerald-700">{fmt(c.presentDays)}</td>
                       <td className="px-4 py-2.5 text-center text-rose-700">{fmt(c.absentDays)}</td>
@@ -721,108 +783,150 @@ export const AttendanceReportsTab: React.FC<AttendanceReportsTabProps> = ({
                   </tfoot>
                 )}
               </table>
+            ) : needsClassSelectionForDetailed ? (
+              <div className="p-8 text-center space-y-2">
+                <p className="text-sm font-medium text-slate-800">
+                  {isBn
+                    ? 'বিস্তারিত মাসিক ১–৩১ রেজিস্টার দেখতে উপরের ফিল্টার থেকে একটি শ্রেণি নির্বাচন করুন।'
+                    : 'Select a specific class above to load its detailed Monthly 1–31 Register.'}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {isBn
+                    ? 'দ্রুতগতির পারফরম্যান্সের জন্য পুরো প্রতিষ্ঠানের বিস্তারিত রেজিস্টার একসাথে লোড করা হয় না। "শ্রেণিভিত্তিক সারসংক্ষেপ" থেকে যেকোনো শ্রেণিতে ক্লিক করেও সরাসরি রেজিস্টার খুলতে পারবেন।'
+                    : 'For smooth performance, detailed 1–31 registers load per class. You can also click any class in Class Summary to open its register directly.'}
+                </p>
+              </div>
             ) : (
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-                  <tr>
-                    <th className="px-3 py-2.5 font-semibold">{isBn ? 'রোল/আইডি' : 'Roll/ID'}</th>
-                    <th className="px-3 py-2.5 font-semibold">{isBn ? 'নাম' : 'Name'}</th>
-                    {reportType === 'monthly_register' &&
-                      Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => (
-                        <th key={d} className="px-1 py-2.5 text-center font-medium w-6">{fmt(d)}</th>
-                      ))}
-                    <th className="px-2 py-2.5 text-center">{isBn ? 'কার্য.' : 'Work'}</th>
-                    <th className="px-2 py-2.5 text-center">{isBn ? 'উপ.' : 'P'}</th>
-                    <th className="px-2 py-2.5 text-center">{isBn ? 'বিলম্ব' : 'L'}</th>
-                    <th className="px-2 py-2.5 text-center">{isBn ? 'অর্ধ.' : 'HD'}</th>
-                    <th className="px-2 py-2.5 text-center">{isBn ? 'অনু.' : 'A'}</th>
-                    <th className="px-2 py-2.5 text-center">{isBn ? 'ছুটি' : 'LV'}</th>
-                    <th className="px-2 py-2.5 text-center">{isBn ? 'অচি.' : 'Unm.'}</th>
-                    <th className="px-3 py-2.5 text-right">%</th>
-                    {reportType === 'irregular_absence' && (
-                      <th className="px-2.5 py-2.5 text-center">{isBn ? 'টানা অনু.' : 'Streak'}</th>
-                    )}
-                    {reportType === 'stipend_attendance' && stipendThreshold !== null && (
-                      <th className="px-3 py-2.5 text-center">{isBn ? 'যোগ্যতা' : 'Eligibility'}</th>
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {activeRows.length === 0 ? (
+              <>
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <tr>
-                      <td colSpan={44} className="px-4 py-8 text-center text-slate-500">
-                        {isBn ? 'এই ফিল্টারে কোনো তথ্য পাওয়া যায়নি।' : 'No attendance data for selected filter.'}
-                      </td>
-                    </tr>
-                  ) : (
-                    activeRows.map((r) => (
-                      <tr key={r.personId} className="hover:bg-slate-50/70">
-                        <td className="px-3 py-2 font-mono text-slate-600">{fmt(r.code)}</td>
-                        <td className="px-3 py-2 font-medium text-slate-900 whitespace-nowrap">{r.name}</td>
-                        {reportType === 'monthly_register' &&
-                          Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => {
-                            const v = r.days[d] || '';
-                            const color =
-                              v === 'P' ? 'text-emerald-700' :
-                              v === 'L' ? 'text-amber-700' :
-                              v === 'HD' ? 'text-indigo-700 font-medium' :
-                              v === 'A' ? 'text-rose-700 font-semibold' :
-                              v === 'LV' ? 'text-sky-700' : 'text-slate-300';
-                            return <td key={d} className={`px-1 py-2 text-center ${color}`}>{v || '·'}</td>;
-                          })}
-                        <td className="px-2 py-2 text-center text-slate-600">{fmt(r.workingDays)}</td>
-                        <td className="px-2 py-2 text-center text-emerald-700 font-medium">{fmt(r.presentDays)}</td>
-                        <td className="px-2 py-2 text-center text-amber-700">{fmt(r.lateDays)}</td>
-                        <td className="px-2 py-2 text-center text-indigo-700">{fmt(r.halfDays || 0)}</td>
-                        <td className="px-2 py-2 text-center text-rose-700">{fmt(r.absentDays)}</td>
-                        <td className="px-2 py-2 text-center text-sky-700">{fmt(r.leaveDays)}</td>
-                        <td className="px-2 py-2 text-center text-slate-500">{fmt(r.unmarkedDays)}</td>
-                        <td className="px-3 py-2 text-right font-semibold text-slate-900">{fmt(r.percentage)}%</td>
-                        {reportType === 'irregular_absence' && (
-                          <td className="px-2.5 py-2 text-center font-semibold text-rose-700">{fmt(r.consecutiveAbsences)}</td>
-                        )}
-                        {reportType === 'stipend_attendance' && stipendThreshold !== null && (
-                          <td className="px-3 py-2 text-center">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                                r.stipendStatus === 'eligible'
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : r.stipendStatus === 'incomplete'
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-rose-50 text-rose-700'
-                              }`}
-                            >
-                              {stipendStatusLabel(r.stipendStatus)}
-                            </span>
-                          </td>
-                        )}
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-                {activeRows.length > 0 && (
-                  <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-slate-900">
-                    <tr>
-                      <td className="px-3 py-2" />
-                      <td className="px-3 py-2">{isBn ? 'মোট / গড়' : 'Total / Avg'}</td>
+                      <th className="px-3 py-2.5 font-semibold">{isBn ? 'রোল/আইডি' : 'Roll/ID'}</th>
+                      <th className="px-3 py-2.5 font-semibold">{isBn ? 'নাম' : 'Name'}</th>
                       {reportType === 'monthly_register' &&
                         Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => (
-                          <td key={d} className="px-1 py-2" />
+                          <th key={d} className="px-1 py-2.5 text-center font-medium w-6">{fmt(d)}</th>
                         ))}
-                      <td className="px-2 py-2 text-center">{fmt(activeTotals.work)}</td>
-                      <td className="px-2 py-2 text-center text-emerald-700">{fmt(activeTotals.present)}</td>
-                      <td className="px-2 py-2 text-center text-amber-700">{fmt(activeTotals.late)}</td>
-                      <td className="px-2 py-2 text-center text-indigo-700">{fmt(activeTotals.half)}</td>
-                      <td className="px-2 py-2 text-center text-rose-700">{fmt(activeTotals.absent)}</td>
-                      <td className="px-2 py-2 text-center text-sky-700">{fmt(activeTotals.leave)}</td>
-                      <td className="px-2 py-2 text-center text-slate-600">{fmt(activeTotals.unmarked)}</td>
-                      <td className="px-3 py-2 text-right">{fmt(activeTotals.pct)}%</td>
-                      {reportType === 'irregular_absence' && <td className="px-2.5 py-2" />}
-                      {reportType === 'stipend_attendance' && stipendThreshold !== null && <td className="px-3 py-2" />}
+                      <th className="px-2 py-2.5 text-center">{isBn ? 'কার্য.' : 'Work'}</th>
+                      <th className="px-2 py-2.5 text-center">{isBn ? 'উপ.' : 'P'}</th>
+                      <th className="px-2 py-2.5 text-center">{isBn ? 'বিলম্ব' : 'L'}</th>
+                      <th className="px-2 py-2.5 text-center">{isBn ? 'অর্ধ.' : 'HD'}</th>
+                      <th className="px-2 py-2.5 text-center">{isBn ? 'অনু.' : 'A'}</th>
+                      <th className="px-2 py-2.5 text-center">{isBn ? 'ছুটি' : 'LV'}</th>
+                      <th className="px-2 py-2.5 text-center">{isBn ? 'অচি.' : 'Unm.'}</th>
+                      <th className="px-3 py-2.5 text-right">%</th>
+                      {reportType === 'irregular_absence' && (
+                        <th className="px-2.5 py-2.5 text-center">{isBn ? 'টানা অনু.' : 'Streak'}</th>
+                      )}
+                      {reportType === 'stipend_attendance' && stipendThreshold !== null && (
+                        <th className="px-3 py-2.5 text-center">{isBn ? 'যোগ্যতা' : 'Eligibility'}</th>
+                      )}
                     </tr>
-                  </tfoot>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {activeRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={44} className="px-4 py-8 text-center text-slate-500">
+                          {isBn ? 'এই ফিল্টারে কোনো তথ্য পাওয়া যায়নি।' : 'No attendance data for selected filter.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      activeRows.slice(reportPage * 30, (reportPage + 1) * 30).map((r) => (
+                        <tr key={r.personId} className="hover:bg-slate-50/70">
+                          <td className="px-3 py-2 font-mono text-slate-600">{fmt(r.code)}</td>
+                          <td className="px-3 py-2 font-medium text-slate-900 whitespace-nowrap">{r.name}</td>
+                          {reportType === 'monthly_register' &&
+                            Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => {
+                              const v = r.days[d] || '';
+                              const color =
+                                v === 'P' ? 'text-emerald-700' :
+                                v === 'L' ? 'text-amber-700' :
+                                v === 'HD' ? 'text-indigo-700 font-medium' :
+                                v === 'A' ? 'text-rose-700 font-semibold' :
+                                v === 'LV' ? 'text-sky-700' : 'text-slate-300';
+                              return <td key={d} className={`px-1 py-2 text-center ${color}`}>{v || '·'}</td>;
+                            })}
+                          <td className="px-2 py-2 text-center text-slate-600">{fmt(r.workingDays)}</td>
+                          <td className="px-2 py-2 text-center text-emerald-700 font-medium">{fmt(r.presentDays)}</td>
+                          <td className="px-2 py-2 text-center text-amber-700">{fmt(r.lateDays)}</td>
+                          <td className="px-2 py-2 text-center text-indigo-700">{fmt(r.halfDays || 0)}</td>
+                          <td className="px-2 py-2 text-center text-rose-700">{fmt(r.absentDays)}</td>
+                          <td className="px-2 py-2 text-center text-sky-700">{fmt(r.leaveDays)}</td>
+                          <td className="px-2 py-2 text-center text-slate-500">{fmt(r.unmarkedDays)}</td>
+                          <td className="px-3 py-2 text-right font-semibold text-slate-900">{fmt(r.percentage)}%</td>
+                          {reportType === 'irregular_absence' && (
+                            <td className="px-2.5 py-2 text-center font-semibold text-rose-700">{fmt(r.consecutiveAbsences)}</td>
+                          )}
+                          {reportType === 'stipend_attendance' && stipendThreshold !== null && (
+                            <td className="px-3 py-2 text-center">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                                  r.stipendStatus === 'eligible'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : r.stipendStatus === 'incomplete'
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-rose-50 text-rose-700'
+                                }`}
+                              >
+                                {stipendStatusLabel(r.stipendStatus)}
+                              </span>
+                            </td>
+                          )}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                  {activeRows.length > 0 && (
+                    <tfoot className="bg-slate-50 border-t border-slate-200 font-semibold text-slate-900">
+                      <tr>
+                        <td className="px-3 py-2" />
+                        <td className="px-3 py-2">{isBn ? 'মোট / গড়' : 'Total / Avg'}</td>
+                        {reportType === 'monthly_register' &&
+                          Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => (
+                            <td key={d} className="px-1 py-2" />
+                          ))}
+                        <td className="px-2 py-2 text-center">{fmt(activeTotals.work)}</td>
+                        <td className="px-2 py-2 text-center text-emerald-700">{fmt(activeTotals.present)}</td>
+                        <td className="px-2 py-2 text-center text-amber-700">{fmt(activeTotals.late)}</td>
+                        <td className="px-2 py-2 text-center text-indigo-700">{fmt(activeTotals.half)}</td>
+                        <td className="px-2 py-2 text-center text-rose-700">{fmt(activeTotals.absent)}</td>
+                        <td className="px-2 py-2 text-center text-sky-700">{fmt(activeTotals.leave)}</td>
+                        <td className="px-2 py-2 text-center text-slate-600">{fmt(activeTotals.unmarked)}</td>
+                        <td className="px-3 py-2 text-right">{fmt(activeTotals.pct)}%</td>
+                        {reportType === 'irregular_absence' && <td className="px-2.5 py-2" />}
+                        {reportType === 'stipend_attendance' && stipendThreshold !== null && <td className="px-3 py-2" />}
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+                {activeRows.length > 30 && (
+                  <div className="px-4 py-2.5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600">
+                    <span>
+                      {isBn
+                        ? `পৃষ্ঠা ${fmt(reportPage + 1)} / ${fmt(Math.ceil(activeRows.length / 30))} (মোট ${fmt(activeRows.length)} জন)`
+                        : `Page ${reportPage + 1} of ${Math.ceil(activeRows.length / 30)} (${activeRows.length} total)`}
+                    </span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        disabled={reportPage === 0}
+                        onClick={() => setReportPage((p) => Math.max(0, p - 1))}
+                        className="px-2.5 py-1 rounded border border-slate-200 disabled:opacity-40"
+                      >
+                        {isBn ? 'পূর্ববর্তী' : 'Prev'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={(reportPage + 1) * 30 >= activeRows.length}
+                        onClick={() => setReportPage((p) => p + 1)}
+                        className="px-2.5 py-1 rounded border border-slate-200 disabled:opacity-40"
+                      >
+                        {isBn ? 'পরবর্তী' : 'Next'}
+                      </button>
+                    </div>
+                  </div>
                 )}
-              </table>
+              </>
             )}
           </div>
         </>

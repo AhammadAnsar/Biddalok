@@ -1112,10 +1112,17 @@ export const useAuthStore = create<AuthState>((set, get) => ({
             currentUser: result.user,
             activeRole: result.user.role,
           });
-          // Ensure institution EIIN/mobile stay mirrored in SQLite system_settings for future offline logins
+          // Ensure institution EIIN/mobile stay mirrored in SQLite system_settings for future offline logins.
+          // Persisted (authoritative) values always win; the in-memory store only fills missing keys so a
+          // branding-only pre-login object can never erase the confirmed profile or other details.
           const curInst = useAppStore.getState()?.institution;
           if (curInst && (curInst.eiin || curInst.name || curInst.nameBn)) {
-            DatabaseProvider.saveSettings('institution', curInst).catch(() => {});
+            DatabaseProvider.getSettings('institution')
+              .then((persisted: any) => {
+                if (persisted && persisted.eiin && (persisted.name || persisted.nameBn)) return;
+                return DatabaseProvider.saveSettings('institution', { ...curInst, ...(persisted || {}) });
+              })
+              .catch(() => {});
           }
           import('../db/startupOrchestrator').then((m) => m.startupOrchestrator.runStartupSequence()).catch(() => {});
           return true;

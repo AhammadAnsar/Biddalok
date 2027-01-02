@@ -7,6 +7,12 @@ import { toBengaliNumber, getBengaliClassName, getBengaliGroup } from '../utils/
 import { findClass, findGroup, findSection, isSessionMatch } from '../utils/academicRelations';
 import { isActiveStudent, isWithdrawnOrTransferredStudent } from '../utils/studentStatus';
 import {
+  resolveDashboardAcademicContext,
+  sortAcademicClasses,
+  sortAcademicSessionsDesc,
+  studentMatchesAcademicContext,
+} from '../utils/academicOrdering';
+import {
   studentHasRevenueScholarshipFacility,
   studentHasStipendFacility,
 } from '../utils/specialFacilityUtils';
@@ -18,10 +24,11 @@ interface StudentClassOverviewProps {
 export const StudentClassOverview: React.FC<StudentClassOverviewProps> = ({ isDashboardMode = false }) => {
   const language = useAppStore(state => state.language);
   const students = useAppStore(state => state.students);
-  const institution = useAppStore(state => state.institution);
   const academicClasses = useAppStore(state => state.academicClasses);
   const academicGroups = useAppStore(state => state.academicGroups);
   const academicSections = useAppStore(state => state.academicSections);
+  const admissionYears = useAppStore(state => state.admissionYears);
+  const academicSessions = useAppStore(state => state.academicSessions);
   const isBn = language === 'bn';
   const t = translations[language];
 
@@ -31,42 +38,53 @@ export const StudentClassOverview: React.FC<StudentClassOverviewProps> = ({ isDa
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'cards' : 'table'
   );
 
-  // Extract available years from students and configuration
+  // Authoritative default year/session context from Academic → Class & Section
+  const dashboardContext = useMemo(
+    () =>
+      resolveDashboardAcademicContext({
+        admissionYears: admissionYears || [],
+        academicSessions: academicSessions || [],
+        language,
+      }),
+    [admissionYears, academicSessions, language]
+  );
+
+  // Canonical descending list of sessions/years
   const availableYears = useMemo(() => {
-    const years = new Set<string>();
-    const currentYr = new Date().getFullYear().toString();
-    years.add(currentYr);
-    years.add((new Date().getFullYear() - 1).toString());
-    years.add((new Date().getFullYear() + 1).toString());
-    if (institution?.defaultYear) years.add(institution.defaultYear);
-    (students || []).forEach(s => {
-      if (s.year) years.add(s.year);
-      else if (s.session && /^\d{4}/.test(s.session)) {
-        years.add(s.session.slice(0, 4));
+    const sortedSessions = sortAcademicSessionsDesc(academicSessions || []);
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const s of sortedSessions) {
+      if (s.name && !seen.has(s.name)) {
+        seen.add(s.name);
+        list.push(s.name);
       }
-    });
-    const sorted = Array.from(years).sort((a, b) => b.localeCompare(a));
-    return sorted;
-  }, [students, institution?.defaultYear]);
-
-  // Default to institution defaultYear or current year or latest available year
-  const defaultYear = institution?.defaultYear || new Date().getFullYear().toString();
-  const initialYear = availableYears.includes(defaultYear) 
-    ? defaultYear 
-    : (availableYears.length > 0 ? availableYears[0] : defaultYear);
-
-  const [selectedYear, setSelectedYear] = useState<string>(initialYear);
-
-  // Keep synced if institution defaultYear changes and not manually overridden
-  React.useEffect(() => {
-    if (institution?.defaultYear && !availableYears.includes(selectedYear)) {
-      setSelectedYear(institution.defaultYear);
     }
-  }, [institution?.defaultYear, availableYears, selectedYear]);
+    if (dashboardContext.admissionYear && !seen.has(dashboardContext.admissionYear)) {
+      seen.add(dashboardContext.admissionYear);
+      list.push(dashboardContext.admissionYear);
+    }
+    return list;
+  }, [academicSessions, dashboardContext.admissionYear]);
+
+  const activeDefaultKey = dashboardContext.hasValidSessionDefault
+    ? dashboardContext.sessionName
+    : dashboardContext.hasValidYearDefault
+    ? dashboardContext.admissionYear
+    : '';
+
+  const [selectedYear, setSelectedYear] = useState<string>(activeDefaultKey);
+
+  // Immediately refresh when the authoritative default year/session changes in Academic → Class & Section
+  React.useEffect(() => {
+    setSelectedYear(activeDefaultKey);
+  }, [activeDefaultKey]);
 
   // Localization Helpers
   const getLocClassName = (name: string) => {
     if (!name) return isBn ? BN_DICT['unassigned'] : EN_DICT['unassigned'];
+    const clsObj = findClass(name, academicClasses);
+    if (clsObj) return isBn ? (clsObj.nameBn || getBengaliClassName(clsObj.name)) : clsObj.name;
     return isBn ? getBengaliClassName(name) : name;
   };
 
@@ -119,18 +137,24 @@ export const StudentClassOverview: React.FC<StudentClassOverviewProps> = ({ isDa
       };
     };
 
-    // Filter active students for selected academic year
+    // Filter active students for selected academic year/session (never guess when default is missing)
     const yearStudents = (students || []).filter(s => {
       if (s.status === 'archived' || s.status === 'passed_out' || s.status === 'dropped_out') {
         return false;
       }
-      return isSessionMatch(s, selectedYear);
+      if (!selectedYear) {
+        return false;
+      }
+      if (selectedYear === activeDefaultKey && (dashboardContext.hasValidSessionDefault || dashboardContext.hasValidYearDefault)) {
+        return studentMatchesAcademicContext(s, dashboardContext, academicSessions || []);
+      }
+      return isSessionMatch(s, selectedYear, academicSessions || []);
     });
 
-    // Determine Canonical Class List
-    const configuredClasses = (academicClasses || [])
-      .filter(c => c.status !== 'inactive')
-      .sort((a, b) => (a.orderIndex || 0) - (b.orderIndex || 0));
+    // Canonical Class List ordered strictly by immutable class code
+    const configuredClasses = sortAcademicClasses(
+      (academicClasses || []).filter(c => c.status !== 'inactive')
+    );
 
     const allClassesSet = new Set<string>();
     configuredClasses.forEach(c => allClassesSet.add(c.name));
@@ -139,12 +163,13 @@ export const StudentClassOverview: React.FC<StudentClassOverviewProps> = ({ isDa
       allClassesSet.add(cObj?.name || s.class || 'Unassigned');
     });
 
+    const configuredIndex = new Map(configuredClasses.map((c, idx) => [c.name, idx]));
     const sortedClasses = Array.from(allClassesSet).sort((a, b) => {
-      const cA = configuredClasses.find(c => c.name === a);
-      const cB = configuredClasses.find(c => c.name === b);
-      if (cA && cB) return (cA.orderIndex || 0) - (cB.orderIndex || 0);
-      if (cA) return -1;
-      if (cB) return 1;
+      const idxA = configuredIndex.get(a);
+      const idxB = configuredIndex.get(b);
+      if (idxA !== undefined && idxB !== undefined) return idxA - idxB;
+      if (idxA !== undefined) return -1;
+      if (idxB !== undefined) return 1;
       return a.localeCompare(b);
     });
 

@@ -22,6 +22,7 @@ import {
 import { calculateStudentExamSummary } from './examCalculations';
 import { resolveClassCurriculumSubjects } from './examReportUtils';
 import { isActiveStudent } from './studentStatus';
+import { sortAcademicClasses } from './academicOrdering';
 
 export interface GroupOverviewStatRow {
   groupId?: string;
@@ -233,12 +234,8 @@ export function calculateExamOverviewStatistics(params: {
   const grandTotal = createEmptyRow('Total', 'সর্বমোট', false, true);
   const classesStats: ClassOverviewStat[] = [];
 
-  // Sort classes predictably (6th, 7th, 8th, 9th, 10th...)
-  const sortedClasses = [...(academicClasses || [])].sort((a, b) => {
-    const aOrder = a.orderIndex !== undefined ? a.orderIndex : 999;
-    const bOrder = b.orderIndex !== undefined ? b.orderIndex : 999;
-    return aOrder - bOrder;
-  });
+  // Sort classes canonically by immutable class code
+  const sortedClasses = sortAcademicClasses(academicClasses || []);
 
   const examParticipantIds = new Set<string>();
   const targetExamId = selectedExam?.id || selectedExamId;

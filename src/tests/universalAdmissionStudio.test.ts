@@ -14,6 +14,7 @@ import {
   auditErroneousAdmissionImports,
   computeFreeSeats,
   createAdmissionCampaign,
+  deleteOrWithdrawAdmissionApplication,
   importAdmissionApplicantsBatch,
   inspectApplicationIssues,
   resolveDuplicateApplicantReview,
@@ -21,6 +22,14 @@ import {
   transitionApplicationStatus,
   verifyAdmissionDocument,
 } from '../services/admission/admissionCoreService';
+import {
+  DEFAULT_ADMISSION_FORM_DESIGN_SETTINGS,
+  sanitizeAdmissionFormDesignSettings,
+} from '../types';
+import {
+  loadSavedAdmissionFormDesign,
+  saveAdmissionFormDesign,
+} from '../components/admission/AdmissionDocumentStudioModal';
 import {
   acceptAdmissionOffer,
   expireOverdueOffers,
@@ -252,7 +261,7 @@ describe('Biddalok Universal Admission Studio — Full Canonical End-to-End Suit
       });
 
       const app = appRes.data.application;
-      expect(app.applicationNo).toMatch(/^A-27-\d{4}$/);
+      expect(app.applicationNo).toMatch(/^2706\d{3}$/);
       expect(app.status).toBe('draft');
       expect(appRes.data.applicant.bloodGroup).toBe(''); // never fabricated!
 
@@ -1625,4 +1634,219 @@ describe('Biddalok Universal Admission Studio — Full Canonical End-to-End Suit
       expect(await dexieDb.students.count()).toBe(2);
     }, 25000);
   });
+
+  // ==========================================================================
+  // 10. YYCCNNN NUMBERING, SAFE DELETE/CANCEL, RANK-BASED ROLLS, DESIGN STUDIO & VERIFICATION PANEL HARDENING
+  // ==========================================================================
+  describe('10. YYCCNNN Numbering, Safe Delete/Cancel, Rank-Based Rolls, Form Design Settings & Verification Guard', () => {
+    it('generates YYCCNNN automatically, preserves custom form numbers with leading zeros, rejects normalized Bengali/English collisions, and skips occupied custom numbers', async () => {
+      const camp = await createAdmissionCampaign({
+        titleBn: 'নম্বর পরীক্ষা ২০২৭',
+        titleEn: 'Numbering Test 2027',
+        institutionLevel: 'school_secondary',
+        admissionYearId: 'yr_2027',
+        admissionYearLabel: '2027',
+        sessionId: 'ses_2027',
+        sessionLabel: '2027',
+        classId: 'cls_6',
+        classLabel: 'Class 6',
+        classLabelBn: 'ষষ্ঠ শ্রেণি',
+        selectionMode: 'pending',
+        seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 50 }],
+        autoApprovePolicy: true,
+      });
+
+      // 1. Auto-generated YYCCNNN -> 2706001
+      const auto1 = await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        mode: 'submit',
+        applicantData: { name: 'Auto One', nameBn: 'অটো এক', birthRegistrationNo: '20146666000000001' },
+      });
+      expect(auto1.data.application.applicationNo).toBe('2706001');
+
+      // 2. Custom form number with leading zeros preserved verbatim
+      const custom1 = await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        customApplicationNo: '0045',
+        mode: 'submit',
+        applicantData: { name: 'Custom Leading Zero', nameBn: 'কাস্টম শূন্য', birthRegistrationNo: '20146666000000002' },
+      });
+      expect(custom1.data.application.applicationNo).toBe('0045');
+
+      // 3. Bengali digit + whitespace collision with '0045' MUST be rejected
+      await expect(
+        saveAdmissionApplication({
+          campaignId: camp.data.campaign.id,
+          customApplicationNo: ' ০ ০ ৪ ৫ ',
+          mode: 'submit',
+          applicantData: { name: 'Collision Test', nameBn: 'সংঘর্ষ পরীক্ষা', birthRegistrationNo: '20146666000000003' },
+        })
+      ).rejects.toThrow(/DUPLICATE_APPLICATION_NO/);
+
+      // 4. Occupy '2706002' with a custom form number; next auto MUST skip to '2706003'!
+      await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        customApplicationNo: '2706002',
+        mode: 'submit',
+        applicantData: { name: 'Custom Occupied Seq', nameBn: 'কাস্টম দখল', birthRegistrationNo: '20146666000000004' },
+      });
+      const auto2 = await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        mode: 'submit',
+        applicantData: { name: 'Auto Skipped', nameBn: 'অটো স্কিপ', birthRegistrationNo: '20146666000000005' },
+      });
+      expect(auto2.data.application.applicationNo).toBe('2706003');
+    });
+
+    it('deletes drafts, withdraws submitted apps, releases seats on selected cancel, and HARD-BLOCKS admitted deletion', async () => {
+      const camp = await createAdmissionCampaign({
+        titleBn: 'নিরাপদ বাতিল পরীক্ষা',
+        titleEn: 'Safe Delete Test',
+        institutionLevel: 'school_secondary',
+        admissionYearId: 'yr_2027',
+        admissionYearLabel: '2027',
+        sessionId: 'ses_2027',
+        sessionLabel: '2027',
+        classId: 'cls_6',
+        classLabel: 'Class 6',
+        selectionMode: 'direct',
+        seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 5 }],
+        autoApprovePolicy: true,
+      });
+
+      // Draft -> hard deletes cleanly
+      const draftApp = await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        mode: 'draft',
+        applicantData: { name: 'Draft Kid', nameBn: 'খসড়া শিশু', birthRegistrationNo: '20148888000000001' },
+      });
+      const delDraft = await deleteOrWithdrawAdmissionApplication(draftApp.data.application.id);
+      expect(delDraft.data.action).toBe('deleted_draft');
+      expect(await dexieDb.admissionApplications.get(draftApp.data.application.id)).toBeUndefined();
+
+      // Submitted -> withdraws with audit
+      const subApp = await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        mode: 'submit',
+        applicantData: { name: 'Sub Kid', nameBn: 'জমা শিশু', birthRegistrationNo: '20148888000000002' },
+      });
+      const wd = await deleteOrWithdrawAdmissionApplication(subApp.data.application.id, 'Parent requested');
+      expect(wd.data.action).toBe('withdrawn');
+      expect((await dexieDb.admissionApplications.get(subApp.data.application.id))?.status).toBe('withdrawn');
+
+      // Offered -> cancels and releases reserved seat atomically
+      const offApp = await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        mode: 'submit',
+        applicantData: { name: 'Offer Kid', nameBn: 'অফার শিশু', birthRegistrationNo: '20148888000000003' },
+      });
+      await verifyApplicationInOneStep(offApp.data.application.id);
+      await issueAdmissionOffer({
+        applicationId: offApp.data.application.id,
+        seatPoolId: camp.data.seatPools[0].id,
+      });
+      expect((await dexieDb.admissionSeatPools.get(camp.data.seatPools[0].id))?.reservedCount).toBe(1);
+      const cancelRes = await deleteOrWithdrawAdmissionApplication(offApp.data.application.id, 'Declined seat');
+      expect(cancelRes.data.action).toBe('cancelled_selected');
+      expect(cancelRes.data.seatReleased).toBe(true);
+      expect((await dexieDb.admissionSeatPools.get(camp.data.seatPools[0].id))?.reservedCount).toBe(0);
+
+      // Admitted -> HARD-BLOCKED from deletion!
+      const admApp = await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        mode: 'submit',
+        applicantData: { name: 'Admitted Kid', nameBn: 'ভর্তিকৃত শিশু', birthRegistrationNo: '20148888000000004' },
+      });
+      await confirmApplicationAdmission({ applicationId: admApp.data.application.id });
+      await expect(
+        deleteOrWithdrawAdmissionApplication(admApp.data.application.id)
+      ).rejects.toThrow(/PROTECTED_ADMITTED_RECORD/);
+      expect(await dexieDb.students.count()).toBe(1);
+    });
+
+    it('allocates class rolls strictly by authoritative selection rank order, NOT by confirmation click order', async () => {
+      const camp = await createAdmissionCampaign({
+        titleBn: 'মেধাক্রম রোল পরীক্ষা',
+        titleEn: 'Rank Roll Test',
+        institutionLevel: 'school_secondary',
+        admissionYearId: 'yr_2027',
+        admissionYearLabel: '2027',
+        sessionId: 'ses_2027',
+        sessionLabel: '2027',
+        classId: 'cls_6',
+        classLabel: 'Class 6',
+        selectionMode: 'local_lottery',
+        seatPools: [{ quotaCode: 'GENERAL', quotaLabelBn: 'সাধারণ', quotaLabelEn: 'General', totalCapacity: 5 }],
+        autoApprovePolicy: true,
+      });
+
+      const a1 = await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        mode: 'submit',
+        applicantData: { name: 'Cand One', nameBn: 'প্রার্থী এক', birthRegistrationNo: '20149999000000001' },
+      });
+      const a2 = await saveAdmissionApplication({
+        campaignId: camp.data.campaign.id,
+        mode: 'submit',
+        applicantData: { name: 'Cand Two', nameBn: 'প্রার্থী দুই', birthRegistrationNo: '20149999000000002' },
+      });
+      await bulkVerifyApplications([a1.data.application.id, a2.data.application.id]);
+
+      const runRes = await executeAuditableLotteryDraw(camp.data.campaign.id);
+      await approveSelectionRun(runRes.data.id);
+      await publishSelectionRun(runRes.data.id);
+
+      const rank1Entry = runRes.data.entries.find((e) => e.rank === 1)!;
+      const rank2Entry = runRes.data.entries.find((e) => e.rank === 2)!;
+
+      // Confirm Rank #2 FIRST, then Rank #1 SECOND
+      const confirmedRank2 = await confirmApplicationAdmission({ applicationId: rank2Entry.applicationId });
+      const confirmedRank1 = await confirmApplicationAdmission({ applicationId: rank1Entry.applicationId });
+
+      expect(confirmedRank2.data.student.roll).toBe('002');
+      expect(confirmedRank1.data.student.roll).toBe('001');
+    });
+
+    it('sanitizes and persists Form Design Settings canonically and verifies zero hard-coded reference school strings or verification RBAC bypass', async () => {
+      // 1. Unsafe CSS / out-of-range design inputs are safely clamped/rejected
+      const sanitized = sanitizeAdmissionFormDesignSettings({
+        borderColor: 'javascript:alert(1)' as any,
+        headerAccentColor: '#1e3a8a',
+        labelFontSizePx: 99,
+        valueFontSizePx: 2,
+        pageMarginMm: 100,
+      });
+      expect(sanitized.borderColor).toBe(DEFAULT_ADMISSION_FORM_DESIGN_SETTINGS.borderColor);
+      expect(sanitized.headerAccentColor).toBe('#1e3a8a');
+      expect(sanitized.labelFontSizePx).toBeLessThanOrEqual(11.5);
+      expect(sanitized.valueFontSizePx).toBeGreaterThanOrEqual(9.5);
+      expect(sanitized.pageMarginMm).toBeLessThanOrEqual(12);
+
+      // 2. Round-trip canonical settings persistence
+      await saveAdmissionFormDesign({ headerAccentColor: '#0f766e', borderStyle: 'section_only', valueFontSizePx: 13 });
+      const reloaded = await loadSavedAdmissionFormDesign();
+      expect(reloaded.headerAccentColor).toBe('#0f766e');
+      expect(reloaded.borderStyle).toBe('section_only');
+      expect(reloaded.valueFontSizePx).toBe(13);
+
+      // 3. Zero hard-coded reference school data in AdmissionOfficialDocuments.tsx
+      const docSrc = fs.readFileSync(
+        path.resolve(__dirname, '../components/admission/AdmissionOfficialDocuments.tsx'),
+        'utf8'
+      );
+      expect(docSrc).not.toContain('আজিয়ারা');
+      expect(docSrc).not.toContain('106103');
+      expect(docSrc).not.toContain('8209');
+      expect(docSrc).not.toContain('VibeDesk');
+
+      // 4. StudentDocumentVerificationPanel.tsx has zero testimonial:verify bypass & zero duplicate executeCommand write
+      const verPanelSrc = fs.readFileSync(
+        path.resolve(__dirname, '../components/student/StudentDocumentVerificationPanel.tsx'),
+        'utf8'
+      );
+      expect(verPanelSrc).not.toContain('testimonial:verify');
+      expect(verPanelSrc).not.toContain("executeCommand('insertOrReplace'");
+    });
+  });
 });
+

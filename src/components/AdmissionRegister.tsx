@@ -10,6 +10,7 @@ import { Student, AcademicClass, AcademicGroup, AcademicSection } from '../types
 import { toBengaliNumber, getBengaliClassName, getBengaliGroup, getEnglishGroup } from '../utils/bengaliUtils';
 import { getLocationDisplayName } from '../utils/locationUtils';
 import { isClassMatch, isGroupMatch, isSectionMatch, isSessionMatch } from '../utils/academicRelations';
+import { sortAcademicClasses } from '../utils/academicOrdering';
 import { downloadMultiPageDocumentPDF, getPaperDimensions } from '../utils/pdfGenerator';
 import {
   estimateFallbackRowHeights,
@@ -132,7 +133,7 @@ export const AdmissionRegister: React.FC = () => {
   }, [sessionsList, institution?.defaultSession]);
 
   const defaultClassVal = useMemo(() => {
-    const sorted = [...classesList].sort((a, b) => (a.orderIndex ?? 999) - (b.orderIndex ?? 999));
+    const sorted = sortAcademicClasses(classesList);
     return classesList.find((c) => c.isDefault)?.name || sorted[0]?.name || 'all';
   }, [classesList]);
 

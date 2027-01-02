@@ -303,10 +303,10 @@ export const AddStudentHubModal: React.FC<Props> = ({
  setIsReadingFile(true);
  try {
  const buffer = await file.arrayBuffer();
- const wb = XLSX.read(buffer, { type: 'array' });
+ const wb = XLSX.read(buffer, { type: 'array', raw: true });
  const wsname = wb.SheetNames[0];
  const ws = wb.Sheets[wsname];
- const rawJson: any[] = XLSX.utils.sheet_to_json(ws, { defval: '' });
+ const rawJson: any[] = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
 
  if (!rawJson || rawJson.length === 0) {
  toast.error(isBn ? BN_DICT['no_data_found_in_the_excel_fil'] : EN_DICT['no_data_found_in_the_excel_fil']);

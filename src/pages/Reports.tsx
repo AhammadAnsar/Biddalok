@@ -19,6 +19,7 @@ import { ModulePageHeader } from '../components/common/ModulePageHeader';
 import { KpiStrip } from '../components/ui/KpiStrip';
 import { generateReport, ReportColumn } from '../services/exportService';
 import { isClassMatch } from '../utils/academicRelations';
+import { sortAcademicClasses } from '../utils/academicOrdering';
 import { toBengaliNumber } from '../utils/bengaliUtils';
 import { exportInstitutionalTablePdf } from '../utils/institutionalPrintPdf';
 import { isActiveStudent } from '../utils/studentStatus';
@@ -86,7 +87,9 @@ const Reports: React.FC = () => {
   }, [financialTransactions]);
 
   const classDistribution = useMemo(() => {
-    return (academicClasses || []).map((cls) => {
+    return sortAcademicClasses(
+      (academicClasses || []).filter((c) => c.status !== 'inactive')
+    ).map((cls) => {
       const cohort = activeStudents.filter((s) => isClassMatch(s, cls.id, academicClasses));
       const boys = cohort.filter((s) => s.gender === 'Male').length;
       const girls = cohort.filter((s) => s.gender === 'Female').length;
@@ -698,7 +701,7 @@ const Reports: React.FC = () => {
                     className="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold"
                   >
                     <option value="all">{isBn ? 'সকল শ্রেণি' : 'All Classes'}</option>
-                    {academicClasses.map((c) => (
+                    {sortAcademicClasses((academicClasses || []).filter((c) => c.status !== 'inactive')).map((c) => (
                       <option key={c.id} value={c.id}>
                         {isBn ? c.nameBn || c.name : c.name}
                       </option>

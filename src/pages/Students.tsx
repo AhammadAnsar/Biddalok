@@ -4,7 +4,7 @@ import {
   Search, Edit3, Download, Eye, Trash2, 
   UserPlus, Filter, Users, School, ArrowRight, UserCheck,
   ArrowRightLeft, GitFork, CheckSquare, Square, AlertTriangle,
-  FileSpreadsheet, BarChart3, ListFilter, X, Check, Zap, FileCheck,
+  FileSpreadsheet, BarChart3, ListFilter, X, Check, Zap, FileText,
   CreditCard, LayoutGrid, List, Phone
 } from 'lucide-react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
@@ -19,7 +19,16 @@ import { StudentEnrollmentModal } from '../components/StudentEnrollmentModal';
 import { StudentTransferModal } from "../components/StudentTransferModal";
 import { StudentClassOverview } from "../components/StudentClassOverview";
 import { AdmissionRegister } from "../components/AdmissionRegister";
-import { DocumentVerificationReportModal } from "../components/DocumentVerificationReportModal";
+import {
+  AdmissionDocumentMode,
+  AdmissionDocumentStudioModal,
+} from '../components/admission/AdmissionDocumentStudioModal';
+import {
+  buildAdmissionDocumentPropsFromStudent,
+  exportBulkStudentAdmissionFormsPdf,
+  lookupStudentSelectionContext,
+  StudentSelectionSnapshot,
+} from '../utils/studentAdmissionDocumentMapper';
 import { generateStudentId } from '../utils/generateId';
 import { toBengaliNumber } from '../utils/bengaliUtils';
 import { 
@@ -33,6 +42,11 @@ import {
   findSession
 } from '../utils/academicRelations';
 import { resolveCanonicalAcademicDefaults } from '../utils/academicDefaultsResolver';
+import {
+  sortAcademicClasses,
+  sortAcademicSessionsDesc,
+  sortAdmissionYearsDesc,
+} from '../utils/academicOrdering';
 import { buildBlankStudentTemplateHeaders, STUDENT_FIELD_REGISTRY } from '../utils/studentFieldRegistry';
 import { resolveBilingualLocationPair } from '../services/layoutAndSchemaMergeService';
 import { toast } from '../utils/toast';
@@ -50,7 +64,7 @@ interface StudentTableRowProps {
   isSelected: boolean;
   onToggleSelect: (id: string) => void;
   onView: (student: Student) => void;
-  onVerification: (student: Student) => void;
+  onAdmissionForm: (student: Student) => void;
   onEdit: (student: Student) => void;
   onTransfer: (student: Student) => void;
   onDelete: (student: Student) => void;
@@ -62,7 +76,7 @@ const StudentTableRow: React.FC<StudentTableRowProps> = React.memo(({
   isSelected,
   onToggleSelect,
   onView,
-  onVerification,
+  onAdmissionForm,
   onEdit,
   onTransfer,
   onDelete
@@ -161,12 +175,12 @@ const StudentTableRow: React.FC<StudentTableRowProps> = React.memo(({
             <span>{isBn ? BN_DICT['view'] : EN_DICT['view']}</span>
           </button>
           <button 
-            onClick={() => onVerification(student)} 
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 transition-colors border border-violet-200"
-            title={isBn ? BN_DICT['document_verification_report'] : EN_DICT['document_verification_report']}
+            onClick={() => onAdmissionForm(student)} 
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 transition-colors border border-violet-200 cursor-pointer"
+            title={isBn ? 'ভর্তি ফরম ডাউনলোড ও ডিজাইন সেটিংস' : 'Admission Form PDF & Design Settings'}
           >
-            <FileCheck className="w-3.5 h-3.5" />
-            <span>{isBn ? BN_DICT['report'] : EN_DICT['report']}</span>
+            <FileText className="w-3.5 h-3.5" />
+            <span>{isBn ? 'ভর্তি ফরম' : 'Form'}</span>
           </button>
           <button 
             onClick={() => onTransfer(student)} 
@@ -203,7 +217,7 @@ const StudentMobileCard: React.FC<StudentTableRowProps> = React.memo(({
   isSelected,
   onToggleSelect,
   onView,
-  onVerification,
+  onAdmissionForm,
   onEdit,
   onTransfer,
   onDelete
@@ -316,12 +330,12 @@ const StudentMobileCard: React.FC<StudentTableRowProps> = React.memo(({
         </button>
         <button
           type="button"
-          onClick={() => onVerification(student)}
+          onClick={() => onAdmissionForm(student)}
           className="h-10 inline-flex items-center justify-center gap-1 px-2.5 rounded-lg text-xs font-semibold bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 transition-colors cursor-pointer"
-          title={isBn ? BN_DICT['document_verification_report'] : EN_DICT['document_verification_report']}
+          title={isBn ? 'ভর্তি ফরম ডাউনলোড ও ডিজাইন সেটিংস' : 'Admission Form PDF & Design Settings'}
         >
-          <FileCheck className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden min-[380px]:inline">{isBn ? BN_DICT['report'] : EN_DICT['report']}</span>
+          <FileText className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden min-[380px]:inline">{isBn ? 'ভর্তি ফরম' : 'Form'}</span>
         </button>
         <button
           type="button"
@@ -353,6 +367,7 @@ const Students = () => {
   const [isQuerying, setIsQuerying] = useState(false);
   const studentList: Student[] = Array.isArray(students) ? students : [];
   const institution = useAppStore(state => state.institution);
+  const staff = useAppStore(state => state.staff);
   const academicClasses = useAppStore(state => state.academicClasses);
   const academicGroups = useAppStore(state => state.academicGroups);
   const academicSections = useAppStore(state => state.academicSections);
@@ -386,8 +401,12 @@ const Students = () => {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showBulkEdit, setShowBulkEdit] = useState(false);
   const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
-  const [verificationStudent, setVerificationStudent] = useState<Student | null>(null);
-  const [showBatchVerification, setShowBatchVerification] = useState(false);
+  const [docStudioState, setDocStudioState] = useState<{
+    student: Student;
+    mode: AdmissionDocumentMode;
+    selectionContext: StudentSelectionSnapshot;
+  } | null>(null);
+  const [exportingBulkForms, setExportingBulkForms] = useState(false);
   
   // Transfer & Migration State
   const [showTransferModal, setShowTransferModal] = useState(false);
@@ -455,32 +474,49 @@ const Students = () => {
   const isVirtualizedMode = pageSize === -1 || pageSize >= 100;
 
   
-  const classesList = Array.isArray(academicClasses) ? academicClasses : [];
+  const classesList = useMemo(
+    () => sortAcademicClasses((Array.isArray(academicClasses) ? academicClasses : []).filter((c) => c.status !== 'inactive')),
+    [academicClasses]
+  );
   const groupsList = Array.isArray(academicGroups) ? academicGroups : [];
   const sectionsList = Array.isArray(academicSections) ? academicSections : [];
-  const sessionsList = Array.isArray(academicSessions) ? academicSessions : [];
+  const sessionsList = useMemo(
+    () => sortAcademicSessionsDesc(Array.isArray(academicSessions) ? academicSessions : []),
+    [academicSessions]
+  );
 
-  // Available unique years
+  // Available unique years (canonically sorted descending, newest first)
   const availableYears = useMemo(() => {
-    const years = new Set<string>();
-    const currentYr = new Date().getFullYear().toString();
-    years.add(currentYr);
-    years.add((new Date().getFullYear() - 1).toString());
-    years.add((new Date().getFullYear() + 1).toString());
-    if (institution?.defaultYear) years.add(institution.defaultYear);
-    return Array.from(years);
-  }, [institution?.defaultYear]);
+    const sorted = sortAdmissionYearsDesc(Array.isArray(admissionYears) ? admissionYears : []);
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const yr of sorted) {
+      if (yr.year && !seen.has(yr.year)) {
+        seen.add(yr.year);
+        list.push(yr.year);
+      }
+    }
+    if (list.length === 0) {
+      const currentYr = new Date().getFullYear().toString();
+      list.push(currentYr);
+    }
+    return list;
+  }, [admissionYears]);
 
-  // Available unique sessions
+  // Available unique sessions (canonically sorted: start year desc, single-year before range)
   const availableSessions = useMemo(() => {
-    const sessions = new Set<string>();
-    sessionsList.forEach(s => { if (s.name) sessions.add(s.name); });
-    const currentYr = new Date().getFullYear().toString();
-    sessions.add(`${currentYr}-${new Date().getFullYear() + 1}`);
-    sessions.add(currentYr);
-    if (institution?.defaultSession) sessions.add(institution.defaultSession);
-    return Array.from(sessions);
-  }, [sessionsList, institution?.defaultSession]);
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const s of sessionsList) {
+      if (s.name && !seen.has(s.name)) {
+        seen.add(s.name);
+        list.push(s.name);
+      }
+    }
+    return list;
+  }, [sessionsList]);
+
+  const [queryRefreshTick, setQueryRefreshTick] = useState(0);
 
   // Filtered Students
   useEffect(() => {
@@ -509,7 +545,7 @@ const Students = () => {
       if (isMounted) setIsQuerying(false);
     });
     return () => { isMounted = false; };
-  }, [studentList, searchTerm, selectedClass, selectedGroup, selectedSection, selectedYear, selectedSession, selectedGender, selectedStatus]);
+  }, [studentList, queryRefreshTick, searchTerm, selectedClass, selectedGroup, selectedSection, selectedYear, selectedSession, selectedGender, selectedStatus]);
   
   
 
@@ -578,27 +614,62 @@ const Students = () => {
     setStudentToDelete(student);
   }, []);
 
-  const handleConfirmSingleDelete = useCallback(() => {
-    if (studentToDelete) {
-      deleteStudent(studentToDelete.id);
-      setSelectedStudentIds(prev => {
+  const handleConfirmSingleDelete = useCallback(async () => {
+    if (!studentToDelete) return;
+    const deletedId = studentToDelete.id;
+    try {
+      await deleteStudent(deletedId);
+      setFilteredStudents((prev) => prev.filter((s) => s.id !== deletedId));
+      setQueryRefreshTick((t) => t + 1);
+      setSelectedStudentIds((prev) => {
         const next = new Set(prev);
-        next.delete(studentToDelete.id);
+        next.delete(deletedId);
         return next;
       });
-      showToast(isBn ? `${studentToDelete.name} এর তথ্য মুছে ফেলা হয়েছে` : `Deleted student ${studentToDelete.name}`);
+      showToast(
+        isBn
+          ? `${studentToDelete.nameBn || studentToDelete.name} এর তথ্য স্থায়ীভাবে মুছে ফেলা হয়েছে`
+          : `Deleted student ${studentToDelete.name}`
+      );
       setStudentToDelete(null);
+    } catch (err: unknown) {
+      setQueryRefreshTick((t) => t + 1);
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : isBn
+            ? 'শিক্ষার্থীর তথ্য মুছতে সমস্যা হয়েছে।'
+            : 'Failed to delete student.'
+      );
     }
   }, [studentToDelete, deleteStudent, showToast, isBn]);
 
-  const handleConfirmBulkDelete = useCallback(() => {
+  const handleConfirmBulkDelete = useCallback(async () => {
     const ids: string[] = Array.from(selectedStudentIds);
     if (ids.length === 0) return;
+    const delSet = new Set(ids);
 
-    bulkDeleteStudents(ids);
-    setSelectedStudentIds(new Set());
-    setShowBulkDeleteModal(false);
-    showToast(isBn ? `${ids.length} জন শিক্ষার্থীর তথ্য সফলভাবে মুছে ফেলা হয়েছে!` : `Successfully deleted ${ids.length} students!`);
+    try {
+      await bulkDeleteStudents(ids);
+      setFilteredStudents((prev) => prev.filter((s) => !delSet.has(s.id)));
+      setQueryRefreshTick((t) => t + 1);
+      setSelectedStudentIds(new Set());
+      setShowBulkDeleteModal(false);
+      showToast(
+        isBn
+          ? `${toBengaliNumber(ids.length)} জন শিক্ষার্থীর তথ্য সফলভাবে মুছে ফেলা হয়েছে!`
+          : `Successfully deleted ${ids.length} students!`
+      );
+    } catch (err: unknown) {
+      setQueryRefreshTick((t) => t + 1);
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : isBn
+            ? 'শিক্ষার্থীদের তথ্য মুছতে সমস্যা হয়েছে।'
+            : 'Failed to delete selected students.'
+      );
+    }
   }, [selectedStudentIds, bulkDeleteStudents, showToast, isBn]);
 
   const handleSaveEdit = useCallback((updatedData: Partial<Student>) => {
@@ -675,6 +746,69 @@ const Students = () => {
     XLSX.utils.book_append_sheet(wb, ws, isBn ? 'শিক্ষার্থী_তালিকা' : 'Students');
     XLSX.writeFile(wb, `Student_List_${new Date().toISOString().split('T')[0]}.xlsx`);
   };
+
+  const handleOpenAdmissionFormStudio = useCallback(
+    async (student: Student, mode: AdmissionDocumentMode = 'form') => {
+      const selectionContext = await lookupStudentSelectionContext(student.id);
+      setDocStudioState({ student, mode, selectionContext });
+    },
+    []
+  );
+
+  const handleBulkAdmissionFormsPdf = async () => {
+    const targets = studentList.filter((s) => selectedStudentIds.has(s.id));
+    if (targets.length === 0) {
+      toast.error(isBn ? 'ডাউনলোডের জন্য কোনো শিক্ষার্থী নির্বাচন করা হয়নি।' : 'No students selected to export.');
+      return;
+    }
+    if (targets.length > 20) {
+      toast.error(
+        isBn
+          ? 'হ্যাং এড়াতে একসাথে সর্বোচ্চ ২০ জন নির্বাচিত শিক্ষার্থীর ফরম PDF ডাউনলোড করুন।'
+          : 'Please select at most 20 students at once for PDF form generation.'
+      );
+      return;
+    }
+    setExportingBulkForms(true);
+    try {
+      await exportBulkStudentAdmissionFormsPdf({
+        students: targets,
+        institution,
+        staff,
+        academicClasses,
+        academicSections,
+        academicGroups,
+        academicSessions,
+        isBn,
+      });
+    } finally {
+      setExportingBulkForms(false);
+    }
+  };
+
+  const studioDocProps = useMemo(() => {
+    if (!docStudioState) return null;
+    return buildAdmissionDocumentPropsFromStudent({
+      student: docStudioState.student,
+      institution,
+      staff,
+      academicClasses,
+      academicSections,
+      academicGroups,
+      academicSessions,
+      selectionContext: docStudioState.selectionContext,
+      isBn,
+    });
+  }, [
+    docStudioState,
+    institution,
+    staff,
+    academicClasses,
+    academicSections,
+    academicGroups,
+    academicSessions,
+    isBn,
+  ]);
 
   return (
     <div className="space-y-6">
@@ -829,11 +963,13 @@ const Students = () => {
             )}
 
             <button
-              onClick={() => setShowBatchVerification(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
+              type="button"
+              onClick={handleBulkAdmissionFormsPdf}
+              disabled={exportingBulkForms}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-colors shadow-xs cursor-pointer"
             >
-              <FileCheck className="w-3.5 h-3.5" />
-              <span>{isBn ? BN_DICT['print_verification_reports'] : EN_DICT['print_verification_reports']}</span>
+              <FileText className="w-3.5 h-3.5" />
+              <span>{isBn ? 'ভর্তি ফরম PDF' : 'Admission Forms PDF'}</span>
             </button>
 
             {checkPermission('students:delete') && (
@@ -1159,7 +1295,7 @@ const Students = () => {
                         isSelected={selectedStudentIds.has(student.id)}
                         onToggleSelect={handleToggleSelectStudent}
                         onView={handleView}
-                        onVerification={(st) => setVerificationStudent(st)}
+                        onAdmissionForm={(st) => handleOpenAdmissionFormStudio(st, 'form')}
                         onEdit={handleEdit}
                         onTransfer={handleTransferSingle}
                         onDelete={handleOpenSingleDelete}
@@ -1208,7 +1344,7 @@ const Students = () => {
                     isSelected={selectedStudentIds.has(student.id)}
                     onToggleSelect={handleToggleSelectStudent}
                     onView={handleView}
-                    onVerification={(st) => setVerificationStudent(st)}
+                    onAdmissionForm={(st) => handleOpenAdmissionFormStudio(st, 'form')}
                     onEdit={handleEdit}
                     onTransfer={handleTransferSingle}
                     onDelete={handleOpenSingleDelete}
@@ -1417,23 +1553,20 @@ const Students = () => {
         initialSelectedStudentIds={Array.from(selectedStudentIds)}
       />
 
-      {/* Document Verification Report Modal for Single Student */}
-      <DocumentVerificationReportModal
-        isOpen={!!verificationStudent}
-        onClose={() => setVerificationStudent(null)}
-        student={verificationStudent}
-      />
-
-      {/* Document Verification Report Modal for Selected Batch */}
-      <DocumentVerificationReportModal
-        isOpen={showBatchVerification}
-        onClose={() => setShowBatchVerification(false)}
-        student={null}
-        students={studentList.filter(s => selectedStudentIds.has(s.id))}
-      />
+      {/* Integrated Official Admission Form Preview & Design Studio */}
+      {docStudioState && studioDocProps && (
+        <AdmissionDocumentStudioModal
+          isOpen={Boolean(docStudioState)}
+          onClose={() => setDocStudioState(null)}
+          initialMode={docStudioState.mode}
+          {...studioDocProps}
+          isBn={isBn}
+        />
+      )}
     </div>
   );
 };
 
 export default Students;
+
 

@@ -16,6 +16,7 @@ import { CcaClub, CcaEventCalendar } from '../types/cca';
 import { FeeHead } from '../types/finance';
 import { Holiday } from '../types/staffHr';
 import { isActiveStudent } from '../utils/studentStatus';
+import { sortAcademicClasses } from '../utils/academicOrdering';
 import {
   PublicCalendarEvent,
   PublicClassInfo,
@@ -412,9 +413,9 @@ export function projectPublicWebsiteBundle(sources: WebsiteProjectionSources): P
     if (s.code) subjectByCode.set(s.code, s);
   });
 
-  const publicClasses: PublicClassInfo[] = academicClasses
-    .filter((c) => c.status !== 'inactive')
-    .sort((a, b) => (a.orderIndex ?? 99) - (b.orderIndex ?? 99))
+  const publicClasses: PublicClassInfo[] = sortAcademicClasses(
+    academicClasses.filter((c) => c.status !== 'inactive')
+  )
     .map((cls) => {
       const secs = academicSections
         .filter((sec) => !sec.classId || sec.classId === cls.id)

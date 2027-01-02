@@ -61,6 +61,8 @@ export interface BulkAdmissionResult {
 export interface ApplicantImportRowInput {
   rowNumber: number;
   applicantData: Partial<AdmissionApplicant>;
+  /** Optional custom form/application number from Excel (preserves leading zeros; falls back to YYCCNNN) */
+  customApplicationNo?: string;
   quotaCode?: string;
   externalApplicantId?: string;
   requestedRoute?: AdmissionSelectionMode;
@@ -71,6 +73,27 @@ export interface ApplicantImportRowInput {
     group?: string;
     section?: string;
   };
+}
+
+export interface HardDeleteAdmissionItemResult {
+  applicationId: string;
+  applicationNo: string;
+  applicantName: string;
+  status: 'deleted' | 'protected' | 'failed';
+  reason?: string;
+  seatReleased?: boolean;
+}
+
+export interface HardDeleteAdmissionBatchResult {
+  campaignId: string;
+  requestedCount: number;
+  deletedCount: number;
+  protectedCount: number;
+  failedCount: number;
+  deletedApplicationIds: string[];
+  deletedApplicantIds: string[];
+  verifiedAbsentCount: number;
+  items: HardDeleteAdmissionItemResult[];
 }
 
 export interface ApplicantImportRowResult {
@@ -380,6 +403,38 @@ export interface AdmissionApplicant {
   documentMotherNid?: string;
   documentRegistrationCard?: string;
   documentTc?: string;
+
+  /** Additive optional fields matching the official 2-page Admission Form (backward-compatible) */
+  formNo?: string;
+  shift?: string;
+  version?: string;
+  specialCategory?: string;
+  subornoCardNo?: string;
+  minorityStatus?: string;
+  quota?: string;
+  fatherEducation?: string;
+  motherEducation?: string;
+  fatherWorkplace?: string;
+  hasSiblingsInSchool?: boolean;
+  siblings?: Array<{
+    id: string;
+    name: string;
+    className?: string;
+    groupName?: string;
+    sectionName?: string;
+    roll?: string;
+  }>;
+  stipendType?: string;
+  specialFacility?: string;
+  paymentAccountHolderType?: string;
+  paymentAccountType?: string;
+  bankOrMfsName?: string;
+  bankBranchName?: string;
+  accountHolderName?: string;
+  accountNumber?: string;
+  brnBilingualVerificationStatus?: 'matched' | 'mismatched' | 'unverified';
+  fatherNidVerificationStatus?: 'matched' | 'mismatched' | 'unverified';
+  motherNidVerificationStatus?: 'matched' | 'mismatched' | 'unverified';
 
   /** Only populated after authorized identity match verification */
   matchedStudentId?: string;
@@ -769,3 +824,216 @@ export function mapApplicationStatusToUserStage(status: AdmissionApplicationStat
       return 'final_admission';
   }
 }
+
+// ============================================================================
+// INTEGRATED ADMISSION FORM & DOCUMENT DESIGN SETTINGS (CANONICAL)
+// ============================================================================
+
+export type AdmissionFormBorderStyle = 'full' | 'section_only' | 'table_only' | 'borderless';
+export type AdmissionFormFontFamily = 'noto_serif_bengali' | 'hind_siliguri' | 'system';
+export type AdmissionFormCheckboxStyle = 'square' | 'rounded' | 'filled';
+export type AdmissionFormDividerStyle = 'solid' | 'dashed' | 'double';
+export type AdmissionFormTableBorderStyle = 'solid' | 'dashed' | 'dotted';
+export type AdmissionFormTextAlign = 'left' | 'center' | 'right';
+export type AdmissionFormSignatureLayout = 'compact' | 'standard' | 'spacious';
+export type AdmissionDocumentDesignType = 'admission_form' | 'detachable_sheet';
+
+export interface AdmissionFormDesignSettings {
+  /** Outer & section/table border behavior */
+  borderStyle: AdmissionFormBorderStyle;
+  borderWidthPx: number;
+  borderColor: string;
+  cornerRadiusPx: number;
+  /** Section & Table / Element border controls */
+  showSectionBorder: boolean;
+  showTableBorder: boolean;
+  tableBorderStyle: AdmissionFormTableBorderStyle;
+  tableBorderWidthPx: number;
+  tableBorderColor: string;
+  /** Section heading bar, background, divider & spacing */
+  headerAccentColor: string;
+  headerTextColor: string;
+  sectionBgColor: string;
+  dividerStyle: AdmissionFormDividerStyle;
+  sectionSpacingPx: number;
+  cellPaddingPx: number;
+  /** Table geometry */
+  rowHeightPx: number;
+  labelColWidthPct: number;
+  /** Independent label typography (reference-matched compact default) */
+  labelFontFamily: AdmissionFormFontFamily;
+  labelFontSizePx: number;
+  labelFontWeight: '400' | '600' | '700';
+  labelColor: string;
+  labelAlign: AdmissionFormTextAlign;
+  labelLineHeight: number;
+  /** Independent filled-value typography (larger & darker by default for crisp readability) */
+  valueFontFamily: AdmissionFormFontFamily;
+  valueFontSizePx: number;
+  valueFontWeight: '500' | '600' | '700';
+  valueColor: string;
+  valueAlign: AdmissionFormTextAlign;
+  valueLineHeight: number;
+  /** Element & page layout controls */
+  checkboxStyle: AdmissionFormCheckboxStyle;
+  headerAlign: 'center' | 'left';
+  logoSizePx: number;
+  photoSize: 'standard' | 'compact';
+  signatureLayout: AdmissionFormSignatureLayout;
+  pageMarginMm: number;
+  /** Optional section visibility (mandatory identity/undertaking sections cannot be hidden) */
+  showSiblingsSection: boolean;
+  showStipendSection: boolean;
+  showFeeSection: boolean;
+  showOfficeUseSection: boolean;
+}
+
+export const ADMISSION_FORM_DESIGN_SETTING_KEY = 'admission_form_design_v1';
+
+export function buildAdmissionFormDesignSettingKey(
+  institutionId?: string | null,
+  docType: AdmissionDocumentDesignType = 'admission_form'
+): string {
+  const cleanInst = (institutionId || 'inst_default').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${ADMISSION_FORM_DESIGN_SETTING_KEY}:${cleanInst}:${docType}`;
+}
+
+export const DEFAULT_ADMISSION_FORM_DESIGN_SETTINGS: AdmissionFormDesignSettings = {
+  borderStyle: 'full',
+  borderWidthPx: 1,
+  borderColor: '#1e293b',
+  cornerRadiusPx: 0,
+  showSectionBorder: true,
+  showTableBorder: true,
+  tableBorderStyle: 'solid',
+  tableBorderWidthPx: 1,
+  tableBorderColor: '#1e293b',
+  headerAccentColor: '#132a4a',
+  headerTextColor: '#ffffff',
+  sectionBgColor: '#f1f5f9',
+  dividerStyle: 'solid',
+  sectionSpacingPx: 5,
+  cellPaddingPx: 3,
+  rowHeightPx: 22,
+  labelColWidthPct: 20,
+  labelFontFamily: 'noto_serif_bengali',
+  labelFontSizePx: 9.5,
+  labelFontWeight: '600',
+  labelColor: '#1e293b',
+  labelAlign: 'left',
+  labelLineHeight: 1.28,
+  valueFontFamily: 'noto_serif_bengali',
+  valueFontSizePx: 12,
+  valueFontWeight: '700',
+  valueColor: '#020617',
+  valueAlign: 'left',
+  valueLineHeight: 1.22,
+  checkboxStyle: 'square',
+  headerAlign: 'center',
+  logoSizePx: 62,
+  photoSize: 'standard',
+  signatureLayout: 'standard',
+  pageMarginMm: 8,
+  showSiblingsSection: true,
+  showStipendSection: true,
+  showFeeSection: true,
+  showOfficeUseSection: true,
+};
+
+const SAFE_HEX_COLOR_RX = /^#[0-9a-fA-F]{6}$/;
+
+function safeHex(val: unknown, fallback: string): string {
+  return typeof val === 'string' && SAFE_HEX_COLOR_RX.test(val.trim()) ? val.trim() : fallback;
+}
+
+function clampNum(val: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+/**
+ * Validates and clamps user-provided form design settings so customization
+ * can never inject unsafe CSS/HTML or destroy A4 printable layout.
+ */
+export function sanitizeAdmissionFormDesignSettings(
+  raw?: Partial<AdmissionFormDesignSettings> | null
+): AdmissionFormDesignSettings {
+  const d = DEFAULT_ADMISSION_FORM_DESIGN_SETTINGS;
+  if (!raw || typeof raw !== 'object') return { ...d };
+
+  const validBorders: AdmissionFormBorderStyle[] = ['full', 'section_only', 'table_only', 'borderless'];
+  const validTableBorders: AdmissionFormTableBorderStyle[] = ['solid', 'dashed', 'dotted'];
+  const validFonts: AdmissionFormFontFamily[] = ['noto_serif_bengali', 'hind_siliguri', 'system'];
+  const validChecks: AdmissionFormCheckboxStyle[] = ['square', 'rounded', 'filled'];
+  const validDividers: AdmissionFormDividerStyle[] = ['solid', 'dashed', 'double'];
+  const validLabelWeights: Array<'400' | '600' | '700'> = ['400', '600', '700'];
+  const validWeights: Array<'500' | '600' | '700'> = ['500', '600', '700'];
+  const validAligns: AdmissionFormTextAlign[] = ['left', 'center', 'right'];
+  const validSigLayouts: AdmissionFormSignatureLayout[] = ['compact', 'standard', 'spacious'];
+
+  return {
+    borderStyle: validBorders.includes(raw.borderStyle as AdmissionFormBorderStyle)
+      ? (raw.borderStyle as AdmissionFormBorderStyle)
+      : d.borderStyle,
+    borderWidthPx: clampNum(raw.borderWidthPx, 1, 2.5, d.borderWidthPx),
+    borderColor: safeHex(raw.borderColor, d.borderColor),
+    cornerRadiusPx: clampNum(raw.cornerRadiusPx, 0, 6, d.cornerRadiusPx),
+    showSectionBorder: typeof raw.showSectionBorder === 'boolean' ? raw.showSectionBorder : d.showSectionBorder,
+    showTableBorder: typeof raw.showTableBorder === 'boolean' ? raw.showTableBorder : d.showTableBorder,
+    tableBorderStyle: validTableBorders.includes(raw.tableBorderStyle as AdmissionFormTableBorderStyle)
+      ? (raw.tableBorderStyle as AdmissionFormTableBorderStyle)
+      : d.tableBorderStyle,
+    tableBorderWidthPx: clampNum(raw.tableBorderWidthPx, 0.5, 2, d.tableBorderWidthPx),
+    tableBorderColor: safeHex(raw.tableBorderColor, raw.borderColor ? safeHex(raw.borderColor, d.tableBorderColor) : d.tableBorderColor),
+    headerAccentColor: safeHex(raw.headerAccentColor, d.headerAccentColor),
+    headerTextColor: safeHex(raw.headerTextColor, d.headerTextColor),
+    sectionBgColor: safeHex(raw.sectionBgColor, d.sectionBgColor),
+    dividerStyle: validDividers.includes(raw.dividerStyle as AdmissionFormDividerStyle)
+      ? (raw.dividerStyle as AdmissionFormDividerStyle)
+      : d.dividerStyle,
+    sectionSpacingPx: clampNum(raw.sectionSpacingPx, 2, 12, d.sectionSpacingPx),
+    cellPaddingPx: clampNum(raw.cellPaddingPx, 2, 6, d.cellPaddingPx),
+    rowHeightPx: clampNum(raw.rowHeightPx, 18, 30, d.rowHeightPx),
+    labelColWidthPct: clampNum(raw.labelColWidthPct, 18, 28, d.labelColWidthPct),
+    labelFontFamily: validFonts.includes(raw.labelFontFamily as AdmissionFormFontFamily)
+      ? (raw.labelFontFamily as AdmissionFormFontFamily)
+      : d.labelFontFamily,
+    labelFontSizePx: clampNum(raw.labelFontSizePx, 8, 11.5, d.labelFontSizePx),
+    labelFontWeight: validLabelWeights.includes(raw.labelFontWeight as '400' | '600' | '700')
+      ? (raw.labelFontWeight as '400' | '600' | '700')
+      : d.labelFontWeight,
+    labelColor: safeHex(raw.labelColor, d.labelColor),
+    labelAlign: validAligns.includes(raw.labelAlign as AdmissionFormTextAlign)
+      ? (raw.labelAlign as AdmissionFormTextAlign)
+      : d.labelAlign,
+    labelLineHeight: clampNum(raw.labelLineHeight, 1.15, 1.6, d.labelLineHeight),
+    valueFontFamily: validFonts.includes(raw.valueFontFamily as AdmissionFormFontFamily)
+      ? (raw.valueFontFamily as AdmissionFormFontFamily)
+      : d.valueFontFamily,
+    valueFontSizePx: clampNum(raw.valueFontSizePx, 9.5, 14.5, d.valueFontSizePx),
+    valueFontWeight: validWeights.includes(raw.valueFontWeight as '500' | '600' | '700')
+      ? (raw.valueFontWeight as '500' | '600' | '700')
+      : d.valueFontWeight,
+    valueColor: safeHex(raw.valueColor, d.valueColor),
+    valueAlign: validAligns.includes(raw.valueAlign as AdmissionFormTextAlign)
+      ? (raw.valueAlign as AdmissionFormTextAlign)
+      : d.valueAlign,
+    valueLineHeight: clampNum(raw.valueLineHeight, 1.1, 1.5, d.valueLineHeight),
+    checkboxStyle: validChecks.includes(raw.checkboxStyle as AdmissionFormCheckboxStyle)
+      ? (raw.checkboxStyle as AdmissionFormCheckboxStyle)
+      : d.checkboxStyle,
+    headerAlign: raw.headerAlign === 'left' ? 'left' : 'center',
+    logoSizePx: clampNum(raw.logoSizePx, 44, 76, d.logoSizePx),
+    photoSize: raw.photoSize === 'compact' ? 'compact' : 'standard',
+    signatureLayout: validSigLayouts.includes(raw.signatureLayout as AdmissionFormSignatureLayout)
+      ? (raw.signatureLayout as AdmissionFormSignatureLayout)
+      : d.signatureLayout,
+    pageMarginMm: clampNum(raw.pageMarginMm, 6, 12, d.pageMarginMm),
+    showSiblingsSection: typeof raw.showSiblingsSection === 'boolean' ? raw.showSiblingsSection : d.showSiblingsSection,
+    showStipendSection: typeof raw.showStipendSection === 'boolean' ? raw.showStipendSection : d.showStipendSection,
+    showFeeSection: typeof raw.showFeeSection === 'boolean' ? raw.showFeeSection : d.showFeeSection,
+    showOfficeUseSection: typeof raw.showOfficeUseSection === 'boolean' ? raw.showOfficeUseSection : d.showOfficeUseSection,
+  };
+}
+

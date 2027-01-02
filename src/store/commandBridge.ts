@@ -550,6 +550,67 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
     return { success: true, count: items.length } as unknown as T;
   }
 
+  const deleteDexieStudentsFieldsInCurrentScope = async (rawIds: string[]) => {
+    const cleanIds = Array.from(new Set((rawIds || []).filter((x) => typeof x === 'string' && x.trim().length > 0)));
+    if (cleanIds.length === 0) return;
+    const idSet = new Set(cleanIds);
+
+    await dexieDb.admissionConversions.where('studentId').anyOf(cleanIds).delete();
+    const linkedApps = await dexieDb.admissionApplications
+      .filter((app) => Boolean(app?.finalStudentId && idSet.has(app.finalStudentId)))
+      .toArray();
+    if (linkedApps.length > 0) {
+      await dexieDb.admissionApplications.bulkPut(
+        linkedApps.map((app) => ({
+          ...app,
+          finalStudentId: undefined,
+          finalEnrollmentId: undefined,
+        }))
+      );
+    }
+    const linkedEntries = await dexieDb.admissionTestEntries
+      .filter((ent) => Boolean(ent && (idSet.has(ent.applicantId) || idSet.has(ent.applicationId))))
+      .toArray();
+    if (linkedEntries.length > 0) {
+      await dexieDb.admissionTestEntries.bulkDelete(linkedEntries.map((e) => e.id));
+    }
+    await dexieDb.ccaClubMembers.where('studentId').anyOf(cleanIds).delete();
+    await dexieDb.ccaEventParticipants.where('studentId').anyOf(cleanIds).delete();
+    await dexieDb.ccaTeamEntries.where('captainStudentId').anyOf(cleanIds).delete();
+    const linkedAssemblies = await dexieDb.ccaDailyAssemblyLogs
+      .filter(
+        (log) =>
+          Boolean(
+            log && (idSet.has(log.scriptureReaderStudentId) || idSet.has(log.oathReaderStudentId))
+          )
+      )
+      .toArray();
+    if (linkedAssemblies.length > 0) {
+      await dexieDb.ccaDailyAssemblyLogs.bulkDelete(linkedAssemblies.map((l) => l.id));
+    }
+    await dexieDb.studentDocumentVerifications.where('studentId').anyOf(cleanIds).delete();
+    await dexieDb.enrollments.where('studentId').anyOf(cleanIds).delete();
+    await dexieDb.students.bulkDelete(cleanIds);
+  };
+
+  const deleteDexieStudentsWithDependencies = async (rawIds: string[]) => {
+    const depTables = [
+      dexieDb.students,
+      dexieDb.enrollments,
+      dexieDb.admissionConversions,
+      dexieDb.admissionApplications,
+      dexieDb.admissionTestEntries,
+      dexieDb.ccaClubMembers,
+      dexieDb.ccaEventParticipants,
+      dexieDb.ccaTeamEntries,
+      dexieDb.ccaDailyAssemblyLogs,
+      dexieDb.studentDocumentVerifications,
+    ];
+    await dexieDb.transaction('rw', depTables, async () => {
+      await deleteDexieStudentsFieldsInCurrentScope(rawIds);
+    });
+  };
+
   if (action === 'delete') {
     const id = typeof payload === 'string' ? payload : (payload.id || '');
     if (id) {
@@ -572,7 +633,11 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
         return { success: true } as unknown as T;
       }
       const { table } = getDexieTableOrThrow(domain);
-      await table.delete(id);
+      if (domain === 'students') {
+        await deleteDexieStudentsWithDependencies([id]);
+      } else {
+        await table.delete(id);
+      }
     }
     return { success: true } as unknown as T;
   }
@@ -581,7 +646,11 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
     const ids = Array.isArray(payload) ? payload : (payload.ids || []);
     if (ids.length > 0) {
       const { table } = getDexieTableOrThrow(domain);
-      await table.bulkDelete(ids);
+      if (domain === 'students') {
+        await deleteDexieStudentsWithDependencies(ids);
+      } else {
+        await table.bulkDelete(ids);
+      }
     }
     return { success: true, count: ids.length } as unknown as T;
   }
@@ -619,6 +688,10 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
       );
     }
 
+    const deletesStudentsInTx = operations.some(
+      (op) => op.domain === 'students' && (op.type === 'delete' || op.type === 'bulkDelete')
+    );
+
     const tables = Array.from(
       new Set([
         ...operations.map((op) =>
@@ -627,6 +700,20 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
         ...preconditions.map((pre) =>
           pre.domain === 'system_settings' ? dexieDb.systemSettings : getDexieTableOrThrow(pre.domain).table
         ),
+        ...(deletesStudentsInTx
+          ? [
+              dexieDb.students,
+              dexieDb.enrollments,
+              dexieDb.admissionConversions,
+              dexieDb.admissionApplications,
+              dexieDb.admissionTestEntries,
+              dexieDb.ccaClubMembers,
+              dexieDb.ccaEventParticipants,
+              dexieDb.ccaTeamEntries,
+              dexieDb.ccaDailyAssemblyLogs,
+              dexieDb.studentDocumentVerifications,
+            ]
+          : []),
       ])
     );
 
@@ -670,9 +757,17 @@ export const executeCommand = async <T = any>(action: string, domain: string, pa
             await table.bulkPut(op.payload.map((item: any) => normalizeRecordForDomain(op.domain, item)));
           }
         } else if (op.type === 'delete' && op.id) {
-          await table.delete(op.id);
+          if (op.domain === 'students') {
+            await deleteDexieStudentsFieldsInCurrentScope([op.id]);
+          } else {
+            await table.delete(op.id);
+          }
         } else if (op.type === 'bulkDelete' && Array.isArray(op.ids) && op.ids.length > 0) {
-          await table.bulkDelete(op.ids);
+          if (op.domain === 'students') {
+            await deleteDexieStudentsFieldsInCurrentScope(op.ids);
+          } else {
+            await table.bulkDelete(op.ids);
+          }
         }
       }
     });

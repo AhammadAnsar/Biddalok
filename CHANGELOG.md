@@ -10,6 +10,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [1.1.6] — 2027-01-02
+
+### Fixed
+- **Institution Type & Subtype confirmation reappearing on every desktop launch:** The pre-login branding-only institution view omitted the confirmed profile, and the post-login mirror wrote that reduced object back over the full SQLite record. The public view now carries the non-sensitive profile classification, `institution` writes are additive (omitted keys keep stored values; profile fields can never be blanked), the login mirror lets persisted values win, and startup self-heals a lost confirmed profile (`electron/database.cjs`, `src/store/useAuthStore.ts`, `src/db/startupOrchestrator.ts`). Regression test: `src/tests/institutionProfileConfirmationPersistence.test.ts`.
+- Non-admin `getById('system_settings', 'institution')` now returns the same filtered view as `getAll`.
+
+### Added & Merged
+- **Attendance Studio** (from `feature/attendance-studio`): ZKTeco TCP connector, hardened device supervisor, shared rules contract packaged in `app.asar`, punch-loss recovery, daily record reconciliation, report/PDF/Excel parity, live notification feed (SQLite `v13` / Dexie `v23`).
+- **Admission & Selection:** Universal Admission Studio, simplified direct enrollment, optional `ভর্তি নির্বাচন` (exam / lottery with Live Lottery Studio), merit-based class roll finalization, 2-page Admission Form + Form Design Studio, FK-safe student delete.
+- **Database hardening:** single-authority architecture, isolated concurrent transactions, explicit transaction scopes with OCC conflict detection, canonical academic ordering.
+
+---
+
 ## [1.1.5] — 2026-12-26
 
 ### Fixed & Hardened (Onboarding Lifecycle & Security Remediation)

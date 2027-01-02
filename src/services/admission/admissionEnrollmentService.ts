@@ -85,13 +85,15 @@ export function buildCanonicalStudentFromApplicant(params: {
   placement: FinalPlacementInput;
   existingStudent?: Student | null;
   allStudents: Student[];
+  /** Authoritative selection rank (Admission Test merit, Lottery order, or Official rank) for rank-ordered roll allocation */
+  authoritativeSelectionRank?: number;
   financeSummary?: {
     amountMinor?: number;
     paymentMethod?: string;
     transactionNo?: string;
   };
 }): Student {
-  const { applicant, application, placement, existingStudent, allStudents, financeSummary } = params;
+  const { applicant, application, placement, existingStudent, allStudents, authoritativeSelectionRank, financeSummary } = params;
   const appState = useAppStore.getState();
   const classes = appState.academicClasses || [];
   const sections = appState.academicSections || [];
@@ -111,21 +113,38 @@ export function buildCanonicalStudentFromApplicant(params: {
   const sessionName = sesObj?.name || placement.sessionId;
   const yearLabel = placement.admissionYearLabel || yrObj?.year || sessionName;
 
-  // Format strictly 3-digit class roll (`001`–`999`), completely separate from applicationNo & admissionExamRoll
+  // Format strictly 3-digit class roll (`001`–`999`), completely separate from applicationNo & admissionExamRoll.
+  // When an authoritative selection rank exists (merit / lottery / official), allocate by rank rather than confirmation click order,
+  // while strictly preserving all pre-existing occupied rolls.
   const normalizedRoll = placement.roll
     ? formatRollRRR(placement.roll)
     : (() => {
         const sameCohort = allStudents.filter(
           (s) =>
+            (s.status || 'active') === 'active' &&
             (s.classId === placement.classId || s.class === className) &&
             (s.sessionId === placement.sessionId || s.session === sessionName) &&
-            (!placement.sectionId || s.sectionId === placement.sectionId)
+            ((s.sectionId || '') === (placement.sectionId || ''))
         );
-        const maxRoll = sameCohort.reduce((max, s) => {
-          const n = parseInt(String(s.roll || '0').replace(/\D/g, ''), 10);
-          return Number.isFinite(n) && n > max ? n : max;
-        }, 0);
-        return formatRollRRR(String(maxRoll + 1));
+        const occupiedRolls = new Set(
+          sameCohort
+            .map((s) => parseInt(String(s.roll || '0').replace(/\D/g, ''), 10))
+            .filter((n) => Number.isFinite(n) && n > 0)
+        );
+        if (authoritativeSelectionRank && authoritativeSelectionRank >= 1 && authoritativeSelectionRank <= 999) {
+          let candidate = authoritativeSelectionRank;
+          while (occupiedRolls.has(candidate) && candidate < 999) {
+            candidate++;
+          }
+          if (!occupiedRolls.has(candidate)) {
+            return formatRollRRR(String(candidate));
+          }
+        }
+        let nextRoll = 1;
+        while (occupiedRolls.has(nextRoll) && nextRoll < 999) {
+          nextRoll++;
+        }
+        return formatRollRRR(String(nextRoll));
       })();
 
   // Canonical Student.id (internal PK) and Student.studentId (<= 7 ASCII digits)
@@ -887,6 +906,7 @@ export async function finalizeAdmission(
     db.student_guardians,
     db.accounts,
     db.fiscalPeriods,
+    db.admissionSelectionRuns,
     db.feeHeads,
     db.invoices,
     db.invoiceLines,
@@ -1061,12 +1081,33 @@ export async function finalizeAdmission(
       }
     }
 
+    // Resolve authoritative selection rank (merit / lottery / official) so class roll follows selection order, not click order
+    let authoritativeSelectionRank: number | undefined;
+    if (!input.placement.roll) {
+      const campaignRuns = await tx.admissionSelectionRuns
+        .where('campaignId')
+        .equals(campaign.id)
+        .toArray();
+      const targetRun =
+        (offer.selectionRunId
+          ? campaignRuns.find((r) => r.id === offer.selectionRunId)
+          : undefined) ||
+        campaignRuns
+          .filter((r) => r.status === 'published' || r.status === 'approved')
+          .sort((a, b) => b.version - a.version)[0];
+      const matchedEntry = targetRun?.entries.find((e) => e.applicationId === application.id);
+      if (matchedEntry && Number.isFinite(matchedEntry.rank) && matchedEntry.rank > 0) {
+        authoritativeSelectionRank = matchedEntry.rank;
+      }
+    }
+
     const canonicalStudent = buildCanonicalStudentFromApplicant({
       applicant,
       application,
       placement: input.placement,
       existingStudent,
       allStudents,
+      authoritativeSelectionRank,
       financeSummary: input.finance
         ? {
             amountMinor: input.finance.amountMinor,

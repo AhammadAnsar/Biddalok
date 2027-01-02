@@ -1,6 +1,6 @@
 # Biddalok (বিদ্যালোক) — Technical Documentation
 
-This document describes the **verified real implementation** of Biddalok (`v1.1.4`) as inspected directly in the source codebase. Every subsystem is explicitly marked as **Implemented**, **Partially Implemented**, or **Planned**.
+This document describes the **verified real implementation** of Biddalok (`v1.1.6`) as inspected directly in the source codebase. Every subsystem is explicitly marked as **Implemented**, **Partially Implemented**, or **Planned**.
 
 ---
 

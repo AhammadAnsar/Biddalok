@@ -146,7 +146,52 @@ function filterPublicInstitutionBranding(rawValue) {
     district: parsed.district || '',
     upazila: parsed.upazila || '',
     board: parsed.board || '',
+    // Non-sensitive institution profile classification. Exposed so pre-login / non-admin
+    // hydration never produces an institution object that looks "unconfirmed".
+    institutionType: parsed.institutionType || undefined,
+    institutionSubtype: parsed.institutionSubtype || undefined,
+    institutionProfileConfirmed: parsed.institutionProfileConfirmed === true ? true : undefined,
+    institutionProfileConfirmedAt: parsed.institutionProfileConfirmedAt || undefined,
+    institutionProfileVersion: parsed.institutionProfileVersion || undefined,
   };
+}
+
+// Institution profile fields that must survive partial institution writes
+// (e.g. a write issued from a branding-only hydrated object before full hydration).
+const INSTITUTION_PROFILE_PRESERVED_KEYS = [
+  'institutionType',
+  'institutionSubtype',
+  'institutionProfileConfirmed',
+  'institutionProfileConfirmedAt',
+  'institutionProfileVersion',
+  'ownershipType',
+  'managementType',
+  'mpoStatus',
+  'educationLevels',
+  'academicWings',
+  'curriculumProfileId',
+  'regulatoryAuthority',
+];
+
+function preserveInstitutionProfileFields(existingRaw, incomingRaw) {
+  let incoming = incomingRaw;
+  let existing = existingRaw;
+  try {
+    if (typeof incoming === 'string') incoming = JSON.parse(incoming);
+    if (typeof existing === 'string') existing = JSON.parse(existing);
+  } catch {
+    return incomingRaw;
+  }
+  if (!incoming || typeof incoming !== 'object' || !existing || typeof existing !== 'object') {
+    return incomingRaw;
+  }
+  const merged = { ...existing, ...incoming };
+  for (const key of INSTITUTION_PROFILE_PRESERVED_KEYS) {
+    if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && existing[key] !== undefined && existing[key] !== null && existing[key] !== '') {
+      merged[key] = existing[key];
+    }
+  }
+  return JSON.stringify(merged);
 }
 
 function isAdminRole(user) {
@@ -4171,6 +4216,10 @@ function initDatabase(mainWindow) {
             return { success: true, data: null };
           }
           const row = db.prepare('SELECT key, value FROM system_settings WHERE key = ?').get(targetId);
+          if (row && row.key === 'institution' && !isPrivileged && !isInitialOnboarding) {
+            const pub = filterPublicInstitutionBranding(row.value);
+            return { success: true, data: { key: row.key, value: JSON.stringify(pub || {}) } };
+          }
           return { success: true, data: row || null };
         }
 
@@ -4236,7 +4285,13 @@ function initDatabase(mainWindow) {
         assertSqliteDomainWriteAllowed(domain, targetTable, 'insertOrReplace', payload);
 
         if (targetTable === 'system_settings') {
-          const valStr = typeof payload.value === 'string' ? payload.value : JSON.stringify(payload.value);
+          let valStr = typeof payload.value === 'string' ? payload.value : JSON.stringify(payload.value);
+          if (payload.key === 'institution') {
+            const existingInstRow = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('institution');
+            if (existingInstRow && existingInstRow.value) {
+              valStr = preserveInstitutionProfileFields(existingInstRow.value, valStr);
+            }
+          }
           db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(payload.key, valStr);
           try { db.pragma('wal_checkpoint(PASSIVE)'); } catch {}
         } else {

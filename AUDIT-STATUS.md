@@ -1,6 +1,6 @@
 # Biddalok (বিদ্যালোক) — Evidence-Driven Release Remediation Status (`AUDIT-STATUS.md`)
 
-**Date:** 2026-12-26 | **Release Version:** `1.1.5` | **Scope:** Full Audit Findings (P0/P1/P2) + Master Engineering Remediation (C-01..C-10, CR-01..CR-09, R-01..R-03) + Onboarding Lifecycle Remediation (`BUG-ONB-01`) + Global Version SSoT
+**Date:** 2027-01-02 | **Release Version:** `1.1.6` | **Scope:** Full Audit Findings (P0/P1/P2) + Master Engineering Remediation (C-01..C-10, CR-01..CR-09, R-01..R-03) + Onboarding Lifecycle Remediation (`BUG-ONB-01`) + Global Version SSoT
 
 ---
 

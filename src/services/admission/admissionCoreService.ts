@@ -17,6 +17,10 @@ import { nextAtomicSequence } from '../withdrawalService';
 import { generateId } from '../../utils/generateId';
 import { normalizeBnDigitsToAscii } from '../../utils/studentFieldRegistry';
 import {
+  extractNumericClassCodeForAdmission,
+  sortAcademicClasses,
+} from '../../utils/academicOrdering';
+import {
   AdmissionApplicant,
   AdmissionApplication,
   AdmissionApplicationIssue,
@@ -38,6 +42,8 @@ import {
   ApplicantImportRowResult,
   ErroneousImportAuditItem,
   ErroneousImportReconciliationReport,
+  HardDeleteAdmissionBatchResult,
+  HardDeleteAdmissionItemResult,
   Student,
 } from '../../types';
 
@@ -725,17 +731,52 @@ export function inspectApplicationIssues(
     });
   }
 
-  const badDocs = documentChecks.filter((d) => d.status === 'rejected' || d.status === 'mismatch' || d.status === 'missing');
+  const badDocs = documentChecks.filter((d) => d.status === 'rejected' || d.status === 'mismatch');
   if (badDocs.length > 0) {
     issues.push({
       code: 'missing_docs',
       severity: 'warning',
-      labelBn: `${badDocs.length}টি কাগজপত্রে সমস্যা`,
-      labelEn: `${badDocs.length} document issue(s)`,
+      labelBn: `${badDocs.length}টি কাগজপত্রে অমিল/বাতিল`,
+      labelEn: `${badDocs.length} document mismatch/rejected`,
     });
   }
 
   return issues;
+}
+
+/**
+ * Single authoritative selection-eligibility predicate shared across:
+ * - Applicant List ready/eligible counts
+ * - Admission Examination candidate roster & roll assignment
+ * - Auditable Lottery eligible pool & draw
+ *
+ * Strictly source-agnostic: manual entry, Excel import, and Smart Fill obey
+ * the exact same rules. Blocks only drafts, terminal/already-selected rows,
+ * flagged unresolved duplicates, explicitly ineligible/needs_correction rows,
+ * and unverified TC transfer exceptions.
+ */
+export function isApplicationEligibleForSelection(
+  application: Pick<
+    AdmissionApplication,
+    'status' | 'assignedRoute' | 'duplicateReviewStatus' | 'tcVerificationStatus'
+  >,
+  expectedRoute?: AdmissionSelectionMode
+): boolean {
+  if (!['submitted', 'under_review', 'eligible'].includes(application.status)) {
+    return false;
+  }
+  if (application.duplicateReviewStatus === 'flagged') {
+    return false;
+  }
+  if (application.assignedRoute === 'tc_transfer' && application.tcVerificationStatus !== 'verified') {
+    return false;
+  }
+  if (expectedRoute && expectedRoute !== 'pending') {
+    if (application.assignedRoute !== expectedRoute && application.assignedRoute !== 'pending') {
+      return false;
+    }
+  }
+  return true;
 }
 
 export async function updateSeatPoolCapacity(
@@ -873,10 +914,81 @@ export async function detectDuplicateApplicantInTx(
   };
 }
 
+export function resolveCanonicalClassCode(classId?: string, classLabel?: string, classLabelBn?: string): string {
+  const appClasses = sortAcademicClasses(useAppStore.getState().academicClasses || []);
+  const cls = appClasses.find(
+    (c) =>
+      c.id === classId ||
+      (c.code && classId && c.code.toUpperCase() === classId.toUpperCase()) ||
+      c.name === classLabel ||
+      (classLabelBn && c.nameBn === classLabelBn)
+  );
+
+  // 1. Authoritative immutable AcademicClass.code (e.g. C06 -> '06', P01/C00 -> '00')
+  const fromCanonicalCode = extractNumericClassCodeForAdmission(cls);
+  if (fromCanonicalCode !== null) {
+    return fromCanonicalCode;
+  }
+
+  const probe = `${cls?.name || ''} ${classLabel || ''} ${cls?.nameBn || ''} ${classLabelBn || ''} ${classId || ''}`.toLowerCase();
+
+  // Check explicit numeric grade (1..12) in English or Bengali
+  const asciiProbe = normalizeBnDigitsToAscii(probe);
+  const numMatch = asciiProbe.match(/\b(1[0-2]|0?[1-9])\b/);
+  if (numMatch) {
+    return numMatch[1].padStart(2, '0');
+  }
+
+  // Bengali ordinal class words
+  const bnMap: Array<[RegExp, string]> = [
+    [/প্রথম|one|first|ebtedayi.*1/, '01'],
+    [/দ্বিতীয়|দ্বিতীয়|two|second/, '02'],
+    [/তৃতীয়|তৃতীয়|three|third/, '03'],
+    [/চতুর্থ|four|fourth/, '04'],
+    [/পঞ্চম|five|fifth/, '05'],
+    [/ষষ্ঠ|six|sixth/, '06'],
+    [/সপ্তম|seven|seventh/, '07'],
+    [/অষ্টম|eight|eighth/, '08'],
+    [/নবম|nine|ninth/, '09'],
+    [/দশম|ten|tenth|dakhil/, '10'],
+    [/একাদশ|eleven|eleventh|alim.*1|hsc.*1/, '11'],
+    [/দ্বাদশ|twelve|twelfth|alim.*2|hsc.*2/, '12'],
+    [/প্লে|play|নার্সারি|nursery|কেজি|kg|প্রাক|pre/, '00'],
+  ];
+  for (const [rx, code] of bnMap) {
+    if (rx.test(probe)) return code;
+  }
+
+  // Fallback to canonical list position (bounded 01..99)
+  if (cls) {
+    const idx = appClasses.findIndex((c) => c.id === cls.id);
+    if (idx >= 0 && idx < 99) {
+      return String(idx + 1).padStart(2, '0');
+    }
+  }
+  return '00';
+}
+
+/**
+ * Normalizes an application number strictly for uniqueness collision checks:
+ * converts Bengali digits to ASCII, strips whitespace, and uppercases.
+ * Never mutates the stored custom display string.
+ */
+export function normalizeApplicationNumberKey(raw: string): string {
+  return normalizeBnDigitsToAscii(String(raw || ''))
+    .replace(/\s+/g, '')
+    .trim()
+    .toUpperCase();
+}
+
 export interface SaveAdmissionApplicationInput {
   applicationId?: string;
   applicantId?: string;
   campaignId: string;
+  /** Optional user-provided custom form/application number (preserves meaningful characters & leading zeros) */
+  customApplicationNo?: string;
+  /** Audit provenance only — never creates separate validation or lifecycle rules */
+  intakeSource?: 'manual' | 'excel_import' | 'smart_fill';
   quotaCode?: string;
   groupId?: string;
   sectionId?: string;
@@ -917,16 +1029,65 @@ export async function saveAdmissionApplication(
   const institutionId = getAdmissionInstitutionId();
   const actor = getAdmissionActor();
 
-  // Pre-allocate canonical applicationNo if creating a brand-new application
+  const requestedCustomNo = (input.customApplicationNo || input.applicantData.formNo || '').trim();
+
+  // Pre-allocate canonical YYCCNNN applicationNo when creating a brand-new application without a custom form number
   let preAllocatedAppNo: string | undefined;
   if (!input.applicationId) {
     const campaignPreview = await db.admissionCampaigns.get(input.campaignId);
     if (!campaignPreview) {
       throw new Error(`Admission campaign not found: ${input.campaignId}`);
     }
-    const yr = (campaignPreview.admissionYearLabel || new Date().getFullYear().toString()).replace(/[^0-9]/g, '') || new Date().getFullYear().toString();
-    const seq = await nextAtomicSequence(`adm_app_${institutionId}_${yr}`, 'APP', yr);
-    preAllocatedAppNo = `A-${yr.slice(-2)}-${String(seq).padStart(4, '0')}`;
+    if (requestedCustomNo) {
+      preAllocatedAppNo = requestedCustomNo;
+    } else {
+      const yrDigits =
+        normalizeBnDigitsToAscii(campaignPreview.admissionYearLabel || '')
+          .replace(/[^0-9]/g, '') || new Date().getFullYear().toString();
+      const yy = yrDigits.slice(-2).padStart(2, '0');
+      const cc = resolveCanonicalClassCode(
+        campaignPreview.classId,
+        campaignPreview.classLabel,
+        campaignPreview.classLabelBn
+      );
+
+      // Snapshot occupied application numbers in this institution/year/class so auto-numbering skips occupied custom numbers
+      const existingAppsInInst = (await db.admissionApplications.toArray()).filter(
+        (a) =>
+          a &&
+          a.institutionId === institutionId &&
+          a.admissionYearId === campaignPreview.admissionYearId &&
+          a.classId === campaignPreview.classId
+      );
+      const occupiedKeys = new Set(
+        existingAppsInInst.map((a) => normalizeApplicationNumberKey(a.applicationNo))
+      );
+
+      let allocated: string | undefined;
+      for (let attempt = 0; attempt < 999; attempt++) {
+        const seq = await nextAtomicSequence(
+          `adm_app_${institutionId}_${yy}_${cc}`,
+          'APP',
+          `${yy}${cc}`
+        );
+        if (seq > 999) {
+          throw new Error(
+            `APPLICATION_SEQUENCE_EXHAUSTED: ${yy}${cc} শ্রেণির জন্য ৩-ডিজিটের আবেদন নম্বর সীমা (৯৯৯) পূর্ণ হয়েছে।`
+          );
+        }
+        const candidate = `${yy}${cc}${String(seq).padStart(3, '0')}`;
+        if (!occupiedKeys.has(normalizeApplicationNumberKey(candidate))) {
+          allocated = candidate;
+          break;
+        }
+      }
+      if (!allocated) {
+        throw new Error(
+          `APPLICATION_SEQUENCE_EXHAUSTED: ${yy}${cc} শ্রেণির জন্য কোনো খালি আবেদন নম্বর পাওয়া যায়নি।`
+        );
+      }
+      preAllocatedAppNo = allocated;
+    }
   }
 
   const result = await db.transaction(
@@ -1028,12 +1189,11 @@ export async function saveAdmissionApplication(
             ? existingApp.status
             : 'draft';
 
+      const allAppsInTx = await tx.admissionApplications.toArray();
+      const sameCampaignApps = allAppsInTx.filter((a) => a && a.campaignId === campaign.id);
+
       // Prevent duplicate active application by the same applicant in the same campaign
       if (!existingApp) {
-        const sameCampaignApps = await tx.admissionApplications
-          .where('campaignId')
-          .equals(campaign.id)
-          .toArray();
         const alreadyApplied = sameCampaignApps.find(
           (a) =>
             !['withdrawn', 'cancelled'].includes(a.status) &&
@@ -1049,7 +1209,26 @@ export async function saveAdmissionApplication(
       }
 
       const applicationId = existingApp?.id || generateId('admapp_');
-      const applicationNo = existingApp?.applicationNo || preAllocatedAppNo!;
+      const applicationNo = existingApp
+        ? (requestedCustomNo || existingApp.applicationNo)
+        : preAllocatedAppNo!;
+
+      // Authoritative uniqueness check on normalized applicationNo (Bengali/English digits & whitespace normalized)
+      const normAppKey = normalizeApplicationNumberKey(applicationNo);
+      const appNoCollision = allAppsInTx.find(
+        (a) =>
+          a &&
+          a.id !== applicationId &&
+          a.institutionId === institutionId &&
+          a.admissionYearId === campaign.admissionYearId &&
+          a.classId === campaign.classId &&
+          normalizeApplicationNumberKey(a.applicationNo) === normAppKey
+      );
+      if (appNoCollision) {
+        throw new Error(
+          `DUPLICATE_APPLICATION_NO: আবেদন/ফরম নম্বর "${applicationNo}" ইতিমধ্যে ব্যবহৃত হয়েছে (${appNoCollision.applicationNo})।`
+        );
+      }
 
       const hasTcDetails = Boolean(applicant.prevTcNo || applicant.documentTc || assignedRoute === 'tc_transfer');
       const application: AdmissionApplication = {
@@ -1731,6 +1910,8 @@ export async function importAdmissionApplicantsBatch(params: {
     try {
       const saved = await saveAdmissionApplication({
         campaignId: campaign.id,
+        customApplicationNo: row.customApplicationNo,
+        intakeSource: 'excel_import',
         quotaCode: row.quotaCode,
         mode: 'submit',
         applicantData: cleanData,
@@ -1915,3 +2096,543 @@ export async function auditErroneousAdmissionImports(): Promise<ErroneousImportR
     items,
   };
 }
+
+// ============================================================================
+// 8. DEPENDENCY-SAFE APPLICATION DELETE / WITHDRAW / SELECTED CANCELLATION
+// ============================================================================
+
+export interface DeleteOrWithdrawResult {
+  applicationId: string;
+  action: 'deleted_draft' | 'withdrawn' | 'cancelled_selected';
+  seatReleased: boolean;
+}
+
+/**
+ * Safely deletes uncommitted draft applications, withdraws submitted/reviewed applications,
+ * or cancels selected/offered candidates (atomically releasing any active seat reservation).
+ *
+ * HARD-BLOCKS deletion or cancellation of any already-admitted student, committed conversion,
+ * or linked enrollment/financial record.
+ */
+export async function deleteOrWithdrawAdmissionApplication(
+  applicationId: string,
+  reason?: string
+): Promise<AdmissionMutationResult<DeleteOrWithdrawResult>> {
+  assertPermission('admission:application_write', 'Delete or Withdraw Admission Application');
+
+  const outcome = await db.transaction(
+    'rw',
+    [
+      db.admissionApplications,
+      db.admissionDocumentChecks,
+      db.admissionOffers,
+      db.admissionSeatPools,
+      db.admissionConversions,
+      db.admissionAuditLogs,
+    ],
+    async (tx) => {
+      const app = await tx.admissionApplications.get(applicationId);
+      if (!app) {
+        throw new Error(`আবেদন রেকর্ড পাওয়া যায়নি: ${applicationId}`);
+      }
+
+      // Hard-block protection for already admitted students / committed conversions
+      const existingConversions = await tx.admissionConversions
+        .where('applicationId')
+        .equals(app.id)
+        .toArray();
+      const hasCommittedConversion = existingConversions.some((c) => c.status === 'committed');
+      if (app.status === 'admitted' || hasCommittedConversion) {
+        throw new Error(
+          'PROTECTED_ADMITTED_RECORD: ইতিমধ্যে চূড়ান্ত ভর্তিকৃত শিক্ষার্থীর আবেদন মুছে ফেলা বা বাতিল করা যাবে না। শিক্ষার্থী তালিকা বা ছাড়পত্র (TC) প্রক্রিয়া ব্যবহার করুন।'
+        );
+      }
+
+      if (app.status === 'withdrawn' || app.status === 'cancelled') {
+        return {
+          applicationId: app.id,
+          action: app.status === 'cancelled' ? ('cancelled_selected' as const) : ('withdrawn' as const),
+          seatReleased: false,
+          revision: app.revision,
+        };
+      }
+
+      const now = new Date().toISOString();
+      const offers = await tx.admissionOffers.where('applicationId').equals(app.id).toArray();
+      const activeOffers = offers.filter((o) => o.status === 'offered' || o.status === 'accepted');
+
+      // Case 1: Draft application with zero offers -> safe hard-delete of draft + document checks
+      if (app.status === 'draft' && offers.length === 0) {
+        const checks = await tx.admissionDocumentChecks
+          .where('applicationId')
+          .equals(app.id)
+          .toArray();
+        for (const chk of checks) {
+          await tx.admissionDocumentChecks.delete(chk.id);
+        }
+        await tx.admissionApplications.delete(app.id);
+        await tx.admissionAuditLogs.add(
+          buildAdmissionAuditLog({
+            institutionId: app.institutionId,
+            campaignId: app.campaignId,
+            applicationId: app.id,
+            entityType: 'application',
+            entityId: app.id,
+            action: 'DELETE_DRAFT_APPLICATION',
+            fromStatus: 'draft',
+            toStatus: 'deleted',
+            reason: reason?.trim() || 'Draft application deleted',
+            metadata: { applicationNo: app.applicationNo },
+          })
+        );
+        return {
+          applicationId: app.id,
+          action: 'deleted_draft' as const,
+          seatReleased: false,
+          revision: app.revision + 1,
+        };
+      }
+
+      // Case 2: Selected / Offered / Accepted candidate -> requires approval permission & releases reserved seat atomically
+      const isSelectedStage = ['selected', 'offered', 'accepted'].includes(app.status);
+      if (isSelectedStage) {
+        assertPermission('admission:approve_results', 'Cancel Selected Admission Candidate');
+      }
+
+      let seatReleased = false;
+      for (const ofr of activeOffers) {
+        const pool = await tx.admissionSeatPools.get(ofr.seatPoolId);
+        if (pool && pool.reservedCount > 0) {
+          await tx.admissionSeatPools.put({
+            ...pool,
+            reservedCount: Math.max(0, pool.reservedCount - 1),
+            revision: pool.revision + 1,
+            updatedAt: now,
+          });
+          seatReleased = true;
+        }
+        await tx.admissionOffers.put({
+          ...ofr,
+          status: 'cancelled',
+          releasedAt: now,
+          releaseReason: reason?.trim() || 'Selected candidate cancelled by authorized operator',
+          revision: ofr.revision + 1,
+          updatedAt: now,
+        });
+      }
+
+      const nextStatus: AdmissionApplicationStatus = isSelectedStage ? 'cancelled' : 'withdrawn';
+      const updatedApp: AdmissionApplication = {
+        ...app,
+        status: nextStatus,
+        activeOfferId: undefined,
+        correctionNote: reason?.trim() || app.correctionNote,
+        revision: app.revision + 1,
+        updatedAt: now,
+      };
+      await tx.admissionApplications.put(updatedApp);
+      await tx.admissionAuditLogs.add(
+        buildAdmissionAuditLog({
+          institutionId: app.institutionId,
+          campaignId: app.campaignId,
+          applicationId: app.id,
+          entityType: 'application',
+          entityId: app.id,
+          action: isSelectedStage ? 'CANCEL_SELECTED_CANDIDATE' : 'WITHDRAW_APPLICATION',
+          fromStatus: app.status,
+          toStatus: nextStatus,
+          reason: reason?.trim() || (isSelectedStage ? 'Selected candidate cancelled' : 'Application withdrawn'),
+          metadata: { applicationNo: app.applicationNo, seatReleased },
+        })
+      );
+
+      return {
+        applicationId: app.id,
+        action: isSelectedStage ? ('cancelled_selected' as const) : ('withdrawn' as const),
+        seatReleased,
+        revision: updatedApp.revision,
+      };
+    }
+  );
+
+  return {
+    success: true,
+    data: {
+      applicationId: outcome.applicationId,
+      action: outcome.action,
+      seatReleased: outcome.seatReleased,
+    },
+    entityId: outcome.applicationId,
+    revision: outcome.revision,
+  };
+}
+
+// ============================================================================
+// 7. AUTHORIZED HARD DELETION & BULK DELETION OF UNADMITTED APPLICANTS
+// ============================================================================
+
+/**
+ * Authoritative transactional hard deletion for unadmitted admission applicants.
+ *
+ * - Permanently removes target applications (and orphaned applicant records with zero
+ *   remaining applications in any campaign) from authoritative storage.
+ * - Cleans up applicant-owned document checks, exam test entries (rolls/marks/attendance),
+ *   active offers/seat reservations, and unapproved draft selection run entries.
+ * - HARD-PROTECTS already admitted students (`status === 'admitted'` or committed conversion)
+ *   and candidates locked inside approved/published official selection runs.
+ * - Scoped strictly to `params.campaignId` and current institution; NEVER touches other
+ *   campaigns, other institutions, `students`, `enrollments`, or `invoices`.
+ * - Verifies post-delete database read-back and returns a truthful per-item report.
+ */
+export async function hardDeleteAdmissionApplicationsBatch(params: {
+  campaignId: string;
+  applicationIds?: string[];
+  deleteAllUnadmitted?: boolean;
+  reason?: string;
+}): Promise<AdmissionMutationResult<HardDeleteAdmissionBatchResult>> {
+  assertPermission('admission:application_write', 'Hard Delete Admission Applicants');
+
+  const campaign = await db.admissionCampaigns.get(params.campaignId);
+  if (!campaign) {
+    throw new Error(`ভর্তি কার্যক্রম পাওয়া যায়নি: ${params.campaignId}`);
+  }
+
+  const allCampaignApps = await db.admissionApplications
+    .where('campaignId')
+    .equals(campaign.id)
+    .toArray();
+  const scopedCampaignApps = allCampaignApps.filter(
+    (a) => a && a.institutionId === campaign.institutionId
+  );
+
+  const requestedIds = params.deleteAllUnadmitted
+    ? scopedCampaignApps.map((a) => a.id)
+    : Array.from(new Set((params.applicationIds || []).filter(Boolean)));
+
+  if (requestedIds.length === 0) {
+    return {
+      success: true,
+      data: {
+        campaignId: campaign.id,
+        requestedCount: 0,
+        deletedCount: 0,
+        protectedCount: 0,
+        failedCount: 0,
+        deletedApplicationIds: [],
+        deletedApplicantIds: [],
+        verifiedAbsentCount: 0,
+        items: [],
+      },
+      entityId: campaign.id,
+      revision: campaign.revision,
+    };
+  }
+
+  const txOutcome = await db.transaction(
+    'rw',
+    [
+      db.admissionApplications,
+      db.admissionApplicants,
+      db.admissionDocumentChecks,
+      db.admissionTestEntries,
+      db.admissionOffers,
+      db.admissionSeatPools,
+      db.admissionSelectionRuns,
+      db.admissionConversions,
+      db.admissionAuditLogs,
+    ],
+    async (tx) => {
+      const [
+        allAppsInDb,
+        allApplicantsInDb,
+        campaignChecks,
+        campaignTestEntries,
+        campaignOffers,
+        campaignPools,
+        campaignRuns,
+        campaignConversions,
+      ] = await Promise.all([
+        tx.admissionApplications.toArray(),
+        tx.admissionApplicants.toArray(),
+        tx.admissionDocumentChecks.toArray(),
+        tx.admissionTestEntries.where('campaignId').equals(campaign.id).toArray(),
+        tx.admissionOffers.where('campaignId').equals(campaign.id).toArray(),
+        tx.admissionSeatPools.where('campaignId').equals(campaign.id).toArray(),
+        tx.admissionSelectionRuns.where('campaignId').equals(campaign.id).toArray(),
+        tx.admissionConversions.where('campaignId').equals(campaign.id).toArray(),
+      ]);
+
+      const appMap = new Map(allAppsInDb.map((a) => [a.id, a]));
+      const applicantMap = new Map(allApplicantsInDb.map((ap) => [ap.id, ap]));
+      const poolMap = new Map(campaignPools.map((p) => [p.id, { ...p }]));
+      const dirtyPoolIds = new Set<string>();
+
+      const committedConversionAppIds = new Set(
+        campaignConversions.filter((c) => c.status === 'committed').map((c) => c.applicationId)
+      );
+
+      // Candidates locked inside approved or published selection runs cannot be silently deleted
+      const lockedPublishedAppIds = new Set<string>();
+      for (const run of campaignRuns) {
+        if (run.status === 'approved' || run.status === 'published') {
+          for (const e of run.entries) {
+            lockedPublishedAppIds.add(e.applicationId);
+          }
+        }
+      }
+
+      const items: HardDeleteAdmissionItemResult[] = [];
+      const deletedApplicationIds: string[] = [];
+      const candidateApplicantIdsForOrphanCheck = new Set<string>();
+      const now = new Date().toISOString();
+
+      for (const appId of requestedIds) {
+        const app = appMap.get(appId);
+        if (!app || app.campaignId !== campaign.id || app.institutionId !== campaign.institutionId) {
+          items.push({
+            applicationId: appId,
+            applicationNo: appId,
+            applicantName: '-',
+            status: 'failed',
+            reason: 'এই কার্যক্রমে আবেদন রেকর্ডটি পাওয়া যায়নি।',
+          });
+          continue;
+        }
+
+        const ap = applicantMap.get(app.applicantId);
+        const applicantName = ap?.nameBn || ap?.name || app.applicationNo;
+
+        // Protection 1: Already admitted student / committed conversion
+        if (app.status === 'admitted' || committedConversionAppIds.has(app.id)) {
+          items.push({
+            applicationId: app.id,
+            applicationNo: app.applicationNo,
+            applicantName,
+            status: 'protected',
+            reason:
+              'PROTECTED_ADMITTED_RECORD: ইতিমধ্যে চূড়ান্ত ভর্তিকৃত শিক্ষার্থীর রেকর্ড মুছে ফেলা যাবে না। শিক্ষার্থী তালিকা বা ছাড়পত্র (TC) প্রক্রিয়া ব্যবহার করুন।',
+          });
+          continue;
+        }
+
+        // Protection 2: Locked inside an approved or published official selection result
+        if (lockedPublishedAppIds.has(app.id)) {
+          items.push({
+            applicationId: app.id,
+            applicationNo: app.applicationNo,
+            applicantName,
+            status: 'protected',
+            reason:
+              'PROTECTED_PUBLISHED_SELECTION: অনুমোদিত বা প্রকাশিত ফলাফলে যুক্ত প্রার্থীকে সরাসরি মুছে ফেলা যাবে না। অনুমোদিত ফলাফল পুনরায় খোলার (Cancel/Reopen) পর ডিলিট করুন।',
+          });
+          continue;
+        }
+
+        // Release any active reserved seat & remove applicant-owned offers
+        let seatReleased = false;
+        const appOffers = campaignOffers.filter((o) => o.applicationId === app.id);
+        for (const ofr of appOffers) {
+          if (ofr.status === 'offered' || ofr.status === 'accepted') {
+            const pool = poolMap.get(ofr.seatPoolId);
+            if (pool && pool.reservedCount > 0) {
+              pool.reservedCount = Math.max(0, pool.reservedCount - 1);
+              pool.revision += 1;
+              pool.updatedAt = now;
+              dirtyPoolIds.add(pool.id);
+              seatReleased = true;
+            }
+          }
+          await tx.admissionOffers.delete(ofr.id);
+        }
+
+        // Delete applicant-owned document checks
+        const appChecks = campaignChecks.filter((c) => c.applicationId === app.id);
+        for (const chk of appChecks) {
+          await tx.admissionDocumentChecks.delete(chk.id);
+        }
+
+        // Delete applicant-owned admission test entries (rolls, attendance, draft marks)
+        const appTestEntries = campaignTestEntries.filter((e) => e.applicationId === app.id);
+        for (const entry of appTestEntries) {
+          await tx.admissionTestEntries.delete(entry.id);
+        }
+
+        // Hard-delete the application record itself
+        await tx.admissionApplications.delete(app.id);
+        deletedApplicationIds.push(app.id);
+        candidateApplicantIdsForOrphanCheck.add(app.applicantId);
+
+        items.push({
+          applicationId: app.id,
+          applicationNo: app.applicationNo,
+          applicantName,
+          status: 'deleted',
+          seatReleased,
+        });
+      }
+
+      // Persist updated seat pools whose reservations were released
+      for (const poolId of dirtyPoolIds) {
+        const pool = poolMap.get(poolId);
+        if (pool) {
+          await tx.admissionSeatPools.put(pool);
+        }
+      }
+
+      // Clean deleted applications out of any unapproved DRAFT selection runs & recalculate ranks/waitlists
+      const deletedSet = new Set(deletedApplicationIds);
+      if (deletedSet.size > 0) {
+        for (const run of campaignRuns) {
+          if (run.status !== 'draft') continue;
+          const hadAny =
+            run.entries.some((e) => deletedSet.has(e.applicationId)) ||
+            run.frozenEligibleIds.some((id) => deletedSet.has(id));
+          if (!hadAny) continue;
+
+          const remainingEntries = run.entries.filter((e) => !deletedSet.has(e.applicationId));
+          const remainingEligibleIds = run.frozenEligibleIds.filter((id) => !deletedSet.has(id));
+
+          if (remainingEntries.length === 0) {
+            await tx.admissionSelectionRuns.delete(run.id);
+          } else {
+            let nextSelectedRank = 1;
+            let nextWaitPos = 1;
+            const recalculated = remainingEntries.map((e, idx) => {
+              if (e.outcome === 'selected') {
+                return { ...e, rank: nextSelectedRank++, drawOrder: idx + 1 };
+              }
+              if (e.outcome === 'waitlisted') {
+                return { ...e, rank: remainingEntries.length, waitlistPosition: nextWaitPos++, drawOrder: idx + 1 };
+              }
+              return { ...e, drawOrder: idx + 1 };
+            });
+            await tx.admissionSelectionRuns.put({
+              ...run,
+              frozenEligibleIds: remainingEligibleIds,
+              entries: recalculated,
+              revision: run.revision + 1,
+            });
+          }
+        }
+      }
+
+      // Remove orphaned admissionApplicants rows ONLY when no remaining application in any campaign references them
+      const remainingAppsAfterDelete = allAppsInDb.filter((a) => !deletedSet.has(a.id));
+      const referencedApplicantIds = new Set(remainingAppsAfterDelete.map((a) => a.applicantId));
+      const deletedApplicantIds: string[] = [];
+      for (const applicantId of candidateApplicantIdsForOrphanCheck) {
+        if (!referencedApplicantIds.has(applicantId)) {
+          await tx.admissionApplicants.delete(applicantId);
+          deletedApplicantIds.push(applicantId);
+        }
+      }
+
+      // Record single concise audit trail (without retaining duplicate active applicant record)
+      if (deletedApplicationIds.length > 0) {
+        await tx.admissionAuditLogs.add(
+          buildAdmissionAuditLog({
+            institutionId: campaign.institutionId,
+            campaignId: campaign.id,
+            entityType: 'campaign',
+            entityId: campaign.id,
+            action: params.deleteAllUnadmitted
+              ? 'HARD_DELETE_ALL_UNADMITTED_APPLICANTS'
+              : deletedApplicationIds.length > 1
+                ? 'HARD_DELETE_SELECTED_APPLICANTS'
+                : 'HARD_DELETE_APPLICANT',
+            reason:
+              params.reason?.trim() ||
+              `Hard-deleted ${deletedApplicationIds.length} unadmitted applicant(s)`,
+            metadata: {
+              deletedCount: deletedApplicationIds.length,
+              protectedCount: items.filter((i) => i.status === 'protected').length,
+              deletedApplicationNos: items
+                .filter((i) => i.status === 'deleted')
+                .map((i) => i.applicationNo),
+            },
+          })
+        );
+      }
+
+      return { items, deletedApplicationIds, deletedApplicantIds };
+    }
+  );
+
+  // Post-transaction read-back verification against authoritative storage
+  let verifiedAbsentCount = 0;
+  for (const delId of txOutcome.deletedApplicationIds) {
+    const check = await db.admissionApplications.get(delId);
+    if (!check) verifiedAbsentCount++;
+  }
+
+  const deletedCount = txOutcome.deletedApplicationIds.length;
+  const protectedCount = txOutcome.items.filter((i) => i.status === 'protected').length;
+  const failedCount = txOutcome.items.filter((i) => i.status === 'failed').length;
+
+  return {
+    success: true,
+    data: {
+      campaignId: campaign.id,
+      requestedCount: requestedIds.length,
+      deletedCount,
+      protectedCount,
+      failedCount,
+      deletedApplicationIds: txOutcome.deletedApplicationIds,
+      deletedApplicantIds: txOutcome.deletedApplicantIds,
+      verifiedAbsentCount,
+      items: txOutcome.items,
+    },
+    entityId: campaign.id,
+    revision: campaign.revision,
+  };
+}
+
+export async function hardDeleteAdmissionApplication(
+  applicationId: string,
+  reason?: string
+): Promise<AdmissionMutationResult<HardDeleteAdmissionItemResult>> {
+  const app = await db.admissionApplications.get(applicationId);
+  if (!app) {
+    throw new Error(`আবেদন রেকর্ড পাওয়া যায়নি: ${applicationId}`);
+  }
+  const batch = await hardDeleteAdmissionApplicationsBatch({
+    campaignId: app.campaignId,
+    applicationIds: [applicationId],
+    reason,
+  });
+  const item = batch.data.items[0];
+  if (!item || item.status !== 'deleted') {
+    throw new Error(item?.reason || 'আবেদনটি ডিলিট করা যায়নি।');
+  }
+  return {
+    success: true,
+    data: item,
+    entityId: applicationId,
+    revision: batch.revision,
+  };
+}
+
+export async function bulkHardDeleteAdmissionApplications(
+  campaignId: string,
+  applicationIds: string[],
+  reason?: string
+): Promise<AdmissionMutationResult<HardDeleteAdmissionBatchResult>> {
+  return hardDeleteAdmissionApplicationsBatch({
+    campaignId,
+    applicationIds,
+    deleteAllUnadmitted: false,
+    reason,
+  });
+}
+
+export async function hardDeleteAllCampaignApplicants(
+  campaignId: string,
+  reason?: string
+): Promise<AdmissionMutationResult<HardDeleteAdmissionBatchResult>> {
+  return hardDeleteAdmissionApplicationsBatch({
+    campaignId,
+    deleteAllUnadmitted: true,
+    reason: reason || 'Delete all unadmitted campaign applicants',
+  });
+}
+

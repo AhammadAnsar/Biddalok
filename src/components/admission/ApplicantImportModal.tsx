@@ -77,6 +77,15 @@ const APPLICANT_IMPORT_FIELDS: ApplicantFieldDef[] = [
     aliases: Array.from(new Set([f.labelBn, f.labelEn, f.key, ...(f.aliases || [])])),
   })),
   {
+    key: 'customApplicationNo',
+    labelBn: 'ফরম / আবেদন নং (ঐচ্ছিক)',
+    labelEn: 'Form / Application No (Optional)',
+    required: false,
+    scriptPolicy: 'free_text',
+    excelTextFormat: true,
+    aliases: ['ফরম নং', 'আবেদন নং', 'Form No', 'Application No', 'formNo', 'customApplicationNo'],
+  },
+  {
     key: 'quotaCode',
     labelBn: 'কোটা (ঐচ্ছিক, যেমন: GENERAL)',
     labelEn: 'Quota Code (Optional)',
@@ -178,6 +187,7 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
   const [headers, setHeaders] = useState<string[]>([]);
   const [rawRows, setRawRows] = useState<Record<string, unknown>[]>([]);
   const [columnMap, setColumnMap] = useState<Record<string, string>>({});
+  const [rowOverrides, setRowOverrides] = useState<Record<number, Partial<AdmissionApplicant>>>({});
   const [importing, setImporting] = useState(false);
   const [batchResult, setBatchResult] = useState<ApplicantImportBatchResult | null>(null);
 
@@ -185,6 +195,7 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
     () =>
       APPLICANT_IMPORT_FIELDS.filter((f) =>
         [
+          'customApplicationNo',
           'nameBn',
           'name',
           'birthRegistrationNo',
@@ -224,10 +235,11 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
     };
 
     return rawRows.map((raw, idx) => {
+      const rowNumber = idx + 2;
       const applicantData: Record<string, unknown> = {};
       for (const [fieldKey, headerName] of Object.entries(columnMap)) {
         if (!headerName) continue;
-        if (fieldKey === 'quotaCode' || fieldKey === 'externalApplicantId') continue;
+        if (fieldKey === 'quotaCode' || fieldKey === 'externalApplicantId' || fieldKey === 'customApplicationNo') continue;
         const val = normalizeCellString(raw[headerName]);
         if (!val) continue;
         if (fieldKey === 'birthRegistrationNo') {
@@ -237,6 +249,15 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
         }
       }
 
+      // Apply any inline manual corrections made on invalid rows inside the modal
+      const override = rowOverrides[rowNumber];
+      if (override) {
+        Object.assign(applicantData, override);
+      }
+
+      const customApplicationNo = columnMap.customApplicationNo
+        ? normalizeCellString(raw[columnMap.customApplicationNo]) || undefined
+        : undefined;
       const quotaCode = columnMap.quotaCode ? normalizeCellString(raw[columnMap.quotaCode]) || undefined : undefined;
       const externalApplicantId = columnMap.externalApplicantId
         ? normalizeCellString(raw[columnMap.externalApplicantId]) || undefined
@@ -262,19 +283,20 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
 
       return {
         input: {
-          rowNumber: idx + 2,
+          rowNumber,
           applicantData: typedApplicant,
+          customApplicationNo,
           quotaCode,
           externalApplicantId,
           requestedRoute: typedApplicant.prevTcNo && campaign.allowTcException ? 'tc_transfer' : undefined,
           spreadsheetAcademicHints: hints,
         },
-        applicantName: typedApplicant.nameBn || typedApplicant.name || `Row #${idx + 2}`,
+        applicantName: typedApplicant.nameBn || typedApplicant.name || `Row #${rowNumber}`,
         errors,
         academicConflict,
       };
     });
-  }, [rawRows, headers, columnMap, campaign]);
+  }, [rawRows, headers, columnMap, rowOverrides, campaign]);
 
   const previewSummary = useMemo(() => {
     const valid = previewRows.filter((r) => r.errors.length === 0).length;
@@ -315,12 +337,23 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
       setHeaders(detectedHeaders);
       setRawRows(rows);
       setColumnMap(autoMapApplicantHeaders(detectedHeaders));
+      setRowOverrides({});
       setBatchResult(null);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'Failed to parse spreadsheet.');
     } finally {
       if (e.target) e.target.value = '';
     }
+  };
+
+  const patchRowField = (rowNumber: number, field: keyof AdmissionApplicant, value: string) => {
+    setRowOverrides((prev) => ({
+      ...prev,
+      [rowNumber]: {
+        ...(prev[rowNumber] || {}),
+        [field]: field === 'birthRegistrationNo' ? normalizeBnDigitsToAscii(value).replace(/\D/g, '') : value,
+      },
+    }));
   };
 
   const handleImport = async () => {
@@ -452,8 +485,8 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 font-semibold">
                     <XCircle className="w-3.5 h-3.5" />
                     {isBn
-                      ? `ত্রুটিপূর্ণ সারি: ${toBengaliNumber(previewSummary.invalid)}`
-                      : `Invalid rows: ${previewSummary.invalid}`}
+                      ? `ত্রুটিপূর্ণ সারি: ${toBengaliNumber(previewSummary.invalid)} (নিচে সরাসরি সংশোধন করা যাবে)`
+                      : `Invalid rows: ${previewSummary.invalid} (editable below)`}
                   </span>
                 )}
                 {previewSummary.conflicts > 0 && (
@@ -472,7 +505,7 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
                   {isBn ? 'কলাম ম্যাপিং যাচাই করুন (শিক্ষার্থী আইডি বা রোল প্রয়োজন নেই)' : 'Verify Column Mapping (Student ID & Roll Not Required)'}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {essentialFields.slice(0, 9).map((f) => (
+                  {essentialFields.slice(0, 10).map((f) => (
                     <div key={f.key} className="space-y-1">
                       <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate">
                         {isBn ? f.labelBn : f.labelEn}
@@ -494,7 +527,7 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
                 </div>
               </div>
 
-              {/* Preview Table (first 8 rows) */}
+              {/* Preview Table (shows all invalid rows first + valid rows up to 12) */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 text-slate-700 font-semibold">
@@ -507,38 +540,95 @@ export const ApplicantImportModal: React.FC<ApplicantImportModalProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {previewRows.slice(0, 8).map((row) => (
-                      <tr key={row.input.rowNumber}>
-                        <td className="px-3 py-2 font-mono text-slate-500">{row.input.rowNumber}</td>
-                        <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-100">
-                          {row.applicantName}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-slate-600">
-                          {row.input.applicantData.birthRegistrationNo || '-'}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-slate-600">
-                          {row.input.applicantData.fatherMobile || row.input.applicantData.guardianMobile || '-'}
-                        </td>
-                        <td className="px-3 py-2">
-                          {row.errors.length > 0 ? (
-                            <span className="text-rose-700 font-medium">{row.errors[0]}</span>
-                          ) : row.academicConflict ? (
-                            <span className="text-amber-700 font-medium">
-                              {isBn ? 'সতর্কতা: কার্যক্রমের শ্রেণি/সেশন বসবে' : 'Warn: bound to campaign class/session'}
-                            </span>
-                          ) : (
-                            <span className="text-emerald-700 font-semibold">{isBn ? 'প্রস্তুত' : 'Ready'}</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {[
+                      ...previewRows.filter((r) => r.errors.length > 0),
+                      ...previewRows.filter((r) => r.errors.length === 0).slice(0, 10),
+                    ].map((row) => {
+                      const hasErr = row.errors.length > 0;
+                      return (
+                        <tr key={row.input.rowNumber} className={hasErr ? 'bg-rose-50/40 dark:bg-rose-950/10' : ''}>
+                          <td className="px-3 py-2 font-mono text-slate-500 align-top">{row.input.rowNumber}</td>
+                          <td className="px-3 py-2 align-top">
+                            {hasErr ? (
+                              <div className="space-y-1">
+                                <input
+                                  type="text"
+                                  value={row.input.applicantData.nameBn || ''}
+                                  onChange={(e) => patchRowField(row.input.rowNumber, 'nameBn', e.target.value)}
+                                  placeholder={isBn ? 'বাংলা নাম' : 'Bangla Name'}
+                                  className="w-full px-2 py-1 rounded border border-rose-300 bg-white text-xs"
+                                />
+                                <input
+                                  type="text"
+                                  value={row.input.applicantData.name || ''}
+                                  onChange={(e) => patchRowField(row.input.rowNumber, 'name', e.target.value)}
+                                  placeholder={isBn ? 'English Name' : 'English Name'}
+                                  className="w-full px-2 py-1 rounded border border-slate-300 bg-white text-xs"
+                                />
+                              </div>
+                            ) : (
+                              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                {row.applicantName}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-slate-600 align-top">
+                            {hasErr ? (
+                              <input
+                                type="text"
+                                value={row.input.applicantData.birthRegistrationNo || ''}
+                                onChange={(e) =>
+                                  patchRowField(row.input.rowNumber, 'birthRegistrationNo', e.target.value)
+                                }
+                                placeholder="17-digit BRN"
+                                className="w-36 px-2 py-1 rounded border border-slate-300 bg-white font-mono text-xs"
+                              />
+                            ) : (
+                              row.input.applicantData.birthRegistrationNo || '-'
+                            )}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-slate-600 align-top">
+                            {hasErr ? (
+                              <input
+                                type="text"
+                                value={
+                                  row.input.applicantData.fatherMobile ||
+                                  row.input.applicantData.guardianMobile ||
+                                  ''
+                                }
+                                onChange={(e) => patchRowField(row.input.rowNumber, 'fatherMobile', e.target.value)}
+                                placeholder="01XXXXXXXXX"
+                                className="w-28 px-2 py-1 rounded border border-slate-300 bg-white font-mono text-xs"
+                              />
+                            ) : (
+                              row.input.applicantData.fatherMobile || row.input.applicantData.guardianMobile || '-'
+                            )}
+                          </td>
+                          <td className="px-3 py-2 align-top">
+                            {hasErr ? (
+                              <div className="text-rose-700 font-medium space-y-0.5">
+                                {row.errors.map((e, i) => (
+                                  <div key={i}>{e}</div>
+                                ))}
+                              </div>
+                            ) : row.academicConflict ? (
+                              <span className="text-amber-700 font-medium">
+                                {isBn ? 'সতর্কতা: কার্যক্রমের শ্রেণি/সেশন বসবে' : 'Warn: bound to campaign class/session'}
+                              </span>
+                            ) : (
+                              <span className="text-emerald-700 font-semibold">{isBn ? 'প্রস্তুত' : 'Ready'}</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
-                {previewRows.length > 8 && (
+                {previewRows.filter((r) => r.errors.length === 0).length > 10 && (
                   <div className="px-3 py-2 bg-slate-50 text-[11px] text-slate-500 border-t border-slate-100">
                     {isBn
-                      ? `আরও ${toBengaliNumber(previewRows.length - 8)}টি সারি রয়েছে (মোট ${toBengaliNumber(previewRows.length)}টি)।`
-                      : `Plus ${previewRows.length - 8} more row(s) (${previewRows.length} total).`}
+                      ? `আরও ${toBengaliNumber(previewRows.filter((r) => r.errors.length === 0).length - 10)}টি বৈধ সারি রয়েছে (মোট ${toBengaliNumber(previewRows.length)}টি)।`
+                      : `Plus ${previewRows.filter((r) => r.errors.length === 0).length - 10} more valid row(s) (${previewRows.length} total).`}
                   </div>
                 )}
               </div>

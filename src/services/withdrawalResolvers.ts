@@ -11,6 +11,7 @@
 
 import { canonicalDb as db } from '../db/canonicalClient';
 import { getStudentBalance } from './financeService';
+import { sortAcademicClasses } from '../utils/academicOrdering';
 import {
   AcademicClass,
   AcademicGroup,
@@ -93,9 +94,7 @@ function getNextAcademicClass(
   academicClasses: AcademicClass[]
 ): AcademicClass | undefined {
   if (!currentClass || !academicClasses.length) return undefined;
-  const ordered = [...academicClasses].sort(
-    (a, b) => (a.orderIndex ?? 999) - (b.orderIndex ?? 999)
-  );
+  const ordered = sortAcademicClasses(academicClasses);
   const idx = ordered.findIndex((c) => c.id === currentClass.id);
   if (idx >= 0 && idx + 1 < ordered.length) {
     return ordered[idx + 1];

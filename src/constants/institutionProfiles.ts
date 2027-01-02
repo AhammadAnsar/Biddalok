@@ -9,6 +9,7 @@ import {
   MpoStatus,
   OwnershipType
 } from '../types';
+import { migrateAcademicClassesWithCodes } from '../utils/academicOrdering';
 
 export const INSTITUTION_PROFILE_SCHEMA_VERSION = 2;
 
@@ -780,14 +781,20 @@ export function buildClassesForInstitutionProfile(
   if (effectiveWings.includes('dakhil_wing')) addList(DAKHIL_CLASSES);
   if (effectiveWings.includes('alim_wing')) addList(ALIM_CLASSES);
 
-  return Array.from(map.values())
+  const rawClasses: AcademicClass[] = Array.from(map.values())
     .sort((a, b) => a.order - b.order)
-    .map((c) => ({
+    .map((c, idx) => ({
       id: c.id,
       name: c.name,
+      nameEn: c.name,
       nameBn: c.nameBn,
-      isDefault: true
+      status: 'active',
+      isDefault: idx === 0,
     }));
+
+  return migrateAcademicClassesWithCodes(rawClasses, {
+    institutionType: profile.type,
+  }).classes;
 }
 
 export interface LegacyProfileInference {

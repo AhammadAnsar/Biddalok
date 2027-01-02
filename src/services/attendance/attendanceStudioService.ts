@@ -420,6 +420,7 @@ export async function uploadPeopleToDevice(
     }
     const person = people.find((p) => p.deviceUserId === r.deviceUserId);
     if (!person) continue;
+    const nowUploadIso = new Date().toISOString();
     const saved = await saveDeviceUserMapping({
       deviceId,
       personType: person.personType,
@@ -429,7 +430,8 @@ export async function uploadPeopleToDevice(
       displayName: person.displayName,
       isDeviceAdmin: false,
       enrollmentStatus: 'uploaded',
-      uploadedAt: new Date().toISOString(),
+      effectiveFrom: nowUploadIso,
+      uploadedAt: nowUploadIso,
     });
     uploaded.push(saved);
   }
@@ -452,6 +454,30 @@ export async function removeUserFromDeviceOnly(
   }
   // Remove ONLY the device mapping — NEVER delete the canonical student/staff or attendance history!
   await db.attendanceDeviceUsers.delete(mapping.id);
+}
+
+/**
+ * Deletes an unmapped non-admin user (e.g. legacy test ID 999901) strictly from the physical terminal
+ * using exact UID + User ID match, preserving all ERP records and historical attendance logs.
+ */
+export async function removeUnmappedDeviceUser(params: {
+  deviceId: string;
+  deviceUid: number;
+  deviceUserId: string;
+  isAdmin?: boolean;
+}): Promise<void> {
+  assertPermission('attendance:devices');
+  if (params.isAdmin) {
+    throw new Error('Cannot delete a protected device administrator.');
+  }
+  const api = getDesktopAttendanceApi();
+  if (!api) {
+    throw new Error('Device user deletion requires Biddalok Desktop.');
+  }
+  await api.deleteDeviceUser(getDesktopToken(), params.deviceId, {
+    deviceUid: params.deviceUid,
+    deviceUserId: params.deviceUserId,
+  });
 }
 
 export async function enrollDeviceUserFinger(
@@ -495,6 +521,7 @@ export async function reconcileUnmappedTerminalUser(params: {
   students: Student[];
   staff: StaffMember[];
   institutionName: string;
+  effectiveFrom?: string;
 }): Promise<{ updatedRawCount: number; derivedDays: number }> {
   assertPermission('attendance:devices');
   await saveDeviceUserMapping({
@@ -505,7 +532,8 @@ export async function reconcileUnmappedTerminalUser(params: {
     deviceUserId: params.deviceUserId,
     displayName: params.displayName,
     isDeviceAdmin: false,
-    enrollmentStatus: 'enrolled',
+    enrollmentStatus: 'unknown',
+    effectiveFrom: params.effectiveFrom,
     verifiedAt: new Date().toISOString(),
   });
 
@@ -516,6 +544,7 @@ export async function reconcileUnmappedTerminalUser(params: {
       deviceUserId: params.deviceUserId,
       personType: params.personType,
       personId: params.personId,
+      effectiveFrom: params.effectiveFrom,
     });
   }
 

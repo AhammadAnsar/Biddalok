@@ -2,8 +2,10 @@ export type AttendanceDeviceVendor = 'zkteco_tcp';
 
 export type AttendanceDeviceConnectionStatus =
   | 'disconnected'
+  | 'offline'
   | 'connecting'
   | 'connected'
+  | 'syncing'
   | 'reconnecting'
   | 'error';
 
@@ -77,6 +79,8 @@ export interface AttendanceDeviceUserMap {
   displayName: string;
   isDeviceAdmin: boolean;
   enrollmentStatus: AttendanceEnrollmentStatus;
+  /** ISO timestamp from which this deviceUserId belongs to this person (prevents reused IDs from claiming older punches) */
+  effectiveFrom?: string;
   uploadedAt?: string;
   verifiedAt?: string;
   createdAt: string;

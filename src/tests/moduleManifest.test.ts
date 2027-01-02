@@ -38,8 +38,16 @@ describe('Bidyalok Module Manifest & Truthful Architecture Tests', () => {
   it('correctly resolves all newly activated modules by ID via getModuleById', () => {
     const admission = getModuleById('admission');
     expect(admission).toBeDefined();
-    expect(admission?.titleEn).toBe('Admission & Enrollment');
+    expect(admission?.titleEn).toBe('New Admission');
+    expect(admission?.titleBn).toBe('নতুন ভর্তি');
     expect(admission?.status).toBe('implemented');
+
+    const admissionSelection = getModuleById('admission-selection');
+    expect(admissionSelection).toBeDefined();
+    expect(admissionSelection?.titleEn).toBe('Admission Selection');
+    expect(admissionSelection?.titleBn).toBe('ভর্তি নির্বাচন');
+    expect(admissionSelection?.path).toBe('/students/admission-selection');
+    expect(admissionSelection?.status).toBe('implemented');
 
     const expectedActivated: Array<{ id: string; path: string }> = [
       { id: 'promotion', path: '/students/promotion' },

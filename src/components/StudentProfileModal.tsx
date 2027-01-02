@@ -25,14 +25,18 @@ import { auditClassCaSelectionState } from '../services/curriculumActivationServ
 import { resolveBilingualLocationPair } from '../services/layoutAndSchemaMergeService';
 import { calculateStudentExamSummary } from '../utils/examCalculations';
 import { WhatsAppButton } from './common/WhatsAppButton';
-import { DocumentVerificationReportModal } from './DocumentVerificationReportModal';
 import { getStudentFacilityLabels } from '../utils/specialFacilityUtils';
 import { downloadFullStudentReportPdf } from '../utils/studentReportPdfExporter';
 import { normalizeStudentSiblings } from '../utils/enrollmentHelpers';
 import { toast } from '../utils/toast';
 import { Activity, CheckCircle2 as CheckCircle2Icon, AlertTriangle, RefreshCcw, CreditCard } from 'lucide-react';
-import { StudentDocumentVerificationPanel } from './student/StudentDocumentVerificationPanel';
 import { StudentProfileIdCardTab } from './student/StudentProfileIdCardTab';
+import { AdmissionDocumentStudioModal } from './admission/AdmissionDocumentStudioModal';
+import {
+  buildAdmissionDocumentPropsFromStudent,
+  lookupStudentSelectionContext,
+  StudentSelectionSnapshot,
+} from '../utils/studentAdmissionDocumentMapper';
 
 interface StudentProfileModalProps {
  student: Student | null;
@@ -75,9 +79,10 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  otherScholarships
  } = useAppStore();
  const isBn = language === 'bn';
- const [activeTab, setActiveTab] = useState<'personal' | 'academic' | 'exams' | 'documents' | 'followups' | 'scholarship' | 'id_card'>('personal');
+ const [activeTab, setActiveTab] = useState<'personal' | 'academic' | 'exams' | 'followups' | 'scholarship' | 'id_card'>('personal');
  const [selectedExamForMarksheet, setSelectedExamForMarksheet] = useState<ExamTerm | null>(null);
- const [showVerificationReport, setShowVerificationReport] = useState(false);
+ const [showAdmissionFormStudio, setShowAdmissionFormStudio] = useState(false);
+ const [selectionContext, setSelectionContext] = useState<StudentSelectionSnapshot>({});
  const [isDownloadingFullReport, setIsDownloadingFullReport] = useState(false);
  const [dexieHspApps, setDexieHspApps] = useState<HspStipendApplication[]>([]);
 
@@ -88,6 +93,12 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  }, [isOpen, student?.id, institution]);
 
  if (!isOpen || !student) return null;
+
+ const handleOpenAdmissionFormStudio = async () => {
+   const ctx = await lookupStudentSelectionContext(student.id);
+   setSelectionContext(ctx);
+   setShowAdmissionFormStudio(true);
+ };
 
  const handleDownloadFullReport = async () => {
    setIsDownloadingFullReport(true);
@@ -271,6 +282,15 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
  <button
  type="button"
+ onClick={handleOpenAdmissionFormStudio}
+ className="flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer"
+ title={isBn ? 'পূরণকৃত ভর্তি ফরম ও ডিজাইন সেটিংস' : 'Filled Admission Form & Design Settings'}
+ >
+ <FileText className="w-4 h-4" />
+ <span className="hidden sm:inline">{isBn ? 'ভর্তি ফরম' : 'Admission Form'}</span>
+ </button>
+ <button
+ type="button"
  onClick={handleDownloadFullReport}
  disabled={isDownloadingFullReport}
  className="flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer"
@@ -358,16 +378,6 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
    )}
  </div>
- </button>
- <button 
- onClick={() => setActiveTab('documents')} 
- className={`shrink-0 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer whitespace-nowrap ${
- activeTab === 'documents'
- ? 'bg-indigo-600 text-white shadow-xs'
- : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 bg-white/60 border border-slate-200/60'
- }`}
- >
- {isBn ? BN_DICT['documents_verification'] : EN_DICT['documents_verification']}
  </button>
  <button
  onClick={() => setActiveTab('id_card')}
@@ -801,29 +811,6 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
  </div>
  </div>
  )}
-
- {activeTab === 'documents' && (
- <div className="space-y-4">
- <div className="bg-white px-5 py-3.5 rounded-xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
- <div className="flex items-center gap-2">
- <FileCheck className="w-5 h-5 text-indigo-600" />
- <h3 className="text-sm sm:text-base font-bold text-slate-800">
- {isBn ? 'শিক্ষার্থী ডকুমেন্ট যাচাই ও প্রত্যয়ন প্রতিবেদন' : 'Student Document Verification & Attestation Report'}
- </h3>
- </div>
- <button
- onClick={() => setShowVerificationReport(true)}
- className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors cursor-pointer"
- >
- <Download className="w-3.5 h-3.5" />
- <span>{isBn ? 'অফিসিয়াল প্রত্যয়ন প্রতিবেদন ও PDF' : 'Official Attestation Report & PDF'}</span>
- </button>
- </div>
-
- {/* Uploaded Documents (Click-to-Enlarge Lightbox) + Complete Student & Parent/Guardian Reconciliation Table */}
- <StudentDocumentVerificationPanel student={student} isBn={isBn} />
- </div>
- )}
  
  {activeTab === 'exams' && (
  <div className="space-y-6">
@@ -1177,12 +1164,26 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
    />
  )}
 
- {/* Document Verification Report Modal */}
- <DocumentVerificationReportModal
- isOpen={showVerificationReport}
- onClose={() => setShowVerificationReport(false)}
- student={student}
- />
+ {/* Integrated Official Admission Form Preview & Design Studio */}
+ {showAdmissionFormStudio && (
+   <AdmissionDocumentStudioModal
+     isOpen={showAdmissionFormStudio}
+     onClose={() => setShowAdmissionFormStudio(false)}
+     initialMode="form"
+     {...buildAdmissionDocumentPropsFromStudent({
+       student,
+       institution,
+       staff,
+       academicClasses,
+       academicSections,
+       academicGroups,
+       academicSessions,
+       selectionContext,
+       isBn,
+     })}
+     isBn={isBn}
+   />
+ )}
  </div>
  </div>
  );

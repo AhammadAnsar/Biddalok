@@ -27,6 +27,7 @@ import {
   computeFreeSeats,
   getAdmissionActor,
   getAdmissionInstitutionId,
+  isApplicationEligibleForSelection,
 } from './admissionCoreService';
 
 export const LOTTERY_ALGORITHM_VERSION = 'FISHER_YATES_CSPRNG_REJECTION_V1';
@@ -165,13 +166,13 @@ export async function executeAuditableLotteryDraw(
     }
   }
 
-  // Freeze verified eligible pool sorted deterministically by applicationId
+  // Freeze verified/clean eligible pool (manual and Excel-imported uniformly) sorted deterministically by applicationId
   const eligibleApps = applications
-    .filter((a) => a.status === 'eligible' && a.assignedRoute === 'local_lottery')
+    .filter((a) => isApplicationEligibleForSelection(a, 'local_lottery'))
     .sort((a, b) => a.id.localeCompare(b.id));
 
   if (eligibleApps.length === 0) {
-    throw new Error('লটারির জন্য কোনো যাচাইকৃত যোগ্য (Eligible) আবেদনকারী পাওয়া যায়নি।');
+    throw new Error('লটারির জন্য কোনো যোগ্য আবেদনকারী পাওয়া যায়নি।');
   }
 
   const orderedPools = [...pools].sort((a, b) => a.priorityOrder - b.priorityOrder);
@@ -293,8 +294,25 @@ export async function executeAuditableLotteryDraw(
 
   await db.transaction(
     'rw',
-    [db.admissionCampaigns, db.admissionSelectionRuns, db.admissionAuditLogs],
+    [db.admissionCampaigns, db.admissionApplications, db.admissionSelectionRuns, db.admissionAuditLogs],
     async (tx) => {
+      // Align any clean submitted/under_review candidates (manual or imported) into eligible/local_lottery atomically
+      const promotedApps: AdmissionApplication[] = [];
+      for (const app of eligibleApps) {
+        if (app.status !== 'eligible' || app.assignedRoute !== 'local_lottery') {
+          promotedApps.push({
+            ...app,
+            status: 'eligible',
+            assignedRoute: 'local_lottery',
+            revision: app.revision + 1,
+            updatedAt: now,
+          });
+        }
+      }
+      if (promotedApps.length > 0) {
+        await tx.admissionApplications.bulkPut(promotedApps);
+      }
+
       // Freeze campaign policy on lottery draw
       const freshCampaign = await tx.admissionCampaigns.get(campaign.id);
       if (freshCampaign && freshCampaign.policyStatus !== 'frozen' && freshCampaign.policyStatus !== 'closed') {
