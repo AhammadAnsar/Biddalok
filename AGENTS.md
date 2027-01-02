@@ -8,7 +8,7 @@ This file is automatically loaded at the start of every new session to guarantee
 ---
 
 ## 1. Project Overview & Core Philosophy
-- **Application Name**: বিদ্যালোক (Biddalok) Education Management Software (`v1.1.6`, `Apache-2.0`, by SoftDows)
+- **Application Name**: বিদ্যালোক (Biddalok) Education Management Software (`v1.1.7`, `Apache-2.0`, by SoftDows)
 - **Tech Stack**: React 19 (TypeScript), Vite, Tailwind CSS, Zustand, React Router v7, Dexie (IndexedDB), Electron + `better-sqlite3`, Express (`server.ts`), Lucide React, QRCodeSVG, `@fontsource/noto-serif-bengali`, `jspdf`.
 - **Core Directives & Non-Negotiable Rules**:
   1. **Strict No-Dummy / No-AI-Slop Policy**: Never generate dummy placeholder data, hardcoded subject/student lists, or simulated non-functional UI modules. Everything must connect to real Zustand + database state and relational models.
@@ -89,7 +89,7 @@ On every new conversation and across **all modules** (not only onboarding) — *
    - Authentication, RBAC, entity scope, and published-exam locks are enforced at the authoritative `commandBridge` / `electron/database.cjs` command boundary on BOTH runtimes.
    - Never add permission bypasses, anonymous business mutations, or hardcoded admins. Bootstrap/onboarding paths remain narrowly scoped and replay-blocked after completion.
 6. **Realistic Testing & Regression-First Development:** Every confirmed defect requires a permanent automated regression test that fails before the fix and passes afterward, tested with real RBAC, Bengali/English data, failure paths, and restarts.
-7. **Documentation & Verification Gate:** Load targeted context (`AGENTS.md`, `docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`, `docs/architecture/adr-001-canonical-storage.md`, `docs/PROJECT_MEMORY.md`), preserve mobile uniform button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px`) and canonical `package.json` version (`1.1.6` — never bump without explicit authorization), and always run `npm run typecheck`, `npm run lint`, `npm test` (plus `npm run build` and `npm run smoke:prod` for structural/startup/DB changes) before concluding.
+7. **Documentation & Verification Gate:** Load targeted context (`AGENTS.md`, `docs/DATABASE_AND_STUDENT_ENGINEERING_POLICY.md`, `docs/architecture/adr-001-canonical-storage.md`, `docs/PROJECT_MEMORY.md`), preserve mobile uniform button height (`--mobile-btn-h: 2.5rem` / `40px` under `< 768px`) and canonical `package.json` version (`1.1.7` — never bump without explicit authorization), and always run `npm run typecheck`, `npm run lint`, `npm test` (plus `npm run build` and `npm run smoke:prod` for structural/startup/DB changes) before concluding.
 
 ---
 

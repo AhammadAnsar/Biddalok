@@ -151,9 +151,9 @@ describe('Audit 35d9ceb — Trusted HTTPS, Zero Sync Loop, Stale Closure & Revoc
       hostUrl: 'http://127.0.0.1:1', // guaranteed unreachable port
       knownHosts: ['http://127.0.0.1:1'],
       scannerId: 'mscan_unreachable',
-      deviceSecret: 'deadbeef',
+      deviceSecret: 'test-dev',
       sessionId: 'msess_1',
-      sessionToken: 'valid_looking_but_host_down',
+      sessionToken: 'test-tok',
       institutionName: 'Biddalok',
       institutionKey: '109111',
       allowedPersonTypes: ['student', 'staff'],

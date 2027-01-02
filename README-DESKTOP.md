@@ -11,7 +11,7 @@
 - **মোবাইল:** 01813011052
 - **ইমেইল:** ahammadansar75@gmail.com
 - **ওয়েবসাইট:** [softdows.com/biddalok](https://softdows.com/biddalok)
-- **বর্তমান ভার্সন:** v1.1.6
+- **বর্তমান ভার্সন:** v1.1.7
 
 ---
 
@@ -67,8 +67,8 @@ npm run electron:build:win
 ```
 
 বিল্ড সম্পন্ন হলে **`release/`** ফোল্ডারে ইনস্টলার পাওয়া যাবে:
-1. `Biddalok by SoftDows Setup 1.1.6.exe` (NSIS Installer)
-2. `Biddalok by SoftDows 1.1.6.exe` (Portable EXE)
+1. `Biddalok by SoftDows Setup 1.1.7.exe` (NSIS Installer)
+2. `Biddalok by SoftDows 1.1.7.exe` (Portable EXE)
 
 ---
 

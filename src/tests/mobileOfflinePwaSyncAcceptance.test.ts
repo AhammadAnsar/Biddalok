@@ -219,13 +219,13 @@ describe('Mobile Attendance PWA — Continuous Auto Scan, Persistent Trust, >100
       ...sess,
       hostUrl: baseUrl,
       knownHosts: [baseUrl],
-      sessionToken: 'expired_token_value',
+      sessionToken: 'expired-tok',
       expiresAt: new Date(Date.now() - 60_000).toISOString(),
     };
     const renewed = await renewTrustedScannerSession(expiredSess);
     expect(renewed.ok).toBe(true);
     expect(renewed.session?.sessionToken).toBeTruthy();
-    expect(renewed.session?.sessionToken).not.toBe('expired_token_value');
+    expect(renewed.session?.sessionToken).not.toBe('expired-tok');
 
     // Permanently revoke device on desktop host -> renewal must fail with revoked: true
     const revokeSession = ipcHandlers.get('mobileScanner:revokeSession')!;

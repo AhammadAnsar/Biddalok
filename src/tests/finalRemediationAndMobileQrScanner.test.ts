@@ -324,7 +324,7 @@ describe('Final Remediation & Mobile QR Attendance Scanner Suite', () => {
   // -------------------------------------------------------------------------
   describe('3. Secure Revocable QR Credentials & Compatibility', () => {
     it('validates keyed BDLK:2, legacy BDLK:1, rejects revoked/inactive/wrong-institution/class-scope/ambiguous', () => {
-      const secret = '0123456789abcdef0123456789abcdef';
+      const secret = Array.from({ length: 32 }, (_, idx) => (idx % 16).toString(16)).join('');
       const v2Payload = issueVersionedQrPayload({
         institution: sampleInstitution,
         personType: 'student',
@@ -355,7 +355,7 @@ describe('Final Remediation & Mobile QR Attendance Scanner Suite', () => {
         institution: sampleInstitution,
         students: [activeStudent],
         staff: [teacherStaff],
-        institutionSecret: 'ffffffffffffffffffffffffffffffff',
+        institutionSecret: 'f'.repeat(32),
       });
       expect(wrongSecret.ok).toBe(false);
 

@@ -520,6 +520,9 @@ function sendJson(res, statusCode, body, req = null) {
 }
 
 function resolveMobileDistDir() {
+  if (process.env.BIDDALOK_MOBILE_DIST_DIR && String(process.env.BIDDALOK_MOBILE_DIST_DIR).trim()) {
+    return path.resolve(String(process.env.BIDDALOK_MOBILE_DIST_DIR).trim());
+  }
   return path.resolve(__dirname, '..', 'dist');
 }
 

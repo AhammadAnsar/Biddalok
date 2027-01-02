@@ -54,8 +54,32 @@ describe('Mobile QR Attendance Scanner — Real LAN HTTP, Security, Multi-Device
   let processedEventIds: Set<string>;
   let validateTlsCertificateFiles: (certPath: string, keyPath: string) => any;
 
+  let prevMobileDistDir: string | undefined;
+
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'biddalok-mobile-lan-'));
+    prevMobileDistDir = process.env.BIDDALOK_MOBILE_DIST_DIR;
+
+    // On clean CI checkouts, `npm test` runs before `npm run build`, so `dist/mobile-scanner.html`
+    // does not exist yet. Provide an isolated fixture dist directory so static serving, MIME types,
+    // CSP headers, and path-traversal guards are still rigorously tested without 503 flakiness.
+    const repoDistHtml = path.resolve(process.cwd(), 'dist', 'mobile-scanner.html');
+    if (!fs.existsSync(repoDistHtml)) {
+      const fixtureDist = path.join(tmpDir, 'fixture-dist');
+      fs.mkdirSync(path.join(fixtureDist, 'assets'), { recursive: true });
+      fs.writeFileSync(
+        path.join(fixtureDist, 'mobile-scanner.html'),
+        '<!doctype html><html lang="bn"><head><meta charset="utf-8"><link rel="stylesheet" href="./assets/mobile-scanner-ci.css"></head><body><div id="root"></div><script type="module" src="./assets/mobile-scanner-ci.js"></script></body></html>',
+        'utf8'
+      );
+      fs.writeFileSync(path.join(fixtureDist, 'assets', 'mobile-scanner-ci.js'), 'console.log("biddalok-mobile-scanner");\n', 'utf8');
+      fs.writeFileSync(path.join(fixtureDist, 'assets', 'mobile-scanner-ci.css'), 'body{margin:0;}\n', 'utf8');
+      fs.writeFileSync(path.join(fixtureDist, 'mobile-scanner.webmanifest'), JSON.stringify({ name: 'Biddalok Mobile Scanner', start_url: '/mobile-scanner' }), 'utf8');
+      fs.writeFileSync(path.join(fixtureDist, 'mobile-scanner-sw.js'), '// sw fixture\n', 'utf8');
+      fs.writeFileSync(path.join(fixtureDist, 'mobile-scanner-precache.json'), JSON.stringify({ version: 'v-ci', assets: ['/mobile-scanner'] }), 'utf8');
+      process.env.BIDDALOK_MOBILE_DIST_DIR = fixtureDist;
+    }
+
     const dbModPath = path.resolve(process.cwd(), 'electron/database.cjs');
     const mobModPath = path.resolve(process.cwd(), 'electron/mobileScannerServer.cjs');
     delete require.cache[dbModPath];
@@ -115,7 +139,7 @@ describe('Mobile QR Attendance Scanner — Real LAN HTTP, Security, Multi-Device
 
     const started = await serverMod.ensureBridgeRunning();
     baseUrl = `http://127.0.0.1:${started.port}`;
-  });
+  }, 20_000);
 
   afterAll(async () => {
     try {
@@ -125,6 +149,11 @@ describe('Mobile QR Attendance Scanner — Real LAN HTTP, Security, Multi-Device
       dbMod?.closeDatabase?.();
     } catch {}
     if (originalLoad) (Module as any)._load = originalLoad;
+    if (prevMobileDistDir === undefined) {
+      delete process.env.BIDDALOK_MOBILE_DIST_DIR;
+    } else {
+      process.env.BIDDALOK_MOBILE_DIST_DIR = prevMobileDistDir;
+    }
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}

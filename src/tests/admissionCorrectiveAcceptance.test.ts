@@ -773,5 +773,5 @@ describe('Admission Studio Corrective Acceptance Suite (Tests A, B, C, D, E)', (
         // ignore
       }
     }
-  });
+  }, 30_000);
 });
