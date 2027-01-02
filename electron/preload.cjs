@@ -43,7 +43,17 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'attendance:device-delete-user',
   'attendance:device-enroll-finger',
   'attendance:query-raw-events',
-  'attendance:reconcile-unmapped'
+  'attendance:reconcile-unmapped',
+  'mobileScanner:startPairing',
+  'mobileScanner:listSessions',
+  'mobileScanner:approveSession',
+  'mobileScanner:revokeSession',
+  'mobileScanner:removeDevice',
+  'mobileScanner:stopServer',
+  'mobileScanner:getTlsStatus',
+  'mobileScanner:configureTls',
+  'mobileScanner:provisionLocalHttps',
+  'mobileScanner:exportRootCa'
 ]);
 
 const ALLOWED_LISTEN_CHANNELS = new Set([
@@ -120,6 +130,18 @@ contextBridge.exposeInMainWorld('desktopApi', {
     reconcileUnmapped: (token, payload) => safeInvoke('attendance:reconcile-unmapped', token, payload),
     onLiveEvent: (cb) => safeOn('attendance:live-event', cb),
     onDeviceStatus: (cb) => safeOn('attendance:device-status', cb),
+  },
+  mobileScanner: {
+    startPairing: (token, options) => safeInvoke('mobileScanner:startPairing', token, options),
+    listSessions: (token) => safeInvoke('mobileScanner:listSessions', token),
+    approveSession: (token, scannerId, scope) => safeInvoke('mobileScanner:approveSession', token, scannerId, scope),
+    revokeSession: (token, scannerId) => safeInvoke('mobileScanner:revokeSession', token, scannerId),
+    removeDevice: (token, scannerId) => safeInvoke('mobileScanner:removeDevice', token, scannerId),
+    stopServer: (token) => safeInvoke('mobileScanner:stopServer', token),
+    getTlsStatus: (token) => safeInvoke('mobileScanner:getTlsStatus', token),
+    configureTls: (token, payload) => safeInvoke('mobileScanner:configureTls', token, payload),
+    provisionLocalHttps: (token, options) => safeInvoke('mobileScanner:provisionLocalHttps', token, options),
+    exportRootCa: (token) => safeInvoke('mobileScanner:exportRootCa', token),
   },
   server: {
     getLanStatus: () => safeInvoke('server:get-lan-status'),

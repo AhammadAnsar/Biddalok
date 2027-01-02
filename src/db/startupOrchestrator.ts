@@ -143,13 +143,14 @@ class Orchestrator {
       // 0. Public/Branding Settings (Works on both Desktop pre-login and Browser/PWA via DatabaseProvider)
       const persistedInstitution = await DatabaseProvider.getSettings('institution');
       if (persistedInstitution && (persistedInstitution.name || persistedInstitution.nameBn || persistedInstitution.eiin)) {
-        patch.institution = { ...currentStore.institution, ...persistedInstitution };
         const storeInst = currentStore.institution;
-        const storageLostConfirmedProfile =
+        patch.institution = { ...storeInst, ...persistedInstitution };
+        // On desktop pre-login, public branding may omit private/confirmation metadata; never overwrite confirmed state
+        if (
           storeInst?.institutionProfileConfirmed === true &&
           Boolean(storeInst?.institutionType && storeInst?.institutionSubtype) &&
-          (!persistedInstitution.institutionType || !persistedInstitution.institutionSubtype);
-        if (storageLostConfirmedProfile) {
+          persistedInstitution.institutionProfileConfirmed === undefined
+        ) {
           patch.institution = {
             ...patch.institution,
             institutionType: storeInst.institutionType,
@@ -157,7 +158,6 @@ class Orchestrator {
             institutionProfileConfirmed: true,
             institutionProfileConfirmedAt: storeInst.institutionProfileConfirmedAt,
           };
-          DatabaseProvider.saveSettings('institution', patch.institution).catch(() => {});
         }
       }
 
@@ -335,6 +335,7 @@ class Orchestrator {
         if (Array.isArray(dexieData.followupVisits) && dexieData.followupVisits.length > 0) patch.followupVisits = dexieData.followupVisits;
 
         await this.hydrateCommonSettings(patch, currentStore);
+        patch.isAuthoritativeHydrated = true;
       }
 
       if (Object.keys(patch).length > 0) {
@@ -592,6 +593,7 @@ class Orchestrator {
       console.warn('[PostLoginHydrate] Academic master ordering/code migration note:', e);
     }
 
+    patch.isAuthoritativeHydrated = true;
     if (Object.keys(patch).length > 0) {
       useAppStore.setState(patch);
       useAppStore.getState().syncCurriculumToExamSubjects();

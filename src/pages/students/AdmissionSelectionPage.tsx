@@ -33,6 +33,7 @@ import {
   UserCheck,
   UserX,
   UserPlus,
+  ArrowLeft,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { DatabaseProvider } from '../../db/DatabaseProvider';
@@ -118,9 +119,13 @@ const AdmissionSelectionPage: React.FC = () => {
   });
   const [busy, setBusy] = useState(false);
 
-  // Active selected activity IDs
+  // Active selected activity IDs & focused sub-workspace state
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [selectedLotteryId, setSelectedLotteryId] = useState<string>('');
+  const [examActivityOpen, setExamActivityOpen] = useState<boolean>(false);
+  const [examStepTab, setExamStepTab] = useState<'roster' | 'marks' | 'results'>('roster');
+  const [lotteryActivityOpen, setLotteryActivityOpen] = useState<boolean>(false);
+  const [lotteryStepTab, setLotteryStepTab] = useState<'participants' | 'results'>('participants');
 
   // Exam setup modal state
   const [showExamSetupForm, setShowExamSetupForm] = useState(false);
@@ -935,7 +940,10 @@ const AdmissionSelectionPage: React.FC = () => {
           <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 p-1">
             <button
               type="button"
-              onClick={() => setActiveOption('exam')}
+              onClick={() => {
+                setActiveOption('exam');
+                setLotteryActivityOpen(false);
+              }}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
                 activeOption === 'exam'
                   ? 'bg-slate-900 text-white dark:bg-indigo-600'
@@ -951,7 +959,10 @@ const AdmissionSelectionPage: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => setActiveOption('lottery')}
+              onClick={() => {
+                setActiveOption('lottery');
+                setExamActivityOpen(false);
+              }}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
                 activeOption === 'lottery'
                   ? 'bg-slate-900 text-white dark:bg-indigo-600'
@@ -974,7 +985,8 @@ const AdmissionSelectionPage: React.FC = () => {
          ===================================================================== */}
       {activeOption === 'exam' && (
         <div className="space-y-4 text-xs">
-          {/* SUB-WINDOW: ভর্তি পরীক্ষা ব্যবস্থাপনা ও পরিসংখ্যান (Exam List, Stats, Edit, Delete) */}
+          {/* SUB-WINDOW: ভর্তি পরীক্ষা ব্যবস্থাপনা ও পরিসংখ্যান (Shown when no activity is opened) */}
+          {(!examActivityOpen || !currentExam || !currentExam.plan) && (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div className="font-bold text-sm text-slate-900 dark:text-slate-100">
@@ -1084,20 +1096,16 @@ const AdmissionSelectionPage: React.FC = () => {
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => setSelectedExamId(item.activity.id)}
-                                className={`px-3 py-1 rounded-lg font-semibold cursor-pointer ${
-                                  isActiveRow
-                                    ? 'bg-indigo-600 text-white'
-                                    : 'border border-slate-300 bg-white hover:bg-slate-50 text-slate-800'
-                                }`}
+                                onClick={() => {
+                                  setSelectedExamId(item.activity.id);
+                                  setExamActivityOpen(true);
+                                  setExamStepTab(
+                                    item.latestRun ? 'results' : item.entries.length > 0 ? 'marks' : 'roster'
+                                  );
+                                }}
+                                className="px-3 py-1 rounded-lg font-semibold cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white"
                               >
-                                {isActiveRow
-                                  ? isBn
-                                    ? 'সক্রিয়'
-                                    : 'Active'
-                                  : isBn
-                                    ? 'ব্যবস্থাপনা'
-                                    : 'Manage'}
+                                {isBn ? 'ব্যবস্থাপনা' : 'Manage'}
                               </button>
                               {canEdit && (
                                 <>
@@ -1130,11 +1138,87 @@ const AdmissionSelectionPage: React.FC = () => {
               </div>
             )}
           </div>
+          )}
 
-          {/* ACTIVE EXAM WORKSPACE */}
-          {currentExam && currentExam.plan && (
+          {/* FOCUSED ACTIVE EXAM SUB-WORKSPACE (Breadcrumb + Compact Stats + 3 Step Tabs) */}
+          {examActivityOpen && currentExam && currentExam.plan && (
             <>
-              {/* Candidate Roster Selection — Left-Aligned Selection Controls */}
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setExamActivityOpen(false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'সকল ভর্তি পরীক্ষা' : 'All Tests'}</span>
+                    </button>
+                    <div>
+                      <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {currentExam.activity.titleBn}
+                      </h2>
+                      <p className="text-[11px] text-slate-500">
+                        {isBn ? currentExam.activity.classLabelBn || currentExam.activity.classLabel : currentExam.activity.classLabel}
+                        {' · '}
+                        {isBn ? toBengaliNumber(currentExam.activity.sessionLabel) : currentExam.activity.sessionLabel}
+                        {' · '}
+                        {isBn
+                          ? `আসন ${toBengaliNumber(currentExam.seatPool?.totalCapacity || 0)} · পরীক্ষার্থী ${toBengaliNumber(currentExam.entries.length)}`
+                          : `Seats ${currentExam.seatPool?.totalCapacity || 0} · Candidates ${currentExam.entries.length}`}
+                      </p>
+                    </div>
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditExamByItem(currentExam)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'পরীক্ষা সেটিংস' : 'Edit Exam'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Focused Step Tabs */}
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  {[
+                    {
+                      id: 'roster' as const,
+                      label: isBn
+                        ? `১. আবেদনকারী ও রোল (${toBengaliNumber(currentExam.entries.length)})`
+                        : `1. Roster & Rolls (${currentExam.entries.length})`,
+                    },
+                    {
+                      id: 'marks' as const,
+                      label: isBn ? '২. প্রবেশপত্র ও নম্বর এন্ট্রি' : '2. Admit Cards & Marks',
+                    },
+                    {
+                      id: 'results' as const,
+                      label: isBn
+                        ? `৩. ফলাফল ও চূড়ান্ত ভর্তি (${toBengaliNumber(currentExam.latestRun?.entries?.length || 0)})`
+                        : `3. Results & Admission (${currentExam.latestRun?.entries?.length || 0})`,
+                    },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setExamStepTab(tab.id)}
+                      className={`px-3.5 py-2 rounded-xl font-bold transition-colors cursor-pointer ${
+                        examStepTab === tab.id
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* TAB 1: Candidate Roster Selection — Left-Aligned Selection Controls */}
+              {examStepTab === 'roster' && (
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -1263,9 +1347,26 @@ const AdmissionSelectionPage: React.FC = () => {
                   )}
                 </div>
               </div>
+              )}
 
-              {/* Marks Entry & Admit Cards */}
-              {currentExam.entries.length > 0 && (
+              {/* TAB 2: Marks Entry & Admit Cards */}
+              {examStepTab === 'marks' && (
+                currentExam.entries.length === 0 ? (
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-8 text-center space-y-3">
+                    <p className="text-slate-600 dark:text-slate-300 font-medium">
+                      {isBn
+                        ? 'নম্বর এন্ট্রি বা প্রবেশপত্র তৈরির আগে আবেদনকারী ও রোল ট্যাব থেকে পরীক্ষার্থী সংরক্ষণ করুন।'
+                        : 'Save candidates from the Roster & Rolls tab before entering marks or printing admit cards.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setExamStepTab('roster')}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
+                    >
+                      {isBn ? 'আবেদনকারী ও রোল ট্যাবে যান' : 'Go to Roster & Rolls'}
+                    </button>
+                  </div>
+                ) : (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
@@ -1429,10 +1530,27 @@ const AdmissionSelectionPage: React.FC = () => {
                     </table>
                   </div>
                 </div>
+                )
               )}
 
-              {/* Merit Result, Single/Bulk Final Admission Confirmation & Institutional Pad PDF */}
-              {currentExam.latestRun && (
+              {/* TAB 3: Merit Result, Single/Bulk Final Admission Confirmation & Institutional Pad PDF */}
+              {examStepTab === 'results' && (
+                !currentExam.latestRun ? (
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-8 text-center space-y-3">
+                    <p className="text-slate-600 dark:text-slate-300 font-medium">
+                      {isBn
+                        ? 'এখনও মেধাতালিকা তৈরি হয়নি। নম্বর এন্ট্রি ট্যাব থেকে "মেধাতালিকা তৈরি করুন" বাটনে ক্লিক করুন।'
+                        : 'Merit list has not been processed yet. Process the merit list from the Admit Cards & Marks tab.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setExamStepTab('marks')}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
+                    >
+                      {isBn ? 'নম্বর এন্ট্রি ট্যাবে যান' : 'Go to Marks Entry'}
+                    </button>
+                  </div>
+                ) : (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
@@ -1699,6 +1817,7 @@ const AdmissionSelectionPage: React.FC = () => {
                     </table>
                   </div>
                 </div>
+                )
               )}
             </>
           )}
@@ -1710,7 +1829,8 @@ const AdmissionSelectionPage: React.FC = () => {
          ===================================================================== */}
       {activeOption === 'lottery' && (
         <div className="space-y-4 text-xs">
-          {/* SUB-WINDOW: ভর্তি লটারি ব্যবস্থাপনা ও পরিসংখ্যান */}
+          {/* SUB-WINDOW: ভর্তি লটারি ব্যবস্থাপনা ও পরিসংখ্যান (Shown when no lottery is opened) */}
+          {(!lotteryActivityOpen || !currentLottery) && (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div className="font-bold text-sm text-slate-900 dark:text-slate-100">
@@ -1823,20 +1943,14 @@ const AdmissionSelectionPage: React.FC = () => {
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => setSelectedLotteryId(item.activity.id)}
-                                className={`px-3 py-1 rounded-lg font-semibold cursor-pointer ${
-                                  isActiveRow
-                                    ? 'bg-indigo-600 text-white'
-                                    : 'border border-slate-300 bg-white hover:bg-slate-50 text-slate-800'
-                                }`}
+                                onClick={() => {
+                                  setSelectedLotteryId(item.activity.id);
+                                  setLotteryActivityOpen(true);
+                                  setLotteryStepTab(item.latestRun ? 'results' : 'participants');
+                                }}
+                                className="px-3 py-1 rounded-lg font-semibold cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white"
                               >
-                                {isActiveRow
-                                  ? isBn
-                                    ? 'সক্রিয়'
-                                    : 'Active'
-                                  : isBn
-                                    ? 'ব্যবস্থাপনা'
-                                    : 'Manage'}
+                                {isBn ? 'ব্যবস্থাপনা' : 'Manage'}
                               </button>
                               {canEdit && (
                                 <>
@@ -1869,9 +1983,98 @@ const AdmissionSelectionPage: React.FC = () => {
               </div>
             )}
           </div>
+          )}
+
+          {/* FOCUSED ACTIVE LOTTERY SUB-WORKSPACE */}
+          {lotteryActivityOpen && currentLottery && (
+            <>
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setLotteryActivityOpen(false)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'সকল ভর্তি লটারি' : 'All Lotteries'}</span>
+                    </button>
+                    <div>
+                      <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {currentLottery.activity.titleBn}
+                      </h2>
+                      <p className="text-[11px] text-slate-500">
+                        {isBn ? currentLottery.activity.classLabelBn || currentLottery.activity.classLabel : currentLottery.activity.classLabel}
+                        {' · '}
+                        {isBn ? toBengaliNumber(currentLottery.activity.sessionLabel) : currentLottery.activity.sessionLabel}
+                        {' · '}
+                        {isBn
+                          ? `আসন ${toBengaliNumber(currentLottery.seatPool?.totalCapacity || 0)} · অংশগ্রহণকারী ${toBengaliNumber(currentLottery.participantStudentIds.length)}`
+                          : `Seats ${currentLottery.seatPool?.totalCapacity || 0} · Participants ${currentLottery.participantStudentIds.length}`}
+                      </p>
+                    </div>
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openEditLotteryModal(currentLottery)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>{isBn ? 'লটারি সেটিংস' : 'Edit Lottery'}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  {[
+                    {
+                      id: 'participants' as const,
+                      label: isBn
+                        ? `১. অংশগ্রহণকারী ও লটারি (${toBengaliNumber(currentLottery.participantStudentIds.length)})`
+                        : `1. Participants & Draw (${currentLottery.participantStudentIds.length})`,
+                    },
+                    {
+                      id: 'results' as const,
+                      label: isBn
+                        ? `২. ফলাফল ও চূড়ান্ত ভর্তি (${toBengaliNumber(currentLottery.latestRun?.entries?.length || 0)})`
+                        : `2. Results & Admission (${currentLottery.latestRun?.entries?.length || 0})`,
+                    },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setLotteryStepTab(tab.id)}
+                      className={`px-3.5 py-2 rounded-xl font-bold transition-colors cursor-pointer ${
+                        lotteryStepTab === tab.id
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
           {/* ACTIVE LOTTERY PARTICIPANT PICKER (Before Draw) */}
-          {currentLottery && !currentLottery.latestRun && (
+          {lotteryStepTab === 'participants' && (
+            currentLottery.latestRun ? (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-8 text-center space-y-3">
+                <p className="text-slate-700 dark:text-slate-200 font-semibold">
+                  {isBn
+                    ? 'এই লটারির ড্র ইতিমধ্যে সম্পন্ন হয়েছে। ফলাফল ও চূড়ান্ত ভর্তি ট্যাব থেকে ফলাফল দেখুন।'
+                    : 'This lottery draw is already completed. View results in the Results & Admission tab.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setLotteryStepTab('results')}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
+                >
+                  {isBn ? 'ফলাফল ও চূড়ান্ত ভর্তি দেখুন' : 'View Results & Admission'}
+                </button>
+              </div>
+            ) : (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -2005,10 +2208,27 @@ const AdmissionSelectionPage: React.FC = () => {
                 )}
               </div>
             </div>
+            )
           )}
 
           {/* COMMITTED LOTTERY RESULTS, MERIT ROLL ASSIGNMENT & OFFICIAL PAD PDF */}
-          {currentLottery && currentLottery.latestRun && (
+          {lotteryStepTab === 'results' && (
+            !currentLottery.latestRun ? (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-8 text-center space-y-3">
+                <p className="text-slate-600 dark:text-slate-300 font-medium">
+                  {isBn
+                    ? 'এখনও লটারি ড্র সম্পন্ন হয়নি। অংশগ্রহণকারী ও লটারি ট্যাব থেকে অফিস মোড বা লাইভ অডিটোরিয়াম ড্র পরিচালনা করুন।'
+                    : 'Lottery draw has not been executed yet. Run Office Mode or Live Auditorium Draw from the Participants & Draw tab.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setLotteryStepTab('participants')}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
+                >
+                  {isBn ? 'অংশগ্রহণকারী ও লটারি ট্যাবে যান' : 'Go to Participants & Draw'}
+                </button>
+              </div>
+            ) : (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
@@ -2272,6 +2492,9 @@ const AdmissionSelectionPage: React.FC = () => {
                 </table>
               </div>
             </div>
+            )
+          )}
+            </>
           )}
         </div>
       )}

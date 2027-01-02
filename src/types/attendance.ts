@@ -13,7 +13,13 @@ export type AttendancePersonType = 'student' | 'staff';
 
 export type AttendanceEnrollmentStatus = 'pending' | 'uploaded' | 'enrolled' | 'unknown';
 
-export type AttendanceRawSource = 'biometric_live' | 'biometric_sync' | 'manual';
+export type AttendanceRawSource =
+  | 'biometric_live'
+  | 'biometric_sync'
+  | 'qr_camera'
+  | 'qr_usb'
+  | 'qr_remote'
+  | 'manual';
 
 export type UnifiedAttendanceStatus =
   | 'present'
@@ -107,6 +113,12 @@ export interface AttendanceRawEvent {
   hostReceivedAt: string;
   clockOffsetSec?: number;
   isIgnoredDuplicate?: boolean;
+  /** Optional scanner/mobile provenance metadata */
+  eventId?: string;
+  scannerId?: string;
+  operatorId?: string;
+  sessionId?: string;
+  attendanceScope?: 'gate' | 'class' | 'staff_inout';
   createdAt: string;
 }
 
@@ -247,3 +259,75 @@ export interface DeviceSyncBatchResult {
   durationMs: number;
   error?: string;
 }
+
+export type AttendanceScopeMode = 'gate' | 'class' | 'staff_inout';
+export type MobileScannerOperationalMode = 'standalone' | 'connected';
+export type MobileScannerSessionStatus = 'pending_approval' | 'approved' | 'disconnected' | 'revoked';
+
+export interface MobileScannerSessionRecord {
+  scannerId: string;
+  sessionId: string;
+  deviceName: string;
+  userAgent?: string;
+  operatorId?: string;
+  operatorName?: string;
+  status: MobileScannerSessionStatus;
+  allowedPersonTypes: AttendancePersonType[];
+  allowedClassIds?: string[];
+  allowedScopes: AttendanceScopeMode[];
+  connectedAt: string;
+  lastActivityAt: string;
+  successfulScans: number;
+  duplicateScans: number;
+  rejectedScans: number;
+  pendingCount: number;
+  expiresAt: string;
+}
+
+export interface MobilePairingOffer {
+  pairingToken: string;
+  hostUrl: string;
+  scannerUrl: string;
+  institutionName: string;
+  institutionKey: string;
+  expiresAt: string;
+  port: number;
+  isHttps: boolean;
+  localAddresses: string[];
+}
+
+export interface MobileQueuedScan {
+  eventId: string;
+  qrPayload: string;
+  scanMode: 'auto' | 'in' | 'out';
+  personFilter: 'auto' | 'student' | 'staff';
+  attendanceScope: AttendanceScopeMode;
+  classId?: string;
+  scannedAt: string;
+  retryCount: number;
+  lastError?: string;
+}
+
+export interface MobileVerifiedIdentity {
+  personType: AttendancePersonType;
+  personId: string;
+  displayName: string;
+  nameBn?: string;
+  code: string;
+  photo?: string;
+  className?: string;
+  sectionName?: string;
+  designation?: string;
+}
+
+export interface MobileScanAck {
+  ok: boolean;
+  eventId: string;
+  committed: boolean;
+  duplicate?: boolean;
+  reason?: string;
+  message?: string;
+  identity?: MobileVerifiedIdentity;
+  recordedAt?: string;
+}
+

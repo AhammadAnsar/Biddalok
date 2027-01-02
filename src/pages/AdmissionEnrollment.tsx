@@ -344,8 +344,8 @@ const AdmissionEnrollment: React.FC = () => {
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               {isBn
-                ? 'ম্যানুয়াল এনরোলমেন্ট বা এক্সেল ইমপোর্টের মাধ্যমে সরাসরি শিক্ষার্থী ভর্তি ও পূরণকৃত ভর্তি ফরম ডাউনলোড।'
-                : 'Enroll students directly via Manual Form or Excel Import and download filled official admission forms.'}
+                ? 'ভর্তি আবেদন বা এক্সেল ইমপোর্টের মাধ্যমে সরাসরি শিক্ষার্থী ভর্তি ও পূরণকৃত ভর্তি ফরম ডাউনলোড।'
+                : 'Enroll students directly via Admission Application or Excel Import and download filled official admission forms.'}
             </p>
           </div>
 
@@ -362,7 +362,7 @@ const AdmissionEnrollment: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer shadow-xs"
                 >
                   <UserPlus className="w-4 h-4" />
-                  <span>{isBn ? 'ম্যানুয়াল এনরোলমেন্ট' : 'Manual Enrollment'}</span>
+                  <span>{isBn ? 'ভর্তি আবেদন' : 'Admission Application'}</span>
                 </button>
 
                 <button
@@ -597,8 +597,8 @@ const AdmissionEnrollment: React.FC = () => {
                     </div>
                     <p className="text-xs text-slate-400 mt-1">
                       {isBn
-                        ? 'উপরের "ম্যানুয়াল এনরোলমেন্ট" বা "শিক্ষার্থী ইমপোর্ট" বাটন ব্যবহার করে সরাসরি শিক্ষার্থী ভর্তি করুন।'
-                        : 'Use Manual Enrollment or Student Import above to enroll students directly.'}
+                        ? 'উপরের "ভর্তি আবেদন" বা "শিক্ষার্থী ইমপোর্ট" বাটন ব্যবহার করে সরাসরি শিক্ষার্থী ভর্তি করুন।'
+                        : 'Use Admission Application or Student Import above to enroll students directly.'}
                     </p>
                   </td>
                 </tr>

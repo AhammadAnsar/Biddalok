@@ -4,8 +4,9 @@ import { useAppStore } from '../../store/useAppStore';
 import { 
   X, Printer, User, Phone, Mail, MapPin, Building2, 
   GraduationCap, Briefcase, DollarSign, Award, FileText, 
-  CheckCircle, Calendar, Shield, CreditCard, Sparkles, Edit3, Lock
+  CheckCircle, Calendar, Shield, CreditCard, Sparkles, Edit3, Lock, CalendarCheck
 } from 'lucide-react';
+import { ProfileAttendanceTab } from '../attendance/ProfileAttendanceTab';
 
 interface StaffProfileModalProps {
   isOpen: boolean;
@@ -20,7 +21,7 @@ export const StaffProfileModal: React.FC<StaffProfileModalProps> = ({
   staff,
   onEdit
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'finance' | 'education' | 'employment' | 'documents'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'finance' | 'education' | 'employment' | 'documents' | 'attendance'>('overview');
   const { institution, whiteLabel } = useAppStore();
 
   if (!isOpen || !staff) return null;
@@ -225,6 +226,17 @@ export const StaffProfileModal: React.FC<StaffProfileModalProps> = ({
           >
             <FileText className="w-4 h-4" />
             <span>৫. নথিপত্র ও সংযুক্তি</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('attendance')}
+            className={`px-4 py-3 text-sm font-medium border-b-2 flex items-center gap-2 whitespace-nowrap transition-colors ${
+              activeTab === 'attendance'
+                ? 'border-indigo-600 text-indigo-700 bg-white shadow-sm'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <CalendarCheck className="w-4 h-4" />
+            <span>৬. হাজিরা</span>
           </button>
         </div>
 
@@ -595,6 +607,17 @@ export const StaffProfileModal: React.FC<StaffProfileModalProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* TAB 6: ATTENDANCE */}
+          {activeTab === 'attendance' && (
+            <ProfileAttendanceTab
+              personType="staff"
+              personId={staff.id}
+              personName={staff.nameBn || staff.name}
+              subtitle={`${staff.designationBn || staff.designation || ''} • ID: ${staff.customStaffId || staff.id}`}
+              staff={staff}
+            />
           )}
 
         </div>

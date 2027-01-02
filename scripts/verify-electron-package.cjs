@@ -27,10 +27,16 @@ function verifyAppAsar(asarPath) {
   const requiredFiles = [
     'package.json',
     'dist/index.html',
+    'dist/mobile-scanner.html',
+    'dist/mobile-scanner.webmanifest',
+    'dist/mobile-scanner-sw.js',
+    'dist/mobile-scanner-precache.json',
     'electron/main.cjs',
     'electron/preload.cjs',
     'electron/database.cjs',
     'electron/ipcMedia.cjs',
+    'electron/localTlsCertManager.cjs',
+    'electron/mobileScannerServer.cjs',
     'electron/zktecoAdapter.cjs',
     'electron/attendanceDerivation.cjs',
     'electron/attendanceDeviceManager.cjs',
@@ -67,11 +73,12 @@ function verifyAppAsar(asarPath) {
     );
   }
 
-  // Extract dist/index.html directly from app.asar and verify every referenced JS/CSS bundle exists inside app.asar
+  // Extract dist/index.html & dist/mobile-scanner.html directly from app.asar and verify every referenced JS/CSS bundle exists
   const indexHtml = asar.extractFile(asarPath, 'dist/index.html').toString('utf8');
-  const assetRefs = extractLocalAssetRefs(indexHtml);
+  const mobileHtml = asar.extractFile(asarPath, 'dist/mobile-scanner.html').toString('utf8');
+  const assetRefs = [...extractLocalAssetRefs(indexHtml), ...extractLocalAssetRefs(mobileHtml)];
   if (assetRefs.length === 0) {
-    throw new Error('FATAL: app.asar dist/index.html contains zero ./assets/ bundle references.');
+    throw new Error('FATAL: app.asar dist HTML entries contain zero ./assets/ bundle references.');
   }
 
   const missingAssets = [];
@@ -84,7 +91,7 @@ function verifyAppAsar(asarPath) {
 
   if (missingAssets.length > 0) {
     throw new Error(
-      `FATAL: app.asar dist/index.html references missing bundle files (likely caused by concurrent build race): ${missingAssets.join(', ')}`
+      `FATAL: app.asar HTML entries reference missing bundle files (likely caused by concurrent build race): ${missingAssets.join(', ')}`
     );
   }
 

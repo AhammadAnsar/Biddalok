@@ -66,6 +66,10 @@ export default defineConfig(() => {
     build: {
       chunkSizeWarningLimit: 1200,
       rollupOptions: {
+        input: {
+          main: path.resolve(__dirname, 'index.html'),
+          mobileScanner: path.resolve(__dirname, 'mobile-scanner.html'),
+        },
         output: {
           manualChunks(id) {
             if (id.includes('node_modules')) {

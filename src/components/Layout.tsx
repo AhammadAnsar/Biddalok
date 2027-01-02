@@ -42,6 +42,7 @@ import { SupportModal } from './SupportModal';
 import { FloatingSupportWidget } from './FloatingSupportWidget';
 import { UniversalUpdateModal } from './UniversalUpdateModal';
 import { SyncIndicator } from './common/SyncIndicator';
+import { GlobalHeaderClock } from './common/GlobalHeaderClock';
 import { AnimatedActiveIndicator, PageTransition } from './ui/MotionPrimitives';
 import { QuickCommandPalette, CommandNavItem } from './ui/QuickCommandPalette';
 import { InstitutionProfileConfirmBanner } from './system/InstitutionProfileConfirmBanner';
@@ -807,6 +808,8 @@ const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                   Ctrl+K
                 </kbd>
               </button>
+
+              <GlobalHeaderClock isBn={isBn} />
 
               <div className="hidden min-[380px]:block">
                 <SyncIndicator />
