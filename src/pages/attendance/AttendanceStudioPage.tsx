@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   CalendarClock,
+  Camera,
   Cpu,
   UserCheck,
   Users,
@@ -50,13 +51,20 @@ import { FaceEnrollmentStudioPanel } from '../../components/attendance/FaceEnrol
 import { AttendanceReportsTab } from './components/AttendanceReportsTab';
 import { toast } from '../../utils/toast';
 
-type StudioTab = 'today' | 'students' | 'staff' | 'leave_corrections' | 'devices' | 'reports';
+type StudioTab =
+  | 'today'
+  | 'students'
+  | 'staff'
+  | 'face_enrollment'
+  | 'leave_corrections'
+  | 'reports'
+  | 'devices';
 
 export default function AttendanceStudioPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = (searchParams.get('tab') as StudioTab) || 'today';
   const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
-  const [deviceSubMode, setDeviceSubMode] = useState<'biometric' | 'qr' | 'face'>('biometric');
+  const [deviceSubMode, setDeviceSubMode] = useState<'biometric' | 'qr'>('biometric');
 
   const language = useAppStore((s) => s.language);
   const institution = useAppStore((s) => s.institution);
@@ -274,27 +282,28 @@ export default function AttendanceStudioPage() {
   };
 
   const tabs: Array<{ id: StudioTab; bn: string; en: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'today', bn: 'আজকের হাজিরা', en: "Today's Attendance", icon: Activity },
-    { id: 'students', bn: 'শিক্ষার্থী', en: 'Students', icon: Users },
-    { id: 'staff', bn: 'শিক্ষক ও কর্মচারী', en: 'Teachers & Staff', icon: UserCheck },
+    { id: 'today', bn: 'হাজিরা সারসংক্ষেপ', en: 'Overview', icon: Activity },
+    { id: 'students', bn: 'শিক্ষার্থী হাজিরা', en: 'Students', icon: Users },
+    { id: 'staff', bn: 'শিক্ষক ও কর্মচারী', en: 'Staff', icon: UserCheck },
+    { id: 'face_enrollment', bn: 'ফেস এনরোলমেন্ট', en: 'Face Enrollment', icon: Camera },
     { id: 'leave_corrections', bn: 'ছুটি ও সংশোধন', en: 'Leave & Corrections', icon: CalendarClock },
-    { id: 'devices', bn: 'ডিভাইস', en: 'Devices', icon: Cpu },
     { id: 'reports', bn: 'রিপোর্ট', en: 'Reports', icon: BarChart3 },
+    { id: 'devices', bn: 'ডিভাইস ও সেটিংস', en: 'Devices & Settings', icon: Cpu },
   ];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <ModulePageHeader
-        title={isBn ? 'হাজিরা স্টুডিও (ম্যানুয়াল ও বায়োমেট্রিক)' : 'Attendance Studio'}
+        title={isBn ? 'হাজিরা স্টুডিও' : 'Attendance Studio'}
         subtitle={
           isBn
-            ? 'শিক্ষার্থী ও শিক্ষক-কর্মচারীর দৈনিক হাজিরা, বায়োমেট্রিক ডিভাইস, ছুটি, সংশোধন ও প্রাতিষ্ঠানিক রিপোর্ট'
-            : 'Unified manual and biometric attendance for students and staff, device management, leaves, and official reports'
+            ? 'শিক্ষার্থী ও শিক্ষক-কর্মচারীর দৈনিক হাজিরা, ফেস এনরোলমেন্ট, ছুটি, রিপোর্ট এবং ডিভাইস পরিচালনা'
+            : 'Daily student and staff attendance, face enrollment, leave management, reports, and devices'
         }
         icon={<UserCheck className="w-5 h-5" />}
       />
 
-      {/* Clean Desktop-First 6-Tab Navigation */}
+      {/* Clean Desktop-First 7-Tab Navigation */}
       <div className="bg-white border border-slate-200 rounded-xl p-1.5 flex flex-wrap gap-1">
         {tabs.map((t) => {
           const Icon = t.icon;
@@ -353,6 +362,8 @@ export default function AttendanceStudioPage() {
         />
       )}
 
+      {activeTab === 'face_enrollment' && <FaceEnrollmentStudioPanel />}
+
       {activeTab === 'leave_corrections' && (
         <LeaveAndCorrectionsTab
           isBn={isBn}
@@ -382,7 +393,7 @@ export default function AttendanceStudioPage() {
                   : 'text-slate-700 hover:text-slate-900'
               }`}
             >
-              {isBn ? 'বায়োমেট্রিক ডিভাইস (ZKTeco)' : 'Biometric Devices (ZKTeco)'}
+              {isBn ? 'বায়োমেট্রিক ডিভাইস' : 'Biometric Devices'}
             </button>
             <button
               type="button"
@@ -393,18 +404,7 @@ export default function AttendanceStudioPage() {
                   : 'text-slate-700 hover:text-slate-900'
               }`}
             >
-              {isBn ? 'QR ও ফেস স্ক্যানার (USB / ওয়েবক্যাম / মোবাইল)' : 'QR & Face Scanner (USB / Webcam / Mobile)'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDeviceSubMode('face')}
-              className={`px-3.5 py-1.5 rounded-lg font-semibold cursor-pointer transition-colors ${
-                deviceSubMode === 'face'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-700 hover:text-slate-900'
-              }`}
-            >
-              {isBn ? 'ফেস এনরোলমেন্ট স্টুডিও' : 'Face Enrollment Studio'}
+              {isBn ? 'QR ও মোবাইল স্ক্যানার' : 'QR & Mobile Scanner'}
             </button>
           </div>
 
@@ -422,7 +422,7 @@ export default function AttendanceStudioPage() {
               institutionName={institutionName}
               onRefresh={loadAll}
             />
-          ) : deviceSubMode === 'qr' ? (
+          ) : (
             <QrAttendanceScannerPanel
               isBn={isBn}
               institution={institution}
@@ -431,8 +431,6 @@ export default function AttendanceStudioPage() {
               canManage={canManage}
               onAttendanceRecorded={loadAll}
             />
-          ) : (
-            <FaceEnrollmentStudioPanel />
           )}
         </div>
       )}

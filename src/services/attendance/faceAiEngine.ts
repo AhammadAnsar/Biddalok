@@ -62,52 +62,61 @@ export interface FaceInferenceResult {
   executionProvider: 'webgpu' | 'wasm';
 }
 
+import {
+  assertNotHtmlAssetResponse,
+  buildTrustedAssetUrl,
+  resolveTrustedAssetBaseUrl,
+} from './faceAssetResolver';
+
 let detectorSession: ort.InferenceSession | null = null;
 let embedderSession: ort.InferenceSession | null = null;
 let activeProvider: 'webgpu' | 'wasm' | 'uninitialized' = 'uninitialized';
 let loadTimings = { detectorLoadMs: 0, embedderLoadMs: 0 };
 let initPromise: Promise<FaceEngineStatus> | null = null;
 
-function resolveAssetBaseUrl(): string {
-  if (typeof self !== 'undefined' && typeof (self as any).location !== 'undefined') {
-    const loc = (self as any).location;
-    if (loc.protocol === 'http:' || loc.protocol === 'https:') {
-      return loc.origin;
-    }
-    if (loc.protocol === 'file:') {
-      // Electron file:// packaged app: resolve relative to index.html directory
-      return loc.href.replace(/\/[^/]*$/, '');
-    }
-  }
-  return '';
+export function resolveAssetBaseUrl(explicitHref?: string): string {
+  return resolveTrustedAssetBaseUrl(explicitHref);
 }
 
-function buildAssetUrl(relPath: string): string {
-  const clean = relPath.startsWith('/') ? relPath : `/${relPath}`;
-  const base = resolveAssetBaseUrl();
-  if (!base) return clean;
-  if (base.startsWith('file:')) {
-    return `${base}${clean}`;
-  }
-  return `${base}${clean}`;
+export function buildAssetUrl(relPath: string, explicitBaseUrl?: string): string {
+  return buildTrustedAssetUrl(relPath, explicitBaseUrl);
+}
+
+export function resetFaceAiEngine(): void {
+  initPromise = null;
+  detectorSession = null;
+  embedderSession = null;
+  activeProvider = 'uninitialized';
+  loadTimings = { detectorLoadMs: 0, embedderLoadMs: 0 };
 }
 
 async function fetchVerifiedModelBytes(
   url: string,
   expectedSha256: string,
+  expectedSizeBytes?: number,
   localBytesOverride?: Uint8Array
 ): Promise<Uint8Array> {
-  const bytes = localBytesOverride
-    ? localBytesOverride
-    : new Uint8Array(
-        await (async () => {
-          const resp = await fetch(url);
-          if (!resp.ok) {
-            throw new Error(`Failed to fetch face model ${url} (HTTP ${resp.status})`);
-          }
-          return resp.arrayBuffer();
-        })()
-      );
+  let bytes: Uint8Array;
+  if (localBytesOverride) {
+    bytes = localBytesOverride;
+  } else {
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`Failed to fetch face model ${url} (HTTP ${resp.status})`);
+    }
+    const ct = resp.headers?.get?.('content-type') || '';
+    const buf = await resp.arrayBuffer();
+    bytes = new Uint8Array(buf);
+    assertNotHtmlAssetResponse(bytes, ct, url);
+  }
+
+  assertNotHtmlAssetResponse(bytes, null, url);
+
+  if (typeof expectedSizeBytes === 'number' && expectedSizeBytes > 0 && bytes.byteLength !== expectedSizeBytes) {
+    throw new Error(
+      `Model size mismatch for ${url}: expected ${expectedSizeBytes} bytes, got ${bytes.byteLength} bytes`
+    );
+  }
 
   if (expectedSha256) {
     const ok = await verifyBufferSha256(bytes, expectedSha256);
@@ -119,10 +128,12 @@ async function fetchVerifiedModelBytes(
 }
 
 /**
- * Initializes YuNet + SFace ONNX Runtime sessions with SHA-256 integrity checks.
- * Supports passing raw Uint8Array model bytes directly for Node/Vitest inference tests.
+ * Initializes YuNet + SFace ONNX Runtime sessions with mandatory SHA-256 integrity checks.
+ * Accepts explicit `assetBaseUrl` (passed from main thread to Web Worker) and optional
+ * pre-read `detectorBytes`/`embedderBytes` (e.g., from Electron allowlisted IPC or Node tests).
  */
 export async function initFaceAiEngine(options?: {
+  assetBaseUrl?: string;
   detectorBytes?: Uint8Array;
   embedderBytes?: Uint8Array;
   preferWebGpu?: boolean;
@@ -140,20 +151,31 @@ export async function initFaceAiEngine(options?: {
 
   initPromise = (async () => {
     try {
+      const trustedBase = options?.assetBaseUrl
+        ? options.assetBaseUrl.replace(/\/+$/, '')
+        : resolveTrustedAssetBaseUrl();
+
       // Configure local WASM binaries (zero CDN dependency)
-      if (!options?.detectorBytes) {
-        ort.env.wasm.wasmPaths = buildAssetUrl(FACE_MODEL_MANIFEST_FALLBACK.wasmBasePath);
+      if (!options?.detectorBytes || trustedBase) {
+        const wasmUrl = buildTrustedAssetUrl(FACE_MODEL_MANIFEST_FALLBACK.wasmBasePath, trustedBase);
+        ort.env.wasm.wasmPaths = wasmUrl.endsWith('/') ? wasmUrl : `${wasmUrl}/`;
       }
       ort.env.wasm.numThreads = 1; // Reliable across iOS Safari, Android Chrome & Electron without COOP/COEP headers
 
+      // Expected sizes matching bundled manifest.json
+      const DETECTOR_EXPECTED_BYTES = 232589;
+      const EMBEDDER_EXPECTED_BYTES = 9896933;
+
       const detectorBytes = await fetchVerifiedModelBytes(
-        buildAssetUrl(FACE_MODEL_MANIFEST_FALLBACK.detector.url),
+        buildTrustedAssetUrl(FACE_MODEL_MANIFEST_FALLBACK.detector.url, trustedBase),
         FACE_MODEL_MANIFEST_FALLBACK.detector.sha256,
+        DETECTOR_EXPECTED_BYTES,
         options?.detectorBytes
       );
       const embedderBytes = await fetchVerifiedModelBytes(
-        buildAssetUrl(FACE_MODEL_MANIFEST_FALLBACK.embedder.url),
+        buildTrustedAssetUrl(FACE_MODEL_MANIFEST_FALLBACK.embedder.url, trustedBase),
         FACE_MODEL_MANIFEST_FALLBACK.embedder.sha256,
+        EMBEDDER_EXPECTED_BYTES,
         options?.embedderBytes
       );
 
@@ -219,7 +241,7 @@ export async function initFaceAiEngine(options?: {
         ...loadTimings,
       };
     } catch (err) {
-      initPromise = null;
+      resetFaceAiEngine();
       throw err;
     }
   })();

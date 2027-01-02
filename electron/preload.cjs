@@ -53,7 +53,11 @@ const ALLOWED_INVOKE_CHANNELS = new Set([
   'mobileScanner:getTlsStatus',
   'mobileScanner:configureTls',
   'mobileScanner:provisionLocalHttps',
-  'mobileScanner:exportRootCa'
+  'mobileScanner:exportRootCa',
+  'mobileScanner:startFaceEnrollment',
+  'mobileScanner:getFaceEnrollmentStatus',
+  'mobileScanner:cancelFaceEnrollment',
+  'faceModels:readAsset'
 ]);
 
 const ALLOWED_LISTEN_CHANNELS = new Set([
@@ -142,6 +146,12 @@ contextBridge.exposeInMainWorld('desktopApi', {
     configureTls: (token, payload) => safeInvoke('mobileScanner:configureTls', token, payload),
     provisionLocalHttps: (token, options) => safeInvoke('mobileScanner:provisionLocalHttps', token, options),
     exportRootCa: (token) => safeInvoke('mobileScanner:exportRootCa', token),
+    startFaceEnrollment: (token, payload) => safeInvoke('mobileScanner:startFaceEnrollment', token, payload),
+    getFaceEnrollmentStatus: (token, enrollmentId) => safeInvoke('mobileScanner:getFaceEnrollmentStatus', token, enrollmentId),
+    cancelFaceEnrollment: (token, enrollmentId) => safeInvoke('mobileScanner:cancelFaceEnrollment', token, enrollmentId),
+  },
+  faceModels: {
+    readAsset: (relPath) => safeInvoke('faceModels:readAsset', relPath),
   },
   server: {
     getLanStatus: () => safeInvoke('server:get-lan-status'),

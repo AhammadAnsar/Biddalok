@@ -1610,3 +1610,163 @@ export async function exportHostRootCa(): Promise<{ saved: boolean; canceled?: b
   }
   return api.exportRootCa(getHostToken());
 }
+
+// ============================================================================
+// Scoped Mobile Face Enrollment & Host Health Check Client API
+// ============================================================================
+export interface MobileFaceEnrollmentRequest {
+  enrollmentId: string;
+  nonce: string;
+  institutionId: string;
+  personType: AttendancePersonType;
+  personId: string;
+  displayName: string;
+  subtitle?: string;
+  consentType: 'staff_self' | 'guardian_minor' | 'student_adult';
+  consentGivenBy: string;
+  consentRef: string;
+  templateVersion: string;
+  expiresAt: string;
+}
+
+export interface HostMobileFaceEnrollmentStatus {
+  enrollmentId: string;
+  scannerId: string;
+  institutionId: string;
+  personType: AttendancePersonType;
+  personId: string;
+  displayName: string;
+  subtitle?: string;
+  consentType: string;
+  consentGivenBy: string;
+  consentRef: string;
+  templateVersion: string;
+  status: 'pending' | 'completed' | 'cancelled' | 'expired' | 'failed';
+  error?: string;
+  createdAt: string;
+  expiresAt: string;
+  completedAt?: string;
+  templateId?: string;
+}
+
+export async function startHostMobileFaceEnrollment(payload: {
+  scannerId: string;
+  institutionId: string;
+  personType: AttendancePersonType;
+  personId: string;
+  displayName: string;
+  subtitle?: string;
+  consentType: 'staff_self' | 'guardian_minor' | 'student_adult';
+  consentGivenBy: string;
+  consentRef?: string;
+  templateVersion?: string;
+}): Promise<HostMobileFaceEnrollmentStatus> {
+  assertPermission('attendance:manage');
+  const api = getDesktopMobileScannerApi();
+  if (!api || typeof api.startFaceEnrollment !== 'function') {
+    throw new Error('Mobile face enrollment requires Biddalok Desktop.');
+  }
+  return api.startFaceEnrollment(getHostToken(), payload);
+}
+
+export async function getHostMobileFaceEnrollmentStatus(
+  enrollmentId: string
+): Promise<HostMobileFaceEnrollmentStatus | null> {
+  assertPermission('attendance:manage');
+  const api = getDesktopMobileScannerApi();
+  if (!api || typeof api.getFaceEnrollmentStatus !== 'function') return null;
+  return api.getFaceEnrollmentStatus(getHostToken(), enrollmentId);
+}
+
+export async function cancelHostMobileFaceEnrollment(
+  enrollmentId: string
+): Promise<HostMobileFaceEnrollmentStatus | null> {
+  assertPermission('attendance:manage');
+  const api = getDesktopMobileScannerApi();
+  if (!api || typeof api.cancelFaceEnrollment !== 'function') return null;
+  return api.cancelFaceEnrollment(getHostToken(), enrollmentId);
+}
+
+export async function checkMobileHostHealth(hostUrl: string): Promise<{
+  ok: boolean;
+  protocol?: string;
+  port?: number;
+  serverTime?: string;
+}> {
+  const valid = validateHostOrigin(hostUrl);
+  if (!valid) return { ok: false };
+  try {
+    const resp = await fetch(`${valid}/api/mobile-scanner/health`, { method: 'GET', cache: 'no-store' });
+    if (!resp.ok) return { ok: false };
+    const data = await resp.json();
+    return { ok: Boolean(data?.ok), protocol: data?.protocol, port: data?.port, serverTime: data?.serverTime };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchPendingMobileFaceEnrollment(
+  session: PersistentTrustedScannerSession
+): Promise<{ ok: boolean; unauthorized?: boolean; request: MobileFaceEnrollmentRequest | null }> {
+  const base = session.hostUrl.replace(/\/+$/, '');
+  try {
+    const resp = await fetch(`${base}/api/mobile-scanner/face-enrollment/pending`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${session.sessionToken}` },
+      cache: 'no-store',
+    });
+    if (resp.status === 401) return { ok: false, unauthorized: true, request: null };
+    if (!resp.ok) return { ok: false, request: null };
+    const data = await resp.json();
+    return { ok: Boolean(data?.ok), request: data?.request || null };
+  } catch {
+    return { ok: false, request: null };
+  }
+}
+
+export async function submitMobileFaceEnrollmentResult(
+  session: PersistentTrustedScannerSession,
+  payload: {
+    enrollmentId: string;
+    nonce: string;
+    institutionId: string;
+    personType: AttendancePersonType;
+    personId: string;
+    templateVersion: string;
+    embeddings: number[][];
+    qualityScore: number;
+    livenessScore: number;
+  }
+): Promise<{ ok: boolean; reason?: string; error?: string; templateId?: string; completedAt?: string }> {
+  const base = session.hostUrl.replace(/\/+$/, '');
+  const resp = await fetch(`${base}/api/mobile-scanner/face-enrollment/submit`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${session.sessionToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+  return data;
+}
+
+export async function cancelMobileFaceEnrollmentFromPhone(
+  session: PersistentTrustedScannerSession,
+  enrollmentId: string
+): Promise<void> {
+  const base = session.hostUrl.replace(/\/+$/, '');
+  try {
+    await fetch(`${base}/api/mobile-scanner/face-enrollment/cancel`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.sessionToken}`,
+      },
+      body: JSON.stringify({ enrollmentId }),
+    });
+  } catch {
+    // Non-fatal if offline
+  }
+}
+

@@ -208,6 +208,33 @@ function createWindow() {
   initMediaIpc();
   initAttendanceDeviceIpc(mainWindow);
   initMobileScannerIpc();
+  const ALLOWLISTED_FACE_ASSETS = new Set([
+    'models/face/manifest.json',
+    'models/face/face_detection_yunet_2023mar.onnx',
+    'models/face/face_recognition_sface_2021dec_int8.onnx',
+    'models/ort/ort-wasm-simd-threaded.mjs',
+    'models/ort/ort-wasm-simd-threaded.wasm',
+    'models/ort/ort-wasm-simd-threaded.jsep.mjs',
+    'models/ort/ort-wasm-simd-threaded.jsep.wasm',
+  ]);
+  ipcMain.removeHandler('faceModels:readAsset');
+  ipcMain.handle('faceModels:readAsset', async (_event, relPath) => {
+    const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!ALLOWLISTED_FACE_ASSETS.has(clean)) {
+      throw new Error(`Security Exception: Face model asset '${clean}' is not allowlisted.`);
+    }
+    const candidates = [
+      path.join(__dirname, '../dist', clean),
+      path.join(__dirname, '../public', clean),
+    ];
+    for (const fullPath of candidates) {
+      if (fs.existsSync(fullPath)) {
+        const buf = fs.readFileSync(fullPath);
+        return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+      }
+    }
+    throw new Error(`Bundled face model asset not found: ${clean}`);
+  });
   autoStartMobileScannerBridgeIfConfigured().catch((err) => {
     console.warn('[MobileScanner] Auto-start skipped/failed:', err?.message || err);
   });

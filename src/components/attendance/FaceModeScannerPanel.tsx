@@ -25,11 +25,14 @@ import {
   type PadFrameSample,
 } from '../../services/attendance/faceQualityAndPad';
 import {
+  checkOfflineFaceAssetsReady,
   extractVideoFrameRgba,
   inferFaceFrame,
   initializeFaceEngine,
+  resetFaceEngine,
 } from '../../services/attendance/faceWorkerClient';
 import { canProtectFaceTemplatesOnPlatform } from '../../services/attendance/faceTemplateCrypto';
+import { toBengaliNumber } from '../../utils/bengaliUtils';
 
 export interface PendingQrFaceTarget {
   personType: AttendancePersonType;
@@ -433,7 +436,7 @@ export const FaceModeScannerPanel: React.FC<FaceModeScannerPanelProps> = ({
           <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-600" />
           <span>
             {isBn
-              ? 'এই ব্রাউজার/HTTP কনটেক্সটে WebCrypto না থাকায় অফলাইন ফেস মোড বন্ধ রাখা হয়েছে। QR মোড ব্যবহার করুন।'
+              ? 'এই অনিরাপদ সংযোগে এনক্রিপশন উপলব্ধ না থাকায় অফলাইন ফেস মোড বন্ধ রাখা হয়েছে। QR মোড ব্যবহার করুন।'
               : 'Offline Face Mode is disabled because WebCrypto is unavailable. Use QR mode.'}
           </span>
         </div>
@@ -496,12 +499,18 @@ export const FaceModeScannerPanel: React.FC<FaceModeScannerPanelProps> = ({
                 <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
                 <div>
                   <div className="font-bold">
-                    {isBn ? 'মানবিক যাচাই প্রয়োজন / Human Review Required' : 'Human Review Required'}
+                    {isBn ? 'অপারেটরের যাচাই প্রয়োজন' : 'Operator Review Required'}
                   </div>
                   <div className="text-[11px] text-amber-900">
                     {pendingReview.displayName} • {isBn ? 'ম্যাচ' : 'Match'}:{' '}
-                    {Math.round(pendingReview.matchScore * 100)}% • {isBn ? 'লাইভনেস' : 'PAD'}:{' '}
-                    {Math.round(pendingReview.livenessScore * 100)}%
+                    {isBn
+                      ? toBengaliNumber(Math.round(pendingReview.matchScore * 100))
+                      : Math.round(pendingReview.matchScore * 100)}
+                    % • {isBn ? 'লাইভনেস' : 'Liveness'}:{' '}
+                    {isBn
+                      ? toBengaliNumber(Math.round(pendingReview.livenessScore * 100))
+                      : Math.round(pendingReview.livenessScore * 100)}
+                    %
                   </div>
                 </div>
               </div>
@@ -544,8 +553,39 @@ export const FaceModeScannerPanel: React.FC<FaceModeScannerPanelProps> = ({
           )}
 
           {errorText && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-800">
-              {errorText}
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-800 flex items-center justify-between gap-2">
+              <span>{errorText}</span>
+              <button
+                type="button"
+                onClick={async () => {
+                  setErrorText('');
+                  setEngineReady(false);
+                  await resetFaceEngine();
+                  setEngineLoading(true);
+                  try {
+                    const offlineCheck =
+                      typeof navigator !== 'undefined' && !navigator.onLine
+                        ? await checkOfflineFaceAssetsReady()
+                        : { ready: true, missing: [] };
+                    if (!offlineCheck.ready) {
+                      throw new Error(
+                        isBn
+                          ? 'অফলাইন ফেস মডেল এখনো ক্যাশ হয়নি। অনলাইনে এসে একবার সিঙ্ক করুন।'
+                          : 'Offline face models are not cached yet. Connect once to provision offline assets.'
+                      );
+                    }
+                    const st = await initializeFaceEngine();
+                    setEngineReady(st.initialized);
+                  } catch (err: any) {
+                    setErrorText(err?.message || (isBn ? 'ফেস মডেল লোড ব্যর্থ হয়েছে।' : 'Failed to load face models.'));
+                  } finally {
+                    setEngineLoading(false);
+                  }
+                }}
+                className="shrink-0 rounded-md border border-rose-300 bg-white px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+              >
+                {isBn ? 'পুনরায় চেষ্টা' : 'Retry'}
+              </button>
             </div>
           )}
         </div>

@@ -960,15 +960,28 @@ function buildAuthorizedRosterBootstrap(db, session, sinceVersion = '') {
         } else {
           continue;
         }
-        faceTemplates.push({
+        const entry = {
           personType: tpl.personType,
           personId: tpl.personId,
           templateVersion: String(tpl.templateVersion || faceSettings.templateVersion),
-          modelId: tpl.modelId || 'sface-2021dec-int8',
+          modelId: tpl.modelId || 'sface_2021dec_int8',
           encryptedVectors: tpl.encryptedPayload,
           iv: tpl.iv,
           updatedAt: tpl.updatedAt,
-        });
+        };
+        if (tpl.keyVersion === 'host-aes256gcm-v1') {
+          try {
+            entry.vectors = decryptFaceVectorsOnHost(db, {
+              institutionId: tpl.institutionId,
+              personType: tpl.personType,
+              personId: tpl.personId,
+              templateVersion: entry.templateVersion,
+              encryptedPayload: tpl.encryptedPayload,
+              iv: tpl.iv,
+            });
+          } catch {}
+        }
+        faceTemplates.push(entry);
       }
     } catch {}
   }
@@ -1746,7 +1759,509 @@ async function handleHttpRequest(req, res) {
     return;
   }
 
+  if (pathname === '/api/mobile-scanner/health' && req.method === 'GET') {
+    sendJson(
+      res,
+      200,
+      {
+        ok: true,
+        protocol: bridgeIsHttps ? 'https' : 'http',
+        port: bridgePort,
+        serverTime: new Date().toISOString(),
+      },
+      req
+    );
+    return;
+  }
+
+  if (pathname === '/api/mobile-scanner/face-enrollment/pending' && req.method === 'GET') {
+    const session = authenticateScannerBearer(req);
+    if (!session) {
+      sendJson(res, 401, { ok: false, error: 'Unauthorized session' }, req);
+      return;
+    }
+    session.lastActivityAt = new Date().toISOString();
+    session.connectionState = 'online';
+    const pendingReq = getPendingMobileFaceEnrollmentForScanner(session.scannerId);
+    sendJson(res, 200, { ok: true, request: pendingReq }, req);
+    return;
+  }
+
+  if (pathname === '/api/mobile-scanner/face-enrollment/submit' && req.method === 'POST') {
+    const session = authenticateScannerBearer(req);
+    if (!session) {
+      sendJson(res, 401, { ok: false, error: 'Unauthorized session' }, req);
+      return;
+    }
+    const db = getDbInstance();
+    if (!db) {
+      sendJson(res, 503, { ok: false, reason: 'db_unavailable', error: 'Database unavailable' }, req);
+      return;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const result = submitMobileFaceEnrollmentOnHost(db, session, body);
+      sendJson(res, result.ok ? 200 : result.statusCode || 400, result, req);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, reason: 'invalid_request', error: err?.message || 'Invalid enrollment payload' }, req);
+    }
+    return;
+  }
+
+  if (pathname === '/api/mobile-scanner/face-enrollment/cancel' && req.method === 'POST') {
+    const session = authenticateScannerBearer(req);
+    if (!session) {
+      sendJson(res, 401, { ok: false, error: 'Unauthorized session' }, req);
+      return;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const enrollmentId = String(body.enrollmentId || '').trim();
+      const entry = pendingFaceEnrollments.get(enrollmentId);
+      if (entry && entry.scannerId === session.scannerId && entry.status === 'pending') {
+        entry.status = 'cancelled';
+        entry.updatedAt = new Date().toISOString();
+        entry.error = 'Cancelled on mobile device';
+      }
+      sendJson(res, 200, { ok: true }, req);
+    } catch {
+      sendJson(res, 400, { ok: false }, req);
+    }
+    return;
+  }
+
   sendJson(res, 404, { ok: false, error: 'Not found' }, req);
+}
+
+// ============================================================================
+// Scoped, Short-Lived Mobile Face Enrollment Coordinator (Authoritative Host)
+// ============================================================================
+const FACE_ENROLLMENT_TTL_MS = 5 * 60 * 1000;
+const pendingFaceEnrollments = new Map();
+
+function getOrCreateHostFaceAesKey(db, institutionId) {
+  const cleanInst = String(institutionId || 'default_institution').trim() || 'default_institution';
+  const settingKey = `faceTemplateHostKey_${cleanInst}`;
+  try {
+    const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(settingKey);
+    if (row && row.value) {
+      const parsed = JSON.parse(row.value);
+      const buf = Buffer.from(String(parsed), 'base64');
+      if (buf.length === 32) return buf;
+    }
+  } catch {}
+  const fresh = crypto.randomBytes(32);
+  db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(
+    settingKey,
+    JSON.stringify(fresh.toString('base64'))
+  );
+  return fresh;
+}
+
+function encryptFaceVectorsOnHost(db, params) {
+  const key = getOrCreateHostFaceAesKey(db, params.institutionId);
+  const iv = crypto.randomBytes(12);
+  const aad = Buffer.from(
+    `${params.institutionId}|${params.personType}|${params.personId}|${params.templateVersion}`,
+    'utf8'
+  );
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(aad);
+  const plaintext = Buffer.from(JSON.stringify({ vectors: params.vectors }), 'utf8');
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  const combined = Buffer.concat([encrypted, authTag]);
+  return {
+    encryptedPayload: combined.toString('base64'),
+    iv: iv.toString('base64'),
+    keyVersion: 'host-aes256gcm-v1',
+  };
+}
+
+function decryptFaceVectorsOnHost(db, params) {
+  const key = getOrCreateHostFaceAesKey(db, params.institutionId);
+  const iv = Buffer.from(String(params.iv || ''), 'base64');
+  const combined = Buffer.from(String(params.encryptedPayload || ''), 'base64');
+  if (iv.length !== 12 || combined.length <= 16) {
+    throw new Error('Invalid host encrypted face template payload.');
+  }
+  const ciphertext = combined.subarray(0, combined.length - 16);
+  const authTag = combined.subarray(combined.length - 16);
+  const aad = Buffer.from(
+    `${params.institutionId}|${params.personType}|${params.personId}|${params.templateVersion}`,
+    'utf8'
+  );
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAAD(aad);
+  decipher.setAuthTag(authTag);
+  const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  const parsed = JSON.parse(plain);
+  return Array.isArray(parsed?.vectors) ? parsed.vectors : [];
+}
+
+function pruneExpiredFaceEnrollments() {
+  const now = Date.now();
+  for (const [id, entry] of pendingFaceEnrollments.entries()) {
+    if (entry.status === 'pending' && now > entry.expiresAtMs) {
+      entry.status = 'expired';
+      entry.updatedAt = new Date().toISOString();
+    }
+    if (now - entry.createdAtMs > 30 * 60 * 1000) {
+      pendingFaceEnrollments.delete(id);
+    }
+  }
+}
+
+function sanitizeEnrollmentForDesktop(entry) {
+  if (!entry) return null;
+  return {
+    enrollmentId: entry.enrollmentId,
+    scannerId: entry.scannerId,
+    institutionId: entry.institutionId,
+    personType: entry.personType,
+    personId: entry.personId,
+    displayName: entry.displayName,
+    subtitle: entry.subtitle,
+    consentType: entry.consentType,
+    consentGivenBy: entry.consentGivenBy,
+    consentRef: entry.consentRef,
+    templateVersion: entry.templateVersion,
+    status: entry.status,
+    error: entry.error || undefined,
+    createdAt: entry.createdAt,
+    expiresAt: entry.expiresAt,
+    completedAt: entry.completedAt || undefined,
+    templateId: entry.templateId || undefined,
+  };
+}
+
+function createHostFaceEnrollmentRequest(db, actor, payload) {
+  pruneExpiredFaceEnrollments();
+  if (db) hydrateTrustedDevicesFromSqlite(db);
+
+  const scannerId = String(payload?.scannerId || '').trim();
+  const session = scannerSessions.get(scannerId);
+  if (!session || session.status !== 'approved') {
+    throw new Error('Selected mobile device is not an approved trusted scanner.');
+  }
+
+  const personType = payload?.personType === 'student' || payload?.personType === 'staff' ? payload.personType : null;
+  const personId = String(payload?.personId || '').trim();
+  const institutionId = String(payload?.institutionId || '').trim();
+  const consentType = String(payload?.consentType || '').trim();
+  const consentGivenBy = String(payload?.consentGivenBy || '').trim();
+  if (!personType || !personId || !institutionId) {
+    throw new Error('Valid institutionId, personType, and personId are required.');
+  }
+  if (!consentGivenBy) {
+    throw new Error('Explicit consent signer name is required before mobile face enrollment.');
+  }
+  if (personType === 'student' && consentType !== 'guardian_minor' && consentType !== 'student_adult') {
+    throw new Error('Student biometric enrollment requires guardian_minor or student_adult consent.');
+  }
+  if (personType === 'staff' && consentType !== 'staff_self') {
+    throw new Error('Staff biometric enrollment requires staff_self consent.');
+  }
+
+  // Verify target person exists and is active in SQLite
+  if (db) {
+    const table = personType === 'student' ? 'students' : 'staff';
+    const row = db.prepare(`SELECT rawJson FROM ${table} WHERE id = ?`).get(personId);
+    if (!row || !row.rawJson) {
+      throw new Error(`Target ${personType} record not found.`);
+    }
+    const parsed = JSON.parse(row.rawJson);
+    const st = String(parsed.status || 'active').toLowerCase();
+    if (st !== 'active' && st !== 'on_leave' && st !== '') {
+      throw new Error(`Target ${personType} is inactive and cannot be enrolled.`);
+    }
+  }
+
+  // Cancel any prior pending enrollment targeting the same phone
+  for (const existing of pendingFaceEnrollments.values()) {
+    if (existing.scannerId === scannerId && existing.status === 'pending') {
+      existing.status = 'cancelled';
+      existing.updatedAt = new Date().toISOString();
+    }
+  }
+
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + FACE_ENROLLMENT_TTL_MS;
+  const enrollmentId = `fenr_${nowMs}_${crypto.randomBytes(6).toString('hex')}`;
+  const nonce = crypto.randomBytes(24).toString('hex');
+  const consentRef = String(payload?.consentRef || '').trim() || `consent_${nowMs}_${crypto.randomBytes(4).toString('hex')}`;
+  const faceSettings = db ? loadFaceSettingsFromSqlite(db) : { templateVersion: 'sface_2021dec_int8_v1' };
+  const templateVersion = String(payload?.templateVersion || faceSettings.templateVersion || 'sface_2021dec_int8_v1');
+
+  const entry = {
+    enrollmentId,
+    nonce,
+    nonceUsed: false,
+    scannerId,
+    institutionId,
+    personType,
+    personId,
+    displayName: String(payload?.displayName || personId).trim(),
+    subtitle: String(payload?.subtitle || '').trim(),
+    consentType,
+    consentGivenBy,
+    consentRef,
+    templateVersion,
+    modelId: 'sface_2021dec_int8',
+    operatorId: actor?.id || 'system',
+    operatorName: actor?.username || actor?.name || 'Administrator',
+    status: 'pending',
+    createdAtMs: nowMs,
+    expiresAtMs,
+    createdAt: new Date(nowMs).toISOString(),
+    expiresAt: new Date(expiresAtMs).toISOString(),
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+
+  pendingFaceEnrollments.set(enrollmentId, entry);
+  return sanitizeEnrollmentForDesktop(entry);
+}
+
+function getPendingMobileFaceEnrollmentForScanner(scannerId) {
+  pruneExpiredFaceEnrollments();
+  for (const entry of pendingFaceEnrollments.values()) {
+    if (entry.scannerId === scannerId && entry.status === 'pending') {
+      return {
+        enrollmentId: entry.enrollmentId,
+        nonce: entry.nonce,
+        institutionId: entry.institutionId,
+        personType: entry.personType,
+        personId: entry.personId,
+        displayName: entry.displayName,
+        subtitle: entry.subtitle,
+        consentType: entry.consentType,
+        consentGivenBy: entry.consentGivenBy,
+        consentRef: entry.consentRef,
+        templateVersion: entry.templateVersion,
+        expiresAt: entry.expiresAt,
+      };
+    }
+  }
+  return null;
+}
+
+function getHostFaceEnrollmentStatus(enrollmentId) {
+  pruneExpiredFaceEnrollments();
+  const entry = pendingFaceEnrollments.get(String(enrollmentId || '').trim());
+  return sanitizeEnrollmentForDesktop(entry);
+}
+
+function cancelHostFaceEnrollmentRequest(enrollmentId) {
+  pruneExpiredFaceEnrollments();
+  const entry = pendingFaceEnrollments.get(String(enrollmentId || '').trim());
+  if (entry && entry.status === 'pending') {
+    entry.status = 'cancelled';
+    entry.updatedAt = new Date().toISOString();
+  }
+  return sanitizeEnrollmentForDesktop(entry);
+}
+
+/**
+ * Authoritative host-side validation & transactional SQLite commit for mobile face enrollment.
+ * Never trusts client-claimed quality/liveness alone: independently validates single-use nonce,
+ * device binding, expiry, consent, templateVersion, embedding dimensionality/norm, and
+ * intra-person cosine consistency across the submitted vectors.
+ */
+function submitMobileFaceEnrollmentOnHost(db, session, body) {
+  pruneExpiredFaceEnrollments();
+  const enrollmentId = String(body?.enrollmentId || '').trim();
+  const nonce = String(body?.nonce || '').trim();
+  const entry = pendingFaceEnrollments.get(enrollmentId);
+
+  if (!entry) {
+    return { ok: false, statusCode: 404, reason: 'enrollment_not_found', error: 'Enrollment session not found.' };
+  }
+  if (entry.scannerId !== session.scannerId) {
+    return { ok: false, statusCode: 403, reason: 'scanner_mismatch', error: 'Unauthorized scanner for this enrollment.' };
+  }
+  if (entry.status === 'completed' || entry.nonceUsed) {
+    return { ok: false, statusCode: 409, reason: 'duplicate_submission', error: 'Enrollment session already completed.' };
+  }
+  if (entry.status === 'cancelled') {
+    return { ok: false, statusCode: 410, reason: 'enrollment_cancelled', error: 'Enrollment session was cancelled.' };
+  }
+  if (entry.status === 'expired' || Date.now() > entry.expiresAtMs) {
+    entry.status = 'expired';
+    return { ok: false, statusCode: 410, reason: 'enrollment_expired', error: 'Enrollment session expired.' };
+  }
+  if (!nonce || !timingSafeEqualStr(entry.nonce, nonce)) {
+    return { ok: false, statusCode: 403, reason: 'invalid_nonce', error: 'Invalid enrollment nonce.' };
+  }
+
+  // Validate person/institution/version bindings
+  if (
+    String(body?.personType || '') !== entry.personType ||
+    String(body?.personId || '') !== entry.personId ||
+    String(body?.institutionId || '') !== entry.institutionId ||
+    String(body?.templateVersion || '') !== entry.templateVersion
+  ) {
+    return { ok: false, statusCode: 400, reason: 'binding_mismatch', error: 'Enrollment identity or templateVersion mismatch.' };
+  }
+
+  // Independently validate embeddings structure, unit-L2 norms, and intra-person consistency
+  const embeddings = body?.embeddings;
+  if (!Array.isArray(embeddings) || embeddings.length < 3 || embeddings.length > 10) {
+    return { ok: false, statusCode: 400, reason: 'insufficient_embeddings', error: 'At least 3 valid 128-D face embeddings are required.' };
+  }
+  const normalizedVectors = [];
+  for (const vec of embeddings) {
+    if (!Array.isArray(vec) || vec.length !== 128) {
+      return { ok: false, statusCode: 400, reason: 'invalid_embedding_dim', error: 'Each embedding must be a 128-D numeric vector.' };
+    }
+    let normSq = 0;
+    for (let i = 0; i < 128; i += 1) {
+      const v = Number(vec[i]);
+      if (!Number.isFinite(v)) {
+        return { ok: false, statusCode: 400, reason: 'invalid_embedding_value', error: 'Non-finite value in face embedding.' };
+      }
+      normSq += v * v;
+    }
+    const norm = Math.sqrt(normSq);
+    if (norm < 0.85 || norm > 1.15) {
+      return { ok: false, statusCode: 400, reason: 'unnormalized_embedding', error: 'Face embedding failed unit-norm integrity check.' };
+    }
+    normalizedVectors.push(vec.map((x) => Number(x) / norm));
+  }
+
+  // Check pairwise consistency: all live samples of the same person must agree
+  for (let i = 0; i < normalizedVectors.length; i += 1) {
+    for (let j = i + 1; j < normalizedVectors.length; j += 1) {
+      let dot = 0;
+      for (let k = 0; k < 128; k += 1) {
+        dot += normalizedVectors[i][k] * normalizedVectors[j][k];
+      }
+      if (dot < 0.45) {
+        return {
+          ok: false,
+          statusCode: 400,
+          reason: 'inconsistent_embeddings',
+          error: 'Captured face samples do not consistently match the same person.',
+        };
+      }
+    }
+  }
+
+  const faceSettings = loadFaceSettingsFromSqlite(db);
+  const qualityScore = Number(body?.qualityScore);
+  const livenessScore = Number(body?.livenessScore);
+  if (!Number.isFinite(qualityScore) || qualityScore < Math.min(0.4, faceSettings.minQualityScore || 0.5)) {
+    return { ok: false, statusCode: 400, reason: 'quality_below_threshold', error: 'Enrollment frame quality below minimum.' };
+  }
+  if (!Number.isFinite(livenessScore) || livenessScore < Math.min(0.45, faceSettings.minLivenessScore || 0.55)) {
+    return { ok: false, statusCode: 400, reason: 'liveness_below_threshold', error: 'Liveness check below minimum.' };
+  }
+
+  // Consume single-use nonce before DB commit
+  entry.nonceUsed = true;
+
+  const nowIso = new Date().toISOString();
+  const templateId = `ftpl_${entry.institutionId}_${entry.personType}_${entry.personId}`;
+  const encrypted = encryptFaceVectorsOnHost(db, {
+    institutionId: entry.institutionId,
+    personType: entry.personType,
+    personId: entry.personId,
+    templateVersion: entry.templateVersion,
+    vectors: normalizedVectors,
+  });
+
+  const existingRow = db
+    .prepare('SELECT id FROM faceTemplates WHERE personType = ? AND personId = ?')
+    .get(entry.personType, entry.personId);
+
+  const templateRecord = {
+    id: existingRow?.id || templateId,
+    institutionId: entry.institutionId,
+    personType: entry.personType,
+    personId: entry.personId,
+    encryptedPayload: encrypted.encryptedPayload,
+    iv: encrypted.iv,
+    keyVersion: encrypted.keyVersion,
+    modelId: entry.modelId,
+    templateVersion: entry.templateVersion,
+    embeddingCount: normalizedVectors.length,
+    qualityScore: Number(qualityScore.toFixed(3)),
+    livenessScore: Number(livenessScore.toFixed(3)),
+    consentRef: entry.consentRef,
+    consentType: entry.consentType,
+    consentGivenBy: entry.consentGivenBy,
+    consentRecordedAt: nowIso,
+    status: 'active',
+    enrolledBy: `${entry.operatorName} (Mobile: ${session.deviceName || session.scannerId})`,
+    enrolledAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const consentLog = {
+    id: `fclog_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`,
+    institutionId: entry.institutionId,
+    personType: entry.personType,
+    personId: entry.personId,
+    action: existingRow ? 're_enrolled' : 'enrolled',
+    actorId: entry.operatorId,
+    actorName: entry.operatorName,
+    consentRef: entry.consentRef,
+    details: `Mobile trusted enrollment (${session.deviceName || session.scannerId}); consent=${entry.consentType} (${entry.consentGivenBy}); embeddings=${normalizedVectors.length}; quality=${templateRecord.qualityScore}; liveness=${templateRecord.livenessScore}`,
+    timestamp: nowIso,
+  };
+
+  try {
+    const commitTx = db.transaction(() => {
+      db.prepare(
+        `INSERT OR REPLACE INTO faceTemplates
+         (id, institutionId, personType, personId, status, templateVersion, updatedAt, rawJson)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        templateRecord.id,
+        templateRecord.institutionId,
+        templateRecord.personType,
+        templateRecord.personId,
+        templateRecord.status,
+        templateRecord.templateVersion,
+        templateRecord.updatedAt,
+        JSON.stringify(templateRecord)
+      );
+
+      db.prepare(
+        `INSERT INTO faceConsentLogs
+         (id, institutionId, personType, personId, action, timestamp, rawJson)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        consentLog.id,
+        consentLog.institutionId,
+        consentLog.personType,
+        consentLog.personId,
+        consentLog.action,
+        consentLog.timestamp,
+        JSON.stringify(consentLog)
+      );
+    });
+    commitTx();
+
+    entry.status = 'completed';
+    entry.completedAt = nowIso;
+    entry.updatedAt = nowIso;
+    entry.templateId = templateRecord.id;
+    session.lastActivityAt = nowIso;
+    session.connectionState = 'online';
+
+    return {
+      ok: true,
+      enrollmentId: entry.enrollmentId,
+      templateId: templateRecord.id,
+      templateVersion: templateRecord.templateVersion,
+      completedAt: nowIso,
+    };
+  } catch (err) {
+    entry.nonceUsed = false;
+    entry.status = 'failed';
+    entry.error = err?.message || 'Database commit failed';
+    return { ok: false, statusCode: 500, reason: 'db_write_failed', error: entry.error };
+  }
 }
 
 function listenWithPreferredPort(server, preferredPort) {
@@ -2162,6 +2677,23 @@ function initMobileScannerIpc() {
     await shutdownMobileScannerServer();
     return { ok: true };
   });
+
+  ipcMain.handle('mobileScanner:startFaceEnrollment', async (event, token, payload) => {
+    const actor = requireAttendanceOperator(event, token);
+    const db = getDbInstance();
+    if (!db) throw new Error('Database instance is unavailable.');
+    return createHostFaceEnrollmentRequest(db, actor, payload);
+  });
+
+  ipcMain.handle('mobileScanner:getFaceEnrollmentStatus', async (event, token, enrollmentId) => {
+    requireAttendanceOperator(event, token);
+    return getHostFaceEnrollmentStatus(enrollmentId);
+  });
+
+  ipcMain.handle('mobileScanner:cancelFaceEnrollment', async (event, token, enrollmentId) => {
+    requireAttendanceOperator(event, token);
+    return cancelHostFaceEnrollmentRequest(enrollmentId);
+  });
 }
 
 module.exports = {
@@ -2176,6 +2708,7 @@ module.exports = {
     scannerSessions,
     tokenToScannerId,
     processedEventIds,
+    pendingFaceEnrollments,
     handleHttpRequest,
     resolvePersonInSqlite,
     processSingleScanOnHost,
@@ -2186,5 +2719,12 @@ module.exports = {
     saveTrustedDevicesToSqlite,
     buildAuthorizedRosterBootstrap,
     hashDeviceSecret,
+    createHostFaceEnrollmentRequest,
+    getPendingMobileFaceEnrollmentForScanner,
+    getHostFaceEnrollmentStatus,
+    cancelHostFaceEnrollmentRequest,
+    submitMobileFaceEnrollmentOnHost,
+    encryptFaceVectorsOnHost,
+    decryptFaceVectorsOnHost,
   },
 };

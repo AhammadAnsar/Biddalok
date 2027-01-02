@@ -97,9 +97,14 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
     fs.mkdirSync(path.join(appDir, 'dist', 'models', 'face'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'dist', 'models', 'ort'), { recursive: true });
     fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'manifest.json'), '{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_detection_yunet_2023mar.onnx'), 'onnx');
     fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_recognition_sface_2021dec_int8.onnx'), 'onnx');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.mjs'), 'export default {};');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.wasm'), 'wasm');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.jsep.mjs'), 'export default {};');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.jsep.wasm'), 'wasm');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
@@ -137,9 +142,14 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
     fs.mkdirSync(path.join(appDir, 'dist', 'models', 'face'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'dist', 'models', 'ort'), { recursive: true });
     fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'manifest.json'), '{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_detection_yunet_2023mar.onnx'), 'onnx');
     fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_recognition_sface_2021dec_int8.onnx'), 'onnx');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.mjs'), 'export default {};');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.wasm'), 'wasm');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.jsep.mjs'), 'export default {};');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.jsep.wasm'), 'wasm');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'electron', 'main.cjs'), '');
     fs.writeFileSync(path.join(appDir, 'electron', 'preload.cjs'), '');
@@ -158,6 +168,52 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     await asar.createPackage(appDir, asarPath);
 
     expect(() => verifyAppAsar(asarPath)).toThrow(/sharedAttendanceRules\.cjs/);
+  });
+
+  it('verifyAppAsar rejects tampered ONNX model SHA-256 and HTML-masked model files', async () => {
+    const appDir = path.join(tempDir, 'tampered-model-app');
+    fs.mkdirSync(path.join(appDir, 'dist', 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'dist', 'models', 'face'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'dist', 'models', 'ort'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'electron'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'src', 'services', 'attendance'), { recursive: true });
+
+    fs.writeFileSync(path.join(appDir, 'package.json'), '{"name":"biddalok","main":"electron/main.cjs"}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'index.html'), `<script src="./assets/index-ok.js"></script>`);
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.html'), `<script src="./assets/index-ok.js"></script>`);
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner.webmanifest'), '{}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
+    fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
+    fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
+    fs.writeFileSync(
+      path.join(appDir, 'dist', 'models', 'face', 'manifest.json'),
+      JSON.stringify({
+        models: {
+          detector: { file: 'face_detection_yunet_2023mar.onnx', sizeBytes: 4, sha256: '0'.repeat(64) },
+          embedder: { file: 'face_recognition_sface_2021dec_int8.onnx', sizeBytes: 4, sha256: '0'.repeat(64) },
+        },
+      })
+    );
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_detection_yunet_2023mar.onnx'), 'onnx');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_recognition_sface_2021dec_int8.onnx'), 'onnx');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.mjs'), 'export default {};');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.wasm'), 'wasm');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.jsep.mjs'), 'export default {};');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.jsep.wasm'), 'wasm');
+    for (const f of ['main.cjs', 'preload.cjs', 'database.cjs', 'ipcMedia.cjs', 'localTlsCertManager.cjs', 'mobileScannerServer.cjs', 'zktecoAdapter.cjs', 'attendanceDerivation.cjs', 'attendanceDeviceManager.cjs']) {
+      fs.writeFileSync(path.join(appDir, 'electron', f), '');
+    }
+    fs.writeFileSync(path.join(appDir, 'src', 'services', 'attendance', 'sharedAttendanceRules.cjs'), 'module.exports = {};');
+
+    const tamperedAsar = path.join(tempDir, 'tampered.asar');
+    await asar.createPackage(appDir, tamperedAsar);
+    expect(() => verifyAppAsar(tamperedAsar)).toThrow(/SHA-256 mismatch/i);
+
+    // HTML payload masquerading as ONNX model MUST be rejected
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_detection_yunet_2023mar.onnx'), '<!doctype html><html></html>');
+    const htmlAsar = path.join(tempDir, 'html-model.asar');
+    await asar.createPackage(appDir, htmlAsar);
+    expect(() => verifyAppAsar(htmlAsar)).toThrow(/contains HTML/i);
   });
 
   it('verifyAppAsar passes when app.asar contains dist/index.html, dist/mobile-scanner.html, all referenced assets, and Electron + attendance runtime scripts', async () => {
@@ -179,9 +235,14 @@ describe('Electron Packaging & Blank-Screen Prevention Integrity Gates', () => {
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-sw.js'), '');
     fs.writeFileSync(path.join(appDir, 'dist', 'mobile-scanner-precache.json'), '{"version":"v1","assets":[]}');
     fs.mkdirSync(path.join(appDir, 'dist', 'models', 'face'), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'dist', 'models', 'ort'), { recursive: true });
     fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'manifest.json'), '{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_detection_yunet_2023mar.onnx'), 'onnx');
     fs.writeFileSync(path.join(appDir, 'dist', 'models', 'face', 'face_recognition_sface_2021dec_int8.onnx'), 'onnx');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.mjs'), 'export default {};');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.wasm'), 'wasm');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.jsep.mjs'), 'export default {};');
+    fs.writeFileSync(path.join(appDir, 'dist', 'models', 'ort', 'ort-wasm-simd-threaded.jsep.wasm'), 'wasm');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.js'), 'console.log(1);');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'index-ok.css'), 'body{}');
     fs.writeFileSync(path.join(appDir, 'dist', 'assets', 'mobile-ok.js'), 'console.log(2);');

@@ -55,6 +55,7 @@ import {
   decodeQrFromImageFile,
   decodeQrFromVideoFrame,
   disconnectConnectedMobileSession,
+  fetchPendingMobileFaceEnrollment,
   generateMobileEventId,
   pollMobilePairingStatus,
   pullIncrementalRosterBootstrap,
@@ -63,6 +64,7 @@ import {
   runSingleFlightOutboxSync,
   submitStandaloneMobileScan,
   validateHostOrigin,
+  type MobileFaceEnrollmentRequest,
 } from '../../services/attendance/mobileScannerService';
 import { decryptFaceVectors } from '../../services/attendance/faceTemplateCrypto';
 import type { DecryptedEnrolledTemplate } from '../../services/attendance/faceMatcher';
@@ -71,6 +73,7 @@ import {
   type PendingQrFaceTarget,
   type VerifiedFaceAttendanceEvent,
 } from '../../components/attendance/FaceModeScannerPanel';
+import { MobileFaceEnrollmentBanner } from '../../components/attendance/MobileFaceEnrollmentBanner';
 import { toBengaliNumber } from '../../utils/bengaliUtils';
 
 type ConnectionMode = 'live' | 'offline' | 'reconnecting' | 'syncing' | 'revoked';
@@ -179,6 +182,30 @@ export const MobileQrScannerPage: React.FC = () => {
   const [faceMode, setFaceMode] = useState<FaceRecognitionMode>('qr_only');
   const [pendingQrFaceTarget, setPendingQrFaceTarget] = useState<PendingQrFaceTarget | null>(null);
   const [decryptedFaceTemplates, setDecryptedFaceTemplates] = useState<DecryptedEnrolledTemplate[]>([]);
+  const [activeEnrollmentRequest, setActiveEnrollmentRequest] = useState<MobileFaceEnrollmentRequest | null>(null);
+  const enrollmentActiveRef = useRef(false);
+  enrollmentActiveRef.current = Boolean(activeEnrollmentRequest);
+
+  useEffect(() => {
+    if (!trustedSession || connectionMode === 'offline' || connectionMode === 'revoked') return;
+    if (activeEnrollmentRequest) return;
+    let cancelled = false;
+    const poll = async () => {
+      if (cancelled) return;
+      const res = await fetchPendingMobileFaceEnrollment(trustedSession);
+      if (!cancelled && res.ok && res.request) {
+        setActiveEnrollmentRequest(res.request);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [trustedSession, connectionMode, activeEnrollmentRequest]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1079,7 +1106,13 @@ export const MobileQrScannerPage: React.FC = () => {
             return;
           }
           // Adaptive 120ms frame interval (~8 FPS) keeps decoding instant while staying cool on low-end phones
-          if (ts - lastFrameTimeRef.current >= 120 && videoRef.current && canvasRef.current && !busyScanRef.current) {
+          if (
+            !enrollmentActiveRef.current &&
+            ts - lastFrameTimeRef.current >= 120 &&
+            videoRef.current &&
+            canvasRef.current &&
+            !busyScanRef.current
+          ) {
             lastFrameTimeRef.current = ts;
             try {
               const code = await decodeQrFromVideoFrame(videoRef.current, canvasRef.current, nativeDetector);
@@ -1430,8 +1463,38 @@ export const MobileQrScannerPage: React.FC = () => {
           </div>
         )}
 
-        {/* Optional On-Device Face Attendance Mode Selector (Hidden unless admin enables) */}
-        {isTrustedMode && rosterCache?.faceSettings?.enabled && (
+        {/* Authorized Mobile Face Enrollment (reuses the single camera stream; pauses QR & Face verification) */}
+        {isTrustedMode && trustedSession && activeEnrollmentRequest ? (
+          <MobileFaceEnrollmentBanner
+            isBn={isBn}
+            session={trustedSession}
+            request={activeEnrollmentRequest}
+            videoRef={videoRef}
+            cameraActive={cameraActive}
+            onStartCameraIfNeeded={() => void startCamera(facingMode)}
+            onFinished={(outcome, msg) => {
+              setActiveEnrollmentRequest(null);
+              if (soundEnabled) playScannerTone(outcome === 'completed' ? 'ok' : 'error');
+              triggerVibration(outcome === 'completed' ? 'ok' : 'error');
+              const timeLabel = new Date().toLocaleTimeString(isBn ? 'bn-BD' : 'en-US', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              });
+              const entry: HistoryEntry = {
+                id: generateMobileEventId('fenr'),
+                time: timeLabel,
+                status: outcome === 'completed' ? 'ok' : 'error',
+                message: msg,
+              };
+              setLastResult(entry);
+              setHistory((prev) => [entry, ...prev.slice(0, 24)]);
+              if (outcome === 'completed') {
+                void triggerSync(trustedSession, true);
+              }
+            }}
+          />
+        ) : isTrustedMode && rosterCache?.faceSettings?.enabled ? (
           <FaceModeScannerPanel
             isBn={isBn}
             faceSettings={rosterCache.faceSettings}
@@ -1448,7 +1511,7 @@ export const MobileQrScannerPage: React.FC = () => {
             resolveDisplayName={resolveMobileDisplayName}
             onFaceVerified={handleMobileFaceVerified}
           />
-        )}
+        ) : null}
 
         {/* Rejected / Conflicting Events Review Drawer */}
         {showReviewDrawer && (

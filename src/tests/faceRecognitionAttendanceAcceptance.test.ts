@@ -538,4 +538,269 @@ describe('On-Device Face Recognition Attendance — Mandatory Acceptance Suite',
       db.close();
     }
   });
+
+  it('6. Resolves face model & ORT WASM URLs cleanly across Electron file:// HashRouter, worker assets, Vite dev, web, and LAN mobile PWA; rejects HTML responses', async () => {
+    const {
+      resolveTrustedAssetBaseUrl,
+      buildTrustedAssetUrl,
+      assertNotHtmlAssetResponse,
+    } = await import('../services/attendance/faceAssetResolver');
+
+    // Packaged Windows Electron with HashRouter (exact P0 defect scenario)
+    const electronHref = 'file:///C:/Program%20Files/Biddalok/resources/app.asar/dist/index.html#/attendance?tab=face_enrollment';
+    const electronBase = resolveTrustedAssetBaseUrl(electronHref);
+    expect(electronBase).toBe('file:///C:/Program%20Files/Biddalok/resources/app.asar/dist');
+    const yunetUrl = buildTrustedAssetUrl('/models/face/face_detection_yunet_2023mar.onnx', electronBase);
+    expect(yunetUrl).toBe('file:///C:/Program%20Files/Biddalok/resources/app.asar/dist/models/face/face_detection_yunet_2023mar.onnx');
+    expect(yunetUrl).not.toContain('index.html');
+    expect(yunetUrl).not.toContain('#');
+
+    // Bundled worker under dist/assets/
+    const workerBase = resolveTrustedAssetBaseUrl('file:///C:/app.asar/dist/assets/faceInferenceWorker-abc123.js');
+    expect(workerBase).toBe('file:///C:/app.asar/dist');
+
+    // Vite dev & LAN mobile PWA
+    expect(resolveTrustedAssetBaseUrl('http://localhost:3000/#/attendance')).toBe('http://localhost:3000');
+    expect(resolveTrustedAssetBaseUrl('https://192.168.1.25:3443/mobile-scanner.html?pair=tok123')).toBe('https://192.168.1.25:3443');
+    expect(resolveTrustedAssetBaseUrl('https://192.168.1.25:3443/mobile-scanner')).toBe('https://192.168.1.25:3443');
+
+    // Blob worker URL must NEVER be used as an asset base
+    expect(resolveTrustedAssetBaseUrl('blob:https://192.168.1.25:3443/1234-5678')).toBe('');
+
+    // HTML SPA fallback response MUST be rejected explicitly
+    const htmlBytes = new TextEncoder().encode('<!doctype html><html><body>SPA</body></html>');
+    expect(() => assertNotHtmlAssetResponse(htmlBytes, 'text/html; charset=utf-8', yunetUrl)).toThrow(/HTML/i);
+    expect(() => assertNotHtmlAssetResponse(htmlBytes, 'application/octet-stream', yunetUrl)).toThrow(/HTML/i);
+  });
+
+  it('7. Enforces scoped mobile face enrollment authorization, nonce replay protection, expiry, embedding integrity, and atomic SQLite persistence', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'biddalok-mobile-enroll-'));
+    tempDirs.push(dir);
+    const db = new Database(path.join(dir, 'enroll.sqlite'));
+    try {
+      db.exec(`
+        CREATE TABLE system_settings (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE institution (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE academicClasses (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE academicSections (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE students (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE staff (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE attendanceShifts (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE attendanceHolidays (id TEXT PRIMARY KEY, rawJson TEXT);
+        CREATE TABLE studentAttendance (id TEXT PRIMARY KEY, date TEXT, studentId TEXT, rawJson TEXT);
+        CREATE TABLE staffAttendance (id TEXT PRIMARY KEY, date TEXT, staffId TEXT, rawJson TEXT);
+        CREATE TABLE faceTemplates (
+          id TEXT PRIMARY KEY,
+          institutionId TEXT,
+          personType TEXT,
+          personId TEXT,
+          status TEXT,
+          templateVersion TEXT,
+          updatedAt TEXT,
+          rawJson TEXT
+        );
+        CREATE TABLE faceConsentLogs (
+          id TEXT PRIMARY KEY,
+          institutionId TEXT,
+          personType TEXT,
+          personId TEXT,
+          action TEXT,
+          timestamp TEXT,
+          rawJson TEXT
+        );
+      `);
+      db.prepare('INSERT INTO institution (id, rawJson) VALUES (?, ?)').run(
+        'inst_1',
+        JSON.stringify({ id: 'inst_1', eiin: '100001', name: 'Pilot School' })
+      );
+      db.prepare('INSERT INTO staff (id, rawJson) VALUES (?, ?)').run(
+        'stf_10',
+        JSON.stringify({ id: 'stf_10', customStaffId: 'T-010', name: 'Karim', status: 'active' })
+      );
+      db.prepare('INSERT INTO students (id, rawJson) VALUES (?, ?)').run(
+        'stu_10',
+        JSON.stringify({ id: 'stu_10', studentId: 'S-010', name: 'Nadia', classId: 'cls_6', status: 'active' })
+      );
+      db.prepare('INSERT INTO system_settings (key, value) VALUES (?, ?)').run(
+        'faceRecognitionSettings',
+        JSON.stringify({ ...DEFAULT_FACE_RECOGNITION_SETTINGS, enabled: true, staffPilotEnabled: true })
+      );
+
+      // Register one approved phone and one revoked phone
+      mobileServer.__testExports.scannerSessions.set('phone_ok', {
+        scannerId: 'phone_ok',
+        deviceName: 'Gate Android',
+        status: 'approved',
+        allowedPersonTypes: ['student', 'staff'],
+        allowedClassIds: [],
+        allowedScopes: ['gate', 'staff_inout'],
+      });
+      mobileServer.__testExports.scannerSessions.set('phone_revoked', {
+        scannerId: 'phone_revoked',
+        deviceName: 'Revoked Phone',
+        status: 'revoked',
+      });
+
+      // Unapproved/revoked device MUST be rejected
+      expect(() =>
+        mobileServer.__testExports.createHostFaceEnrollmentRequest(db, { id: 'adm_1', name: 'Admin' }, {
+          scannerId: 'phone_revoked',
+          institutionId: 'inst_1',
+          personType: 'staff',
+          personId: 'stf_10',
+          displayName: 'Karim',
+          consentType: 'staff_self',
+          consentGivenBy: 'Karim',
+        })
+      ).toThrow(/not an approved/i);
+
+      // Student with staff_self consent MUST be rejected
+      expect(() =>
+        mobileServer.__testExports.createHostFaceEnrollmentRequest(db, { id: 'adm_1', name: 'Admin' }, {
+          scannerId: 'phone_ok',
+          institutionId: 'inst_1',
+          personType: 'student',
+          personId: 'stu_10',
+          displayName: 'Nadia',
+          consentType: 'staff_self',
+          consentGivenBy: 'Nadia',
+        })
+      ).toThrow(/guardian_minor/i);
+
+      // Valid scoped request
+      const reqStatus = mobileServer.__testExports.createHostFaceEnrollmentRequest(
+        db,
+        { id: 'adm_1', name: 'Admin' },
+        {
+          scannerId: 'phone_ok',
+          institutionId: 'inst_1',
+          personType: 'staff',
+          personId: 'stf_10',
+          displayName: 'Karim',
+          consentType: 'staff_self',
+          consentGivenBy: 'Karim',
+        }
+      );
+      expect(reqStatus.status).toBe('pending');
+
+      const pendingForPhone = mobileServer.__testExports.getPendingMobileFaceEnrollmentForScanner('phone_ok');
+      expect(pendingForPhone).toBeTruthy();
+      expect(pendingForPhone.enrollmentId).toBe(reqStatus.enrollmentId);
+      expect(pendingForPhone.nonce.length).toBeGreaterThan(20);
+
+      const baseVec = makeDeterministicUnitVector(77);
+      const otherVec = makeDeterministicUnitVector(88);
+      const validEmbeddings = [baseVec, mixVectors(baseVec, otherVec, 0.03), mixVectors(baseVec, otherVec, 0.05)];
+
+      // Wrong nonce MUST be rejected
+      const badNonce = mobileServer.__testExports.submitMobileFaceEnrollmentOnHost(
+        db,
+        { scannerId: 'phone_ok', deviceName: 'Gate Android' },
+        {
+          enrollmentId: pendingForPhone.enrollmentId,
+          nonce: 'wrong_nonce',
+          institutionId: 'inst_1',
+          personType: 'staff',
+          personId: 'stf_10',
+          templateVersion: pendingForPhone.templateVersion,
+          embeddings: validEmbeddings,
+          qualityScore: 0.82,
+          livenessScore: 0.86,
+        }
+      );
+      expect(badNonce.ok).toBe(false);
+      expect(badNonce.reason).toBe('invalid_nonce');
+
+      // Inconsistent / forged embeddings MUST be rejected
+      const badEmb = mobileServer.__testExports.submitMobileFaceEnrollmentOnHost(
+        db,
+        { scannerId: 'phone_ok', deviceName: 'Gate Android' },
+        {
+          enrollmentId: pendingForPhone.enrollmentId,
+          nonce: pendingForPhone.nonce,
+          institutionId: 'inst_1',
+          personType: 'staff',
+          personId: 'stf_10',
+          templateVersion: pendingForPhone.templateVersion,
+          embeddings: [makeDeterministicUnitVector(1), makeDeterministicUnitVector(2), makeDeterministicUnitVector(3)],
+          qualityScore: 0.9,
+          livenessScore: 0.9,
+        }
+      );
+      expect(badEmb.ok).toBe(false);
+      expect(badEmb.reason).toBe('inconsistent_embeddings');
+
+      // Valid submission commits template + consent audit log atomically
+      const okSub = mobileServer.__testExports.submitMobileFaceEnrollmentOnHost(
+        db,
+        { scannerId: 'phone_ok', deviceName: 'Gate Android' },
+        {
+          enrollmentId: pendingForPhone.enrollmentId,
+          nonce: pendingForPhone.nonce,
+          institutionId: 'inst_1',
+          personType: 'staff',
+          personId: 'stf_10',
+          templateVersion: pendingForPhone.templateVersion,
+          embeddings: validEmbeddings,
+          qualityScore: 0.84,
+          livenessScore: 0.88,
+        }
+      );
+      expect(okSub.ok).toBe(true);
+      expect(okSub.templateId).toBeTruthy();
+
+      const tplRow = db.prepare('SELECT rawJson FROM faceTemplates WHERE personId = ?').get('stf_10');
+      const logRow = db.prepare('SELECT action, rawJson FROM faceConsentLogs WHERE personId = ?').get('stf_10');
+      expect(tplRow).toBeTruthy();
+      expect(logRow?.action).toBe('enrolled');
+
+      // Replay / duplicate submission with same nonce MUST be rejected
+      const replay = mobileServer.__testExports.submitMobileFaceEnrollmentOnHost(
+        db,
+        { scannerId: 'phone_ok', deviceName: 'Gate Android' },
+        {
+          enrollmentId: pendingForPhone.enrollmentId,
+          nonce: pendingForPhone.nonce,
+          institutionId: 'inst_1',
+          personType: 'staff',
+          personId: 'stf_10',
+          templateVersion: pendingForPhone.templateVersion,
+          embeddings: validEmbeddings,
+          qualityScore: 0.84,
+          livenessScore: 0.88,
+        }
+      );
+      expect(replay.ok).toBe(false);
+      expect(replay.reason).toBe('duplicate_submission');
+
+      // Roster bootstrap provisions decrypted vectors for authorized phone
+      const boot = mobileServer.__testExports.buildAuthorizedRosterBootstrap(
+        db,
+        mobileServer.__testExports.scannerSessions.get('phone_ok'),
+        ''
+      );
+      expect(boot.ok).toBe(true);
+      expect(boot.faceTemplates.length).toBe(1);
+      expect(boot.faceTemplates[0].vectors?.length).toBe(3);
+    } finally {
+      mobileServer.__testExports.scannerSessions.delete('phone_ok');
+      mobileServer.__testExports.scannerSessions.delete('phone_revoked');
+      db.close();
+    }
+  });
+
+  it('8. Enforces single-language localization consistency (zero hardcoded bilingual slash strings in face & attendance studio UI)', () => {
+    const uiFiles = [
+      'src/components/attendance/FaceEnrollmentModal.tsx',
+      'src/components/attendance/FaceEnrollmentStudioPanel.tsx',
+      'src/components/attendance/FaceModeScannerPanel.tsx',
+      'src/components/attendance/MobileFaceEnrollmentBanner.tsx',
+      'src/pages/attendance/AttendanceStudioPage.tsx',
+    ];
+    const bilingualSlashPattern = /[\u0980-\u09FF]\s*\/\s*[A-Za-z]/;
+    for (const rel of uiFiles) {
+      const src = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+      expect(bilingualSlashPattern.test(src), `Found hardcoded bilingual slash string in ${rel}`).toBe(false);
+    }
+  });
 });
